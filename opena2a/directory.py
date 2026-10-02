@@ -1,0 +1,299 @@
+"""Read configured AO scopes and explicit execution associations."""
+
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import selectors
+import subprocess
+import time
+from datetime import datetime, timezone
+
+SOURCE_TIMEOUT = 10
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _nullable_text(value):
+    return value is None or isinstance(value, str)
+
+
+def _config_text(value):
+    return _text(value) and '\x00' not in value
+
+
+def _absolute(value):
+    return value is None or (_config_text(value) and os.path.isabs(value))
+
+
+def _worktree_absolute(value):
+    return value is None or (_text(value) and (os.path.isabs(value) or PureWindowsPath(value).is_absolute()))
+
+
+def _keys(value, expected):
+    return isinstance(value, dict) and set(value) == set(expected)
+
+
+def _valid_config(config):
+    if not _keys(config, ('schema_version', 'ao_cli', 'current_host_id', 'sources', 'bindings_file')):
+        return False
+    if type(config['schema_version']) is not int or config['schema_version'] != 1 or not _config_text(config['ao_cli']) or not _text(config['current_host_id']) or not _absolute(config['bindings_file']):
+        return False
+    if not isinstance(config['sources'], list) or not config['sources']:
+        return False
+    seen = set()
+    for source in config['sources']:
+        if not _keys(source, ('authority_id', 'profile_id', 'db', 'host_map', 'local_only')):
+            return False
+        if not _config_text(source['authority_id']) or not _config_text(source['profile_id']) or not _absolute(source['db']) or type(source['local_only']) is not bool:
+            return False
+        host_map = source['host_map']
+        if not isinstance(host_map, dict) or any(not _text(k) or not _text(v) for k, v in host_map.items()):
+            return False
+        scope = (source['authority_id'], source['profile_id'])
+        if scope in seen:
+            return False
+        seen.add(scope)
+    return True
+
+
+def load_config(path):
+    try:
+        config = json.loads(Path(path).read_text(encoding='utf-8'))
+        if _valid_config(config):
+            return config
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        pass
+    raise ValueError('config_invalid')
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def _read_source(config, source):
+    argv = [config['ao_cli'], 'agent-registry', '--authority', source['authority_id'], '--profile', source['profile_id']]
+    if source['db'] is not None:
+        argv.extend(('--db', source['db']))
+    argv.append('list')
+    try:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False)
+    except OSError:
+        return None, 'source_unavailable'
+    output = bytearray()
+    deadline = time.monotonic() + SOURCE_TIMEOUT
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None, 'source_timeout'
+                events = selector.select(left)
+                if not events:
+                    return None, 'source_timeout'
+                chunk = os.read(process.stdout.fileno(), min(65536, MAX_SOURCE_BYTES + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > MAX_SOURCE_BYTES:
+                    return None, 'source_invalid'
+        try:
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                return None, 'source_unavailable'
+        except subprocess.TimeoutExpired:
+            return None, 'source_timeout'
+        try:
+            data = json.loads(output.decode('utf-8'))
+        except (ValueError, UnicodeError, RecursionError):
+            return None, 'source_invalid'
+        return _project_source(data, source, config['current_host_id'])
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+
+def _project_source(data, source, current_host):
+    if not isinstance(data, dict) or data.get('view') != 'current-diagnostic' or not isinstance(data.get('agents'), list):
+        return None, 'source_invalid'
+    agents = {}
+    for row in data['agents']:
+        if not isinstance(row, dict) or row.get('authority_id') != source['authority_id'] or row.get('profile_id') != source['profile_id']:
+            return None, 'source_invalid'
+        if not _text(row.get('agent_name')) or not _text(row.get('brand')):
+            return None, 'source_invalid'
+        if any(not _nullable_text(row.get(field)) for field in ('role', 'description', 'task_ref', 'task_title', 'last_observed_at')):
+            return None, 'source_invalid'
+        binding = row.get('binding_diagnostics')
+        if binding is None:
+            binding = {}
+        if not isinstance(binding, dict) or not _worktree_absolute(binding.get('worktreePath')) or not _nullable_text(binding.get('executionHostId')):
+            return None, 'source_invalid'
+        host_id = binding.get('executionHostId')
+        if host_id is None:
+            host_status = 'local' if source['local_only'] else 'unknown'
+        elif host_id not in source['host_map']:
+            host_status = 'unknown'
+        elif source['host_map'][host_id] == current_host:
+            host_status = 'local'
+        elif source['local_only']:
+            host_status = 'unknown'
+        else:
+            host_status = 'remote'
+        key = [source['authority_id'], source['profile_id'], row['agent_name']]
+        agent = {'key': key, 'name': row['agent_name'], 'brand': row['brand'], 'role': row.get('role'),
+                 'description': row.get('description'), 'observed_at': row.get('last_observed_at'),
+                 'worktree_path': binding.get('worktreePath'), 'host_status': host_status,
+                 'source_task': {'ref': row.get('task_ref'), 'title': row.get('task_title')}, 'memberships': []}
+        identity = tuple(key)
+        signature = (agent['brand'], agent['role'], agent['description'], agent['observed_at'],
+                     agent['worktree_path'], host_id, agent['source_task']['ref'], agent['source_task']['title'])
+        if identity in agents and agents[identity][1] != signature:
+            return None, 'source_conflict'
+        agents[identity] = (agent, signature)
+    return [item[0] for item in agents.values()], None
+
+
+def _identity(value):
+    if not _keys(value, ('authority_id', 'profile_id', 'agent_name')) or any(not _text(v) for v in value.values()):
+        raise ValueError
+    return (value['authority_id'], value['profile_id'], value['agent_name'])
+
+
+def _run_key(value):
+    if not _keys(value, ('source', 'session_ref', 'run_id')) or not _text(value['source']) or not _nullable_text(value['session_ref']) or not _text(value['run_id']):
+        raise ValueError
+    return (value['source'], value['session_ref'], value['run_id'])
+
+
+def _entities(rows, key_function, required, extra_check):
+    result = {}
+    for row in rows:
+        if not _keys(row, required) or not extra_check(row):
+            raise ValueError
+        key = key_function(row)
+        if key in result and result[key] != row:
+            raise ValueError
+        result[key] = row
+    return result
+
+
+def _bindings(path, agents):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except OSError:
+        return 'bindings_unavailable', 0
+    except (UnicodeError, ValueError, RecursionError):
+        return 'bindings_invalid', 0
+    try:
+        if not _keys(data, ('schema_version', 'projects', 'runs', 'tasks', 'assignments')) or type(data['schema_version']) is not int or data['schema_version'] != 1:
+            raise ValueError
+        if any(not isinstance(data[field], list) for field in ('projects', 'runs', 'tasks', 'assignments')):
+            raise ValueError
+        projects = _entities(data['projects'], lambda row: row['project_id'], ('project_id', 'name'), lambda row: _text(row['project_id']) and _text(row['name']))
+        runs = _entities(data['runs'], lambda row: (row['source'], row['session_ref'], row['run_id']),
+                         ('source', 'session_ref', 'run_id', 'project_id', 'title', 'origin_ref'),
+                         lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['project_id']) and _text(row['title']) and _text(row['origin_ref']))
+        for row in runs.values():
+            if row['project_id'] not in projects:
+                raise ValueError
+        tasks = _entities(data['tasks'], lambda row: (row['source'], row['session_ref'], row['run_id'], row['task_id']),
+                          ('source', 'session_ref', 'run_id', 'task_id', 'title', 'origin_ref'),
+                          lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['task_id']) and _text(row['title']) and _text(row['origin_ref']))
+        for key in tasks:
+            if key[:3] not in runs:
+                raise ValueError
+        memberships = {tuple(agent['key']): [] for agent in agents}
+        unresolved = 0
+        seen = set()
+        for row in data['assignments']:
+            if not _keys(row, ('agent', 'project_id', 'run', 'task_id', 'worktree_path', 'origin_ref')):
+                raise ValueError
+            identity = _identity(row['agent'])
+            if not _text(row['project_id']) or row['project_id'] not in projects or not _worktree_absolute(row['worktree_path']) or not _text(row['origin_ref']):
+                raise ValueError
+            run_key = None if row['run'] is None else _run_key(row['run'])
+            task_id = row['task_id']
+            if task_id is not None and (not _text(task_id) or run_key is None):
+                raise ValueError
+            if run_key is not None and (run_key not in runs or runs[run_key]['project_id'] != row['project_id']):
+                raise ValueError
+            if task_id is not None and (*run_key, task_id) not in tasks:
+                raise ValueError
+            signature = json.dumps(row, sort_keys=True, ensure_ascii=False)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            if identity not in memberships:
+                unresolved += 1
+                continue
+            project = projects[row['project_id']]
+            membership = {'project': {'id': project['project_id'], 'name': project['name']},
+                          'run': {'key': list(run_key), 'title': runs[run_key]['title']} if run_key else None,
+                          'task': {'key': [*run_key, task_id], 'title': tasks[(*run_key, task_id)]['title']} if task_id else None,
+                          'worktree_path': row['worktree_path'], 'origin_ref': row['origin_ref']}
+            memberships[identity].append(membership)
+        for agent in agents:
+            agent['memberships'] = memberships[tuple(agent['key'])]
+        return None, unresolved
+    except (KeyError, TypeError, ValueError):
+        return 'bindings_invalid', 0
+
+
+def read_directory(config, previous=None):
+    if not _valid_config(config):
+        raise ValueError('config_invalid')
+    checked_at = _now()
+    old_sources = {}
+    old_agents = {}
+    if isinstance(previous, dict):
+        for row in previous.get('sources', []):
+            if isinstance(row, dict):
+                old_sources[(row.get('authority_id'), row.get('profile_id'))] = row
+        for row in previous.get('agents', []):
+            if isinstance(row, dict) and isinstance(row.get('key'), list) and len(row['key']) == 3:
+                old_agents[tuple(row['key'])] = row
+    sources = []
+    agents = []
+    for source in config['sources']:
+        scope = (source['authority_id'], source['profile_id'])
+        rows, error = _read_source(config, source)
+        old = old_sources.get(scope, {})
+        last_success = checked_at if error is None else old.get('last_success_at')
+        retained = []
+        if error is not None and last_success and old.get('status') in ('ok', 'stale'):
+            retained = [dict(row, memberships=[]) for key, row in old_agents.items() if key[:2] == scope]
+        status = 'ok' if error is None else 'stale' if retained or (last_success and old.get('status') in ('ok', 'stale')) else 'error'
+        sources.append({'authority_id': scope[0], 'profile_id': scope[1], 'status': status,
+                        'last_success_at': last_success, 'error_code': error})
+        agents.extend(rows if error is None else retained)
+    if config['bindings_file'] is None:
+        classification = {'status': 'not-configured', 'error_code': None}
+        unresolved = 0
+    else:
+        error, unresolved = _bindings(config['bindings_file'], agents)
+        classification = {'status': 'error' if error else 'ok', 'error_code': error}
+    counts = {'local_registered': sum(a['host_status'] == 'local' for a in agents),
+              'host_unknown': sum(a['host_status'] == 'unknown' for a in agents),
+              'remote_excluded': sum(a['host_status'] == 'remote' for a in agents)}
+    return {'schema_version': 1, 'checked_at': checked_at, 'sources': sources, 'classification': classification,
+            'counts': counts, 'agents': agents, 'unresolved_assignments': unresolved}
+
+
+def filter_agents(agents, project_id=None, run_key=None, worktree_path=None):
+    """Filter a snapshot using one assignment for Project and Run, and Registry directory for Worktree."""
+    selected = []
+    for agent in agents:
+        if worktree_path is not None and agent['worktree_path'] != worktree_path:
+            continue
+        if project_id is not None or run_key is not None:
+            if not any((project_id is None or m['project']['id'] == project_id) and
+                       (run_key is None or m['run'] is not None and m['run']['key'] == list(run_key))
+                       for m in agent['memberships']):
+                continue
+        selected.append(agent)
+    return selected

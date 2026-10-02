@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent OS · 本机注册名册</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/graph-model.js" defer></script>
+  <script src="/graph-view.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">AGENT OS / DIRECTORY</p>
+        <h1>本机 Agent 注册名册</h1>
+        <p class="intro">查看已接 AO 注册域的身份与明确提供的执行关联。登记记录不代表 Agent 当前在线。</p>
+      </div>
+      <button id="refresh-button" type="button">立即刷新</button>
+    </header>
+
+    <p id="connection" class="connection" role="alert" aria-live="assertive"></p>
+
+    <section class="overview" aria-label="名册概览">
+      <div class="metric"><span>本机已注册</span><strong id="metric-local">—</strong><small>当前可见来源</small></div>
+      <div class="metric"><span>主机未知</span><strong id="metric-unknown">—</strong><small>归属证据不足</small></div>
+      <div class="metric"><span>筛选匹配</span><strong id="metric-matched">—</strong><small>本机及主机未知</small></div>
+      <div class="metric"><span>远端排除</span><strong id="metric-remote">—</strong><small>默认不展示</small></div>
+    </section>
+
+    <section class="panel coverage-panel" aria-labelledby="coverage-heading">
+      <div class="section-heading">
+        <div><p class="eyebrow">SOURCES</p><h2 id="coverage-heading">读取范围与时间</h2></div>
+        <span id="checked-at" class="muted">最近读取尝试：—</span>
+      </div>
+      <p id="coverage" class="coverage-copy">正在读取已配置来源…</p>
+      <ul id="source-list" class="source-list" aria-label="来源状态"></ul>
+      <p id="classification" class="classification"></p>
+      <p id="unresolved" class="muted"></p>
+    </section>
+
+    <section class="panel filter-panel" aria-labelledby="filter-heading">
+      <div class="section-heading"><div><p class="eyebrow">EXPLORE</p><h2 id="filter-heading">筛选名册</h2></div></div>
+      <div class="view-switch" role="group" aria-label="名册视图"><button type="button" data-view="list" aria-pressed="true">列表</button><button type="button" data-view="graph" aria-pressed="false">关系图</button></div>
+      <label class="search-label" for="agent-search">搜索名称、品牌、角色或注册域<input id="agent-search" type="search" placeholder="字面搜索，不区分大小写"></label>
+      <div class="filters">
+        <label for="project-filter">Project<select id="project-filter"><option value="">全部 Project</option></select></label>
+        <label for="run-filter">Run<select id="run-filter"><option value="">全部 Run</option></select></label>
+        <label for="worktree-filter">登记工作目录<select id="worktree-filter"><option value="">全部登记工作目录</option></select></label>
+        <button id="reset-filters" class="secondary" type="button">重置筛选</button>
+      </div>
+      <div id="group-filter-chip" class="filter-chip" hidden><span id="group-filter-label"></span><button id="clear-group-filter" class="secondary" type="button">清除框成员筛选</button></div>
+      <p id="selection-note" class="muted">默认展示本机和主机未知的注册记录。已注册不等于在线。</p>
+    </section>
+
+    <main>
+      <div id="list-view">
+      <section class="directory-section" aria-labelledby="local-heading">
+        <div class="section-heading"><div><p class="eyebrow">LOCAL</p><h2 id="local-heading">本机 Agent <span id="local-count" class="count">0</span></h2></div></div>
+        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌</span><span>角色</span><span>Project</span><span>Run</span><span>Task</span><span>登记目录</span></div>
+        <div id="local-list" class="agent-list"><p class="empty">正在读取…</p></div>
+      </section>
+      <section class="directory-section" aria-labelledby="unknown-heading">
+        <div class="section-heading"><div><p class="eyebrow">UNKNOWN HOST</p><h2 id="unknown-heading">主机未知 <span id="unknown-count" class="count">0</span></h2></div></div>
+        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌</span><span>角色</span><span>Project</span><span>Run</span><span>Task</span><span>登记目录</span></div>
+        <div id="unknown-list" class="agent-list"><p class="empty">正在读取…</p></div>
+      </section>
+      </div>
+      <section id="graph-view" class="panel" aria-label="Agent 关系图" hidden>
+        <div class="graph-controls">
+          <label for="graph-mode">分组<select id="graph-mode"><option value="worktree">登记目录</option><option value="project">Project</option><option value="run">Run</option></select></label>
+          <label><input id="show-task-links" type="checkbox" checked> 同 Task 关联</label>
+          <button id="clear-graph-focus" class="secondary" type="button">清除选择</button>
+          <button id="graph-zoom-in" class="secondary" type="button" aria-label="放大关系图">＋</button>
+          <button id="graph-zoom-out" class="secondary" type="button" aria-label="缩小关系图">−</button>
+          <button data-pan="40,0" class="secondary" type="button" aria-label="向右平移">→</button>
+          <button data-pan="-40,0" class="secondary" type="button" aria-label="向左平移">←</button>
+          <button data-pan="0,-40" class="secondary" type="button" aria-label="向上平移">↑</button>
+          <button data-pan="0,40" class="secondary" type="button" aria-label="向下平移">↓</button>
+          <button id="graph-fit" class="secondary" type="button">适配画布</button>
+        </div>
+        <p class="graph-legend"><span class="task-line" aria-hidden="true"></span>半透明细实线：同 Task 显式关联，无箭头；不证明已经执行或发生通信。通信、委派箭头需未来接入事件后才可展示。</p>
+        <p id="graph-messages" class="muted"></p>
+        <p id="graph-notice" role="status" aria-live="polite"></p>
+        <div class="graph-layout"><div id="graph-container"></div><aside id="graph-details" aria-label="关系图详情">选择 Agent 查看详情。登记信息不表示在线。</aside></div>
+      </section>
+    </main>
+    <footer>只读名册 · Task 关联仅来自显式分类文件；AO 来源任务引用不自动构成 Run 节点。</footer>
+  </div>
+</body>
+</html>

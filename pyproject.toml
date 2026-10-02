@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opena2a"
+version = "0.1.0"
+description = "Local read-only Agent directory"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+opena2a = "opena2a.__main__:main"
+
+[tool.setuptools]
+packages = ["opena2a"]
+
+[tool.setuptools.package-data]
+opena2a = ["web/index.html", "web/style.css", "web/app.js", "web/graph-model.js", "web/graph-view.js"]

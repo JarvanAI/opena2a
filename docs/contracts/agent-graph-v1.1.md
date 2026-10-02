@@ -1,6 +1,6 @@
 # V1.1 Agent 关系图 Spec
 
-日期：2026-10-02。状态：设计方向已获用户认可，本文件为 V1.1 的可观察行为合同；实现与验收尚未完成。设计依据：[Agent 关系图设计](../planning/0006-agent-relationship-map-design.md)。输入合同继续使用 [V1 名册与关联](agent-directory-v1.md)，不更改 Registry 或 bindings 的版本。
+日期：2026-10-02。状态：设计方向已获用户认可，本文件为 V1.1 的可观察行为合同；实现与 V1.1 范围验收已完成，实际结果与平台边界见 [验证记录](../verification/V1.1-agent-graph-results.md)。设计依据：[Agent 关系图设计](../planning/0006-agent-relationship-map-design.md)。输入合同继续使用 [V1 名册与关联](agent-directory-v1.md)，不更改 Registry 或 bindings 的版本。
 
 ## 1. 交付范围
 

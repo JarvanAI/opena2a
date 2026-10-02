@@ -1,0 +1,62 @@
+"""Command-line entry point for the local Agent directory."""
+
+import argparse
+from ipaddress import IPv4Address
+import sys
+import webbrowser
+
+from .directory import load_config
+from .server import create_server
+
+
+def _port(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError('port must be between 1 and 65535')
+    return port
+
+
+def _host(value):
+    try:
+        return str(IPv4Address(value))
+    except ValueError:
+        raise argparse.ArgumentTypeError('host must be an IPv4 address') from None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Serve the local Agent directory')
+    parser.add_argument('--config', required=True, help='explicit configuration JSON file')
+    parser.add_argument('--host', type=_host, default='127.0.0.1', help='bind IPv4 address; use 0.0.0.0 for LAN access (default: 127.0.0.1)')
+    parser.add_argument('--port', type=_port, default=8765, help='HTTP port (default: 8765)')
+    parser.add_argument('--no-open', action='store_true', help='do not open a browser')
+    args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+    except ValueError:
+        print('config_invalid: check the configuration JSON and required fields.', file=sys.stderr)
+        return 2
+    try:
+        server = create_server(config, args.port, host=args.host)
+    except OSError as error:
+        print(f'Cannot listen on {args.host}:{args.port}: {error.strerror or "socket unavailable"}; check bind permissions or choose another --host/--port.', file=sys.stderr)
+        return 2
+    try:
+        browser_host = '127.0.0.1' if args.host == '0.0.0.0' else args.host
+        url = f'http://{browser_host}:{server.server_port}/'
+        print(f'Listening: http://{args.host}:{server.server_port}/', flush=True)
+        print(f'Agent directory: {url}', flush=True)
+        if not args.no_open:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

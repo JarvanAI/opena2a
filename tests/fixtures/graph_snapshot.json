@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-10-02T00:00:00Z",
+  "sources": [
+    {
+      "authority_id": "auth-1",
+      "profile_id": "prof-1",
+      "status": "ok",
+      "last_success_at": "2026-10-02T00:00:00Z",
+      "error_code": null
+    },
+    {
+      "authority_id": "auth-2",
+      "profile_id": "prof-2",
+      "status": "ok",
+      "last_success_at": "2026-10-02T00:00:00Z",
+      "error_code": null
+    },
+    {
+      "authority_id": "auth-3",
+      "profile_id": "prof-3",
+      "status": "ok",
+      "last_success_at": "2026-10-02T00:00:00Z",
+      "error_code": null
+    },
+    {
+      "authority_id": "auth-4",
+      "profile_id": "prof-4",
+      "status": "ok",
+      "last_success_at": "2026-10-02T00:00:00Z",
+      "error_code": null
+    }
+  ],
+  "classification": {
+    "status": "ok",
+    "error_code": null
+  },
+  "counts": {
+    "local_registered": 4,
+    "host_unknown": 1,
+    "remote_excluded": 1
+  },
+  "agents": [
+    {
+      "key": [
+        "auth-1",
+        "prof-1",
+        "worker"
+      ],
+      "name": "worker",
+      "brand": "FixtureBrand",
+      "role": "analyst",
+      "description": "F6 fixture a",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": "/fixture/shared",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "P1",
+            "name": "Project One"
+          },
+          "run": {
+            "key": [
+              "planner",
+              null,
+              "R1"
+            ],
+            "title": "R1"
+          },
+          "task": {
+            "key": [
+              "planner",
+              null,
+              "R1",
+              "T1"
+            ],
+            "title": "Task One"
+          },
+          "worktree_path": "/fixture/execution/a",
+          "origin_ref": "fixture:F6/a/1"
+        },
+        {
+          "project": {
+            "id": "P2",
+            "name": "Project Two"
+          },
+          "run": null,
+          "task": null,
+          "worktree_path": "/fixture/execution/a",
+          "origin_ref": "fixture:F6/a/2"
+        }
+      ]
+    },
+    {
+      "key": [
+        "auth-1",
+        "prof-1",
+        "builder"
+      ],
+      "name": "builder",
+      "brand": "FixtureBrand",
+      "role": "implementer",
+      "description": "F6 fixture b",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": "/fixture/b",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "P1",
+            "name": "Project One"
+          },
+          "run": {
+            "key": [
+              "planner",
+              null,
+              "R1"
+            ],
+            "title": "R1"
+          },
+          "task": {
+            "key": [
+              "planner",
+              null,
+              "R1",
+              "T1"
+            ],
+            "title": "Task One"
+          },
+          "worktree_path": "/fixture/execution/b",
+          "origin_ref": "fixture:F6/b/1"
+        }
+      ]
+    },
+    {
+      "key": [
+        "auth-2",
+        "prof-2",
+        "worker"
+      ],
+      "name": "worker",
+      "brand": "FixtureBrand",
+      "role": "analyst",
+      "description": "F6 fixture c",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": "/fixture/shared",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "P1",
+            "name": "Project One"
+          },
+          "run": {
+            "key": [
+              "planner",
+              null,
+              "R2"
+            ],
+            "title": "R2"
+          },
+          "task": {
+            "key": [
+              "planner",
+              null,
+              "R2",
+              "T1"
+            ],
+            "title": "Task One"
+          },
+          "worktree_path": "/fixture/execution/c",
+          "origin_ref": "fixture:F6/c/1"
+        }
+      ]
+    },
+    {
+      "key": [
+        "auth-1",
+        "prof-1",
+        "idle"
+      ],
+      "name": "idle",
+      "brand": "FixtureBrand",
+      "role": "analyst",
+      "description": "F6 fixture d",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": null,
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": []
+    },
+    {
+      "key": [
+        "auth-3",
+        "prof-3",
+        "unknown"
+      ],
+      "name": "unknown",
+      "brand": "FixtureBrand",
+      "role": "analyst",
+      "description": "F6 fixture u",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": "/fixture/u",
+      "host_status": "unknown",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": []
+    },
+    {
+      "key": [
+        "auth-4",
+        "prof-4",
+        "remote"
+      ],
+      "name": "remote",
+      "brand": "FixtureBrand",
+      "role": "analyst",
+      "description": "F6 fixture r",
+      "observed_at": "2026-10-02T00:00:00Z",
+      "worktree_path": "/fixture/r",
+      "host_status": "remote",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "P1",
+            "name": "Project One"
+          },
+          "run": {
+            "key": [
+              "planner",
+              null,
+              "R1"
+            ],
+            "title": "R1"
+          },
+          "task": {
+            "key": [
+              "planner",
+              null,
+              "R1",
+              "T1"
+            ],
+            "title": "Task One"
+          },
+          "worktree_path": "/fixture/execution/r",
+          "origin_ref": "fixture:F6/r/1"
+        }
+      ]
+    }
+  ],
+  "unresolved_assignments": 0
+}
