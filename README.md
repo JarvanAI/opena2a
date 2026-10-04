@@ -57,6 +57,10 @@ python3 -m opena2a --config config.json
 
 完整操作、安装方法与故障排查见 [中文使用说明](docs/usage.md)。本机配置不进入产品 Git。
 
+已验收环境为 Linux 服务端（Python 3.13.11）与 Windows Edge 浏览器；其他 Python 版本及 Windows 原生服务端尚未完成验收。开发回归命令与安装包验证见 [验证记录](docs/verification/V1.1-agent-graph-results.md)。
+
+后续易用性与开源准备见 [Cursor / Opus 5.5 中文评审](docs/planning/0008-open-source-cursor-opus-5.5-review.md)，其中的免 AO 演示、英文入口与 CI 均为建议，尚未实现。
+
 支持用 `--host 0.0.0.0` 开放局域网访问；Agent Edge 的打开命令和当前验证边界见 [局域网使用说明](docs/usage.md#局域网访问与-agent-edge)。
 
 执行资料：[V1 数据合同](docs/contracts/agent-directory-v1.md) · [V1 实施计划](docs/planning/0005-agent-os-v1-implementation-plan.md) · [验证记录与覆盖边界](docs/verification/V1-agent-directory.md)。
