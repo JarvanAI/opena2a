@@ -11,6 +11,13 @@ from .directory import read_directory
 
 WEB_ROOT = Path(__file__).with_name('web')
 REFRESH_SECONDS = 5
+
+
+def load_demo_snapshot():
+    """Read only the synthetic snapshot shipped with this package."""
+    return json.loads(Path(__file__).with_name('demo_snapshot.json').read_text(encoding='utf-8'))
+
+
 _STATIC = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
@@ -36,9 +43,9 @@ class _DirectoryCache:
             return self.snapshot
 
 
-def create_server(config, port=8765, *, host='127.0.0.1'):
+def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
     """Bind the selected IPv4 address; caller owns serve_forever and close."""
-    cache = _DirectoryCache(config)
+    cache = _DirectoryCache(config) if snapshot is None else None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -58,7 +65,7 @@ def create_server(config, port=8765, *, host='127.0.0.1'):
             path = urlsplit(self.path).path
             if path == '/api/directory':
                 try:
-                    body = json.dumps(cache.get(), ensure_ascii=True).encode('utf-8')
+                    body = json.dumps(snapshot if snapshot is not None else cache.get(), ensure_ascii=True).encode('utf-8')
                 except Exception:
                     self._respond(500, b'directory_unavailable')
                     return

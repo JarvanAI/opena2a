@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 import http.client
 
@@ -197,30 +199,70 @@ def _request(port, method, path):
         connection.close()
 
 
-def _check_http(port, failures):
-    try:
-        status, content_type, body = _request(port, 'GET', '/api/directory')
-        if status != 200:
-            failures.append(f'GET /api/directory returned HTTP {status}, expected 200.')
-        if content_type.split(';', 1)[0].strip() != 'application/json':
-            failures.append(f'GET /api/directory returned unexpected Content-Type: {content_type!r}.')
-        try:
-            payload = json.loads(body)
-        except (UnicodeError, ValueError):
-            failures.append('GET /api/directory did not return valid JSON.')
-        else:
-            if not isinstance(payload, dict):
-                failures.append('GET /api/directory JSON was not an object.')
-                payload = {}
-            if payload.get('schema_version') != 1:
-                failures.append('GET /api/directory did not return schema_version 1.')
-            sources = payload.get('sources')
-            if (not isinstance(sources, list) or len(sources) != 1
-                    or not isinstance(sources[0], dict) or sources[0].get('status') != 'ok'):
-                failures.append('GET /api/directory did not read the fake AO fixture successfully.')
-    except (OSError, http.client.HTTPException) as error:
-        failures.append(f'GET /api/directory failed: {error}')
+def _check_wheel_contract(members, metadata, packaged_snapshot):
+    required = [
+        'opena2a/demo_snapshot.json',
+        'opena2a/web/index.html',
+        'opena2a/web/style.css',
+        'opena2a/web/app.js',
+        'opena2a/web/graph-model.js',
+        'opena2a/web/graph-view.js',
+    ]
+    missing = [name for name in required if name not in members]
+    if missing:
+        raise CheckFailure('Wheel is missing packaged demo files: ' + ', '.join(missing))
+    if 'Version: 0.2.0a1' not in metadata:
+        raise CheckFailure('Wheel metadata does not declare version 0.2.0a1.')
+    if 'JarvanAI' not in metadata:
+        raise CheckFailure('Wheel metadata is missing JarvanAI.')
+    if 'https://github.com/JarvanAI/opena2a' not in metadata:
+        raise CheckFailure('Wheel metadata is missing the JarvanAI repository URL.')
+    if 'Permission is hereby granted' not in metadata:
+        raise CheckFailure('Wheel metadata is missing the MIT license text from LICENSE.')
+    if not isinstance(packaged_snapshot, dict) or packaged_snapshot.get('demo') is not True:
+        raise CheckFailure('Packaged demo snapshot does not set demo true.')
 
+
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def _start_demo_cli(entrypoint, *, cwd, env):
+    """Start the installed console script outside the repository."""
+    port = _free_port()
+    process = subprocess.Popen(
+        [str(entrypoint), '--demo', '--no-open', '--host', '127.0.0.1', '--port', str(port)],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + SERVER_START_TIMEOUT
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            raise CheckFailure(
+                'Installed --demo exited before serving.\n'
+                f'stdout: {_display_output(stdout)}\n'
+                f'stderr: {_display_output(stderr)}'
+            )
+        try:
+            status, _, _ = _request(port, 'GET', '/api/directory')
+        except (OSError, http.client.HTTPException):
+            time.sleep(0.05)
+            continue
+        if status == 200:
+            return process, port
+        time.sleep(0.05)
+    _stop_server(process)
+    raise CheckFailure(f'Installed --demo did not serve HTTP within {SERVER_START_TIMEOUT}s.')
+
+
+def _check_static(port, failures):
     web_root = REPO_ROOT / 'opena2a' / 'web'
     for route, (filename, expected_mime) in STATIC_RESOURCES.items():
         source_path = web_root / filename
@@ -250,6 +292,66 @@ def _check_http(port, failures):
             )
 
 
+def _check_http(port, failures):
+    try:
+        status, content_type, body = _request(port, 'GET', '/api/directory')
+        if status != 200:
+            failures.append(f'GET /api/directory returned HTTP {status}, expected 200.')
+        if content_type.split(';', 1)[0].strip() != 'application/json':
+            failures.append(f'GET /api/directory returned unexpected Content-Type: {content_type!r}.')
+        try:
+            payload = json.loads(body)
+        except (UnicodeError, ValueError):
+            failures.append('GET /api/directory did not return valid JSON.')
+        else:
+            if not isinstance(payload, dict):
+                failures.append('GET /api/directory JSON was not an object.')
+                payload = {}
+            if payload.get('schema_version') != 1:
+                failures.append('GET /api/directory did not return schema_version 1.')
+            sources = payload.get('sources')
+            if (not isinstance(sources, list) or len(sources) != 1
+                    or not isinstance(sources[0], dict) or sources[0].get('status') != 'ok'):
+                failures.append('GET /api/directory did not read the fake AO fixture successfully.')
+    except (OSError, http.client.HTTPException) as error:
+        failures.append(f'GET /api/directory failed: {error}')
+
+    _check_static(port, failures)
+
+
+def _check_installed_demo(entrypoint, packaged_snapshot, *, cwd, env, failures):
+    marker = Path(cwd) / 'ao-was-launched'
+    process = None
+    try:
+        process, port = _start_demo_cli(entrypoint, cwd=cwd, env=env)
+        status, content_type, body = _request(port, 'GET', '/api/directory')
+        if status != 200:
+            failures.append(f'Installed --demo GET /api/directory returned HTTP {status}.')
+            return
+        if content_type.split(';', 1)[0].strip() != 'application/json':
+            failures.append(f'Installed --demo returned unexpected Content-Type: {content_type!r}.')
+        try:
+            payload = json.loads(body)
+        except (UnicodeError, ValueError):
+            failures.append('Installed --demo did not return JSON.')
+            return
+        if payload != packaged_snapshot:
+            failures.append('Installed --demo served a snapshot that differs from the packaged file.')
+        if payload.get('demo') is not True:
+            failures.append('Installed --demo response did not set demo true.')
+        _check_static(port, failures)
+        index_status, _, index_body = _request(port, 'GET', '/')
+        if index_status != 200 or b'id="demo-banner"' not in index_body or b'Synthetic demo data.' not in index_body:
+            failures.append('Installed demo page is missing the bilingual synthetic banner.')
+    except (OSError, http.client.HTTPException, CheckFailure) as error:
+        failures.append(str(error))
+    finally:
+        if process is not None:
+            _stop_server(process)
+    if marker.exists():
+        failures.append('Installed --demo launched an AO executable.')
+
+
 def check_package():
     _check_build_tools()
     if not FAKE_AO.is_file():
@@ -276,6 +378,10 @@ def check_package():
         wheel_path = wheels[0]
         with zipfile.ZipFile(wheel_path) as wheel:
             members = set(wheel.namelist())
+            metadata_name = next((name for name in members if name.endswith('.dist-info/METADATA')), '')
+            metadata = wheel.read(metadata_name).decode('utf-8') if metadata_name else ''
+            packaged_snapshot = json.loads(wheel.read('opena2a/demo_snapshot.json')) if 'opena2a/demo_snapshot.json' in members else None
+        _check_wheel_contract(members, metadata, packaged_snapshot)
         packaged_tests = sorted(
             member for member in members if 'tests' in member.rstrip('/').split('/')
         )
@@ -328,6 +434,18 @@ def check_package():
         finally:
             _stop_server(server_process)
 
+        outside = temp / 'outside-cwd'
+        outside.mkdir()
+        (outside / 'config.json').write_text('{', encoding='utf-8')
+        marker = outside / 'ao-was-launched'
+        (outside / 'ao').write_text(f'#!/bin/sh\necho launched > "{marker}"\nexit 99\n', encoding='utf-8')
+        os.chmod(outside / 'ao', 0o755)
+        demo_env = _clean_python_env()
+        demo_env['PATH'] = f'{outside}{os.pathsep}{demo_env.get("PATH", "")}'
+        demo_failures = []
+        _check_installed_demo(entrypoint, packaged_snapshot, cwd=outside, env=demo_env, failures=demo_failures)
+        failures.extend(demo_failures)
+
         if failures:
             raise CheckFailure('\n'.join(failures))
 
@@ -348,7 +466,7 @@ def main():
         return 1
     print(f'Package check passed: {wheel_name}')
     print(f'Installed module: {module_path}')
-    print('Verified --help, /api/directory, and five static resources against source SHA-256.')
+    print('Verified --help, /api/directory, installed --demo, and five static resources against source SHA-256.')
     return 0
 
 

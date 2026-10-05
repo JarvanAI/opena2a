@@ -4,10 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opena2a"
-version = "0.1.0"
-description = "Local read-only Agent directory"
+version = "0.2.0a1"
+description = "Local read-only Agent roster and relationship map"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "JarvanAI"}]
 requires-python = ">=3.10"
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/JarvanAI/opena2a"
+Issues = "https://github.com/JarvanAI/opena2a/issues"
 
 [project.scripts]
 opena2a = "opena2a.__main__:main"
@@ -16,4 +23,4 @@ opena2a = "opena2a.__main__:main"
 packages = ["opena2a"]
 
 [tool.setuptools.package-data]
-opena2a = ["web/index.html", "web/style.css", "web/app.js", "web/graph-model.js", "web/graph-view.js"]
+opena2a = ["demo_snapshot.json", "web/index.html", "web/style.css", "web/app.js", "web/graph-model.js", "web/graph-view.js"]

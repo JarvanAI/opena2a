@@ -99,3 +99,8 @@ function buildGraphModel(snapshot, filters = {}, options = {}) {
       matched_unknown: nodes.filter(node => node.agent.host_status === 'unknown').length, matched_total: nodes.length},
     focusedAgentId, notifications, messages};
 }
+/* Defaults apply once; subsequent polling preserves the user's view choice. */
+function directoryViewState(snapshot, selection) {
+  const defaults = snapshot.demo === true ? { view: 'graph', mode: 'project' } : { view: 'list', mode: 'worktree' };
+  return { ...defaults, ...selection };
+}

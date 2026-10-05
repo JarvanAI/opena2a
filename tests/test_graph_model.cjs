@@ -108,3 +108,50 @@ test('source status and last-success metadata remain available by full scope',()
  assert.equal(m.sources[0].last_success_at,'2026-10-01T00:00:00Z');assert.equal(JSON.stringify(s),before);
  delete s.sources;assert.deepEqual(build(s).sources,[]);
 });
+test('demo first presentation is project graph and a later selection is kept', () => {
+  assert.equal(typeof context.directoryViewState, 'function');
+  const viewState = (...args) => JSON.parse(JSON.stringify(context.directoryViewState(...args)));
+  const demo = {demo: true, schema_version: 1};
+  assert.deepEqual(viewState(demo, null), {view: 'graph', mode: 'project'});
+  assert.deepEqual(viewState(demo, undefined), {view: 'graph', mode: 'project'});
+  assert.deepEqual(viewState({schema_version: 1}, null), {view: 'list', mode: 'worktree'});
+  assert.deepEqual(viewState({demo: false}, null), {view: 'list', mode: 'worktree'});
+  assert.deepEqual(viewState(demo, {view: 'graph'}), {view: 'graph', mode: 'project'});
+  assert.deepEqual(viewState(demo, {view: 'list'}), {view: 'list', mode: 'project'});
+  assert.deepEqual(viewState({schema_version: 1}, {view: 'graph'}), {view: 'graph', mode: 'worktree'});
+  const listed = {view: 'list', mode: 'worktree'};
+  const grouped = {view: 'graph', mode: 'run'};
+  assert.deepEqual(viewState(demo, listed), listed);
+  assert.deepEqual(viewState(demo, grouped), grouped);
+});
+test('bundled demo snapshot shares full task keys through the existing graph model', () => {
+  const demoPath = path.join(__dirname, '../opena2a/demo_snapshot.json');
+  assert.equal(fs.existsSync(demoPath), true, 'missing opena2a/demo_snapshot.json');
+  const demo = JSON.parse(fs.readFileSync(demoPath, 'utf8'));
+  assert.equal(demo.demo, true);
+  assert.equal(demo.schema_version, 1);
+  assert.ok(demo.agents.length >= 12 && demo.agents.length <= 16);
+  const projects = new Set();
+  const byTask = new Map();
+  for (const agent of demo.agents) {
+    assert.equal(String(agent.worktree_path).includes('/home/'), false);
+    for (const membership of agent.memberships || []) {
+      projects.add(membership.project.id);
+      assert.equal(membership.task.key.length, 4);
+      const key = JSON.stringify(membership.task.key);
+      if (!byTask.has(key)) byTask.set(key, []);
+      byTask.get(key).push(JSON.stringify(agent.key));
+    }
+  }
+  assert.equal(projects.size, 3);
+  const shared = [...byTask.values()].find(group => new Set(group).size >= 2);
+  assert.ok(shared, 'expected one full task key shared by two agents');
+  assert.equal(build(demo, {}, {mode: 'project', showTaskLinks: true}).relations.length, 0);
+  const focused = build(demo, {}, {mode: 'project', focusedAgentId: shared[0], showTaskLinks: true});
+  assert.equal(focused.mode, 'project');
+  assert.ok(focused.relations.length >= 1);
+  assert.equal(focused.relations[0].type, 'shared_task_assignment');
+  assert.equal(focused.relations[0].eventTime, null);
+  assert.match(focused.relations[0].explanation, /不证明/);
+  assert.equal(new Set(focused.agents.map(agent => JSON.stringify(agent.key))).size, focused.agents.length);
+});

@@ -2,21 +2,48 @@
 
 第一版打开本机 WebUI，查看已接入 AO 注册域中的 Agent，并按 Project、Run 和登记工作目录筛选。V1.1 增加列表与关系图切换；关系图只显示 Agent 节点，并按登记目录、Project 或 Run 分组。Task 是某次 Run 中的节点，显示在关联详情中；完整 Run DAG 属于产品 V2，尚未实现。
 
-## 启动
+## 免 AO 试用
+
+Linux 或 macOS 安装 Python 3.10+，在仓库目录中创建虚拟环境并启动：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+opena2a --demo
+```
+
+浏览器打开 `http://127.0.0.1:8765`。页面从 Project 关系图开始，显示 12 个合成 Agent、3 个 Project，带双语演示提示。连线表示同完整 Task 的成员关系。Demo 只读包内固定快照，不接触个人 AO 或配置文件，不探测在线状态。安装可能下载构建工具，运行时无需外部网络服务或模型。
+
+`--demo` 和 `--config` 必须二选一。按 Ctrl+C 停止；可用 `--no-open` 关闭自动打开浏览器。Linux 已有本地验证；macOS 尽力兼容，真实 Mac 上接入 AO 尚未验收。
+
+## 接入真实 AO
 
 在仓库根目录运行，Python 需要 3.10 或更高版本：
 
 ```bash
-python3 -m opena2a --config .worktree/agent-os-v1/config.json
+cp examples/ao-directory.config.json config.json
+# 编辑 config.json，替换实际 authority、profile、宿主映射及需要的关联文件。
+python3 -m opena2a --config config.json
 ```
 
-本机已有上述配置时，程序在 `http://127.0.0.1:8765` 启动并尝试打开浏览器。按 Ctrl+C 停止。指定另一个本机端口或关闭自动打开：
+程序在 `http://127.0.0.1:8765` 启动并尝试打开浏览器。按 Ctrl+C 停止。指定另一个本机端口或关闭自动打开：
 
 ```bash
-python3 -m opena2a --config .worktree/agent-os-v1/config.json --port 29004 --no-open
+python3 -m opena2a --config config.json --port 8766 --no-open
 ```
 
-### 局域网访问与 Agent Edge
+### 局域网访问
+
+```bash
+opena2a --config config.json --host 0.0.0.0 --no-open
+```
+
+在可信局域网内访问 `http://<服务端当前网卡的 IPv4 地址>:8765/`。服务无登录鉴权，访问者可见名册与目录信息；不要直接开放公网。Demo 同样可显式选择监听地址。
+
+### 本开发机的 Agent Edge 验收记录
+
+以下为本开发环境的历史配置及操作记录，新机器不需要这些绝对路径、桥接工具或端口转发。
 
 2026-10-02 确认支持按需开放局域网。在有网络权限的本机终端运行：
 

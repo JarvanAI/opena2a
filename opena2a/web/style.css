@@ -121,3 +121,4 @@ input:focus-visible { outline: 3px solid #e29743; outline-offset: 3px; }
 .page, main, .panel { min-width: 0; }
 @media (min-width: 1001px) and (max-width: 1250px) { .agent-summary, .list-heading { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
 @media (max-width: 900px) { .graph-layout { grid-template-columns: minmax(0, 1fr); } }
+.demo-banner { position: sticky; top: 0; z-index: 2; padding: 12px 16px; border: 1px solid #b49a39; border-radius: 8px; background: #fff6ce; color: #584712; line-height: 1.6; }

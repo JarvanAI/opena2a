@@ -1,0 +1,566 @@
+{
+  "schema_version": 1,
+  "demo": true,
+  "checked_at": "2026-10-05T00:00:00Z",
+  "sources": [
+    {
+      "authority_id": "synthetic-authority",
+      "profile_id": "demo",
+      "status": "ok",
+      "last_success_at": "2026-10-05T00:00:00Z",
+      "error_code": null
+    }
+  ],
+  "classification": {
+    "status": "ok",
+    "error_code": null
+  },
+  "counts": {
+    "local_registered": 11,
+    "host_unknown": 1,
+    "remote_excluded": 0
+  },
+  "unresolved_assignments": 0,
+  "agents": [
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "atlas-planner"
+      ],
+      "name": "atlas-planner",
+      "brand": "Codex",
+      "role": "Planner",
+      "description": "Synthetic Launchpad example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/launchpad/worktrees/atlas-planner",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "launchpad",
+            "name": "Launchpad"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01"
+            ],
+            "title": "Launchpad preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/launchpad/worktrees/atlas-planner",
+          "origin_ref": "synthetic:launchpad/atlas-planner"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "nova-builder"
+      ],
+      "name": "nova-builder",
+      "brand": "Claude Code",
+      "role": "Executor",
+      "description": "Synthetic Launchpad example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/launchpad/worktrees/nova-builder",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "launchpad",
+            "name": "Launchpad"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01"
+            ],
+            "title": "Launchpad preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/launchpad/worktrees/nova-builder",
+          "origin_ref": "synthetic:launchpad/nova-builder"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "sage-reviewer"
+      ],
+      "name": "sage-reviewer",
+      "brand": "Antigravity",
+      "role": "Reviewer",
+      "description": "Synthetic Launchpad example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/launchpad/worktrees/sage-reviewer",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "launchpad",
+            "name": "Launchpad"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01"
+            ],
+            "title": "Launchpad preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/launchpad/worktrees/sage-reviewer",
+          "origin_ref": "synthetic:launchpad/sage-reviewer"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "pulse-tester"
+      ],
+      "name": "pulse-tester",
+      "brand": "Cursor",
+      "role": "Tester",
+      "description": "Synthetic Launchpad example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/launchpad/worktrees/pulse-tester",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "launchpad",
+            "name": "Launchpad"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01"
+            ],
+            "title": "Launchpad preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "launchpad-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/launchpad/worktrees/pulse-tester",
+          "origin_ref": "synthetic:launchpad/pulse-tester"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "maple-writer"
+      ],
+      "name": "maple-writer",
+      "brand": "Codex",
+      "role": "Planner",
+      "description": "Synthetic Docs Engine example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/docs-engine/worktrees/maple-writer",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "docs-engine",
+            "name": "Docs Engine"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01"
+            ],
+            "title": "Docs Engine preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/docs-engine/worktrees/maple-writer",
+          "origin_ref": "synthetic:docs-engine/maple-writer"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "cedar-editor"
+      ],
+      "name": "cedar-editor",
+      "brand": "Claude Code",
+      "role": "Executor",
+      "description": "Synthetic Docs Engine example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/docs-engine/worktrees/cedar-editor",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "docs-engine",
+            "name": "Docs Engine"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01"
+            ],
+            "title": "Docs Engine preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/docs-engine/worktrees/cedar-editor",
+          "origin_ref": "synthetic:docs-engine/cedar-editor"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "birch-checker"
+      ],
+      "name": "birch-checker",
+      "brand": "Antigravity",
+      "role": "Reviewer",
+      "description": "Synthetic Docs Engine example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/docs-engine/worktrees/birch-checker",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "docs-engine",
+            "name": "Docs Engine"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01"
+            ],
+            "title": "Docs Engine preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/docs-engine/worktrees/birch-checker",
+          "origin_ref": "synthetic:docs-engine/birch-checker"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "willow-reviewer"
+      ],
+      "name": "willow-reviewer",
+      "brand": "Cursor",
+      "role": "Tester",
+      "description": "Synthetic Docs Engine example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/docs-engine/worktrees/willow-reviewer",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "docs-engine",
+            "name": "Docs Engine"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01"
+            ],
+            "title": "Docs Engine preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "docs-engine-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/docs-engine/worktrees/willow-reviewer",
+          "origin_ref": "synthetic:docs-engine/willow-reviewer"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "orbit-planner"
+      ],
+      "name": "orbit-planner",
+      "brand": "Codex",
+      "role": "Planner",
+      "description": "Synthetic Eval Lab example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/eval-lab/worktrees/orbit-planner",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "eval-lab",
+            "name": "Eval Lab"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01"
+            ],
+            "title": "Eval Lab preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/eval-lab/worktrees/orbit-planner",
+          "origin_ref": "synthetic:eval-lab/orbit-planner"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "comet-runner"
+      ],
+      "name": "comet-runner",
+      "brand": "Claude Code",
+      "role": "Executor",
+      "description": "Synthetic Eval Lab example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/eval-lab/worktrees/comet-runner",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "eval-lab",
+            "name": "Eval Lab"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01"
+            ],
+            "title": "Eval Lab preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01",
+              "draft"
+            ],
+            "title": "Draft implementation"
+          },
+          "worktree_path": "/synthetic/eval-lab/worktrees/comet-runner",
+          "origin_ref": "synthetic:eval-lab/comet-runner"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "lumen-critic"
+      ],
+      "name": "lumen-critic",
+      "brand": "Antigravity",
+      "role": "Reviewer",
+      "description": "Synthetic Eval Lab example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/eval-lab/worktrees/lumen-critic",
+      "host_status": "local",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "eval-lab",
+            "name": "Eval Lab"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01"
+            ],
+            "title": "Eval Lab preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/eval-lab/worktrees/lumen-critic",
+          "origin_ref": "synthetic:eval-lab/lumen-critic"
+        }
+      ]
+    },
+    {
+      "key": [
+        "synthetic-authority",
+        "demo",
+        "echo-observer"
+      ],
+      "name": "echo-observer",
+      "brand": "Cursor",
+      "role": "Tester",
+      "description": "Synthetic Eval Lab example; no real agent or process.",
+      "observed_at": "2026-10-05T00:00:00Z",
+      "worktree_path": "/synthetic/eval-lab/worktrees/echo-observer",
+      "host_status": "unknown",
+      "source_task": {
+        "ref": null,
+        "title": null
+      },
+      "memberships": [
+        {
+          "project": {
+            "id": "eval-lab",
+            "name": "Eval Lab"
+          },
+          "run": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01"
+            ],
+            "title": "Eval Lab preview"
+          },
+          "task": {
+            "key": [
+              "synthetic-planner",
+              "demo-session",
+              "eval-lab-01",
+              "review"
+            ],
+            "title": "Review evidence"
+          },
+          "worktree_path": "/synthetic/eval-lab/worktrees/echo-observer",
+          "origin_ref": "synthetic:eval-lab/echo-observer"
+        }
+      ]
+    }
+  ]
+}

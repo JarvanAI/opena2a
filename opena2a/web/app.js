@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let snapshot = null;
   let loading = false;
   let view = 'list';
+  let viewSelection = null;
   const graphOptions = { mode: 'worktree', search: '', groupId: '', pinnedGroups: {}, focusedAgentId: null, showTaskLinks: true };
   const graphView = createGraphView($('graph-container'), $('graph-details'), (action) => {
     if (action.type === 'focus') { graphOptions.focusedAgentId = action.agentId; $('graph-notice').textContent = ''; }
@@ -263,6 +264,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await response.json();
       if (data.schema_version !== 1 || !Array.isArray(data.sources) || !Array.isArray(data.agents)) throw new Error('格式');
       snapshot = data;
+      const initialView = directoryViewState(snapshot, viewSelection);
+      view = initialView.view;
+      graphOptions.mode = initialView.mode;
+      viewSelection = initialView;
+      $('demo-banner').hidden = snapshot.demo !== true;
+      $('graph-mode').value = graphOptions.mode;
+      updateView();
       $('connection').textContent = '';
       $('connection').className = 'connection';
       render();
@@ -304,6 +312,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('clear-group-filter').addEventListener('click', () => { graphOptions.groupId = ''; render(); });
   $('graph-mode').addEventListener('change', event => {
     graphOptions.mode = event.target.value;
+    viewSelection = { view, mode: graphOptions.mode };
     if (graphOptions.groupId) {
       graphOptions.groupId = '';
       $('graph-notice').textContent = '分组模式已变化，已清除原框成员筛选。';
@@ -311,11 +320,15 @@ document.addEventListener('DOMContentLoaded', () => {
     render();
   });
   $('show-task-links').addEventListener('change', event => { graphOptions.showTaskLinks = event.target.checked; render(); });
-  document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
-    view = button.dataset.view;
+  function updateView() {
     $('list-view').hidden = view !== 'list';
     $('graph-view').hidden = view !== 'graph';
     document.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.view === view)));
+  }
+  document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
+    view = button.dataset.view;
+    viewSelection = snapshot ? { view, mode: graphOptions.mode } : { view };
+    updateView();
     render();
   }));
   $('graph-fit').addEventListener('click', () => graphView.fit());

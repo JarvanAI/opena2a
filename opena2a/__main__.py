@@ -6,7 +6,7 @@ import sys
 import webbrowser
 
 from .directory import load_config
-from .server import create_server
+from .server import create_server, load_demo_snapshot
 
 
 def _port(value):
@@ -25,18 +25,23 @@ def _host(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Serve the local Agent directory')
-    parser.add_argument('--config', required=True, help='explicit configuration JSON file')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--config', help='explicit configuration JSON file')
+    mode.add_argument('--demo', action='store_true', help='show bundled synthetic data without AO or configuration')
     parser.add_argument('--host', type=_host, default='127.0.0.1', help='bind IPv4 address; use 0.0.0.0 for LAN access (default: 127.0.0.1)')
     parser.add_argument('--port', type=_port, default=8765, help='HTTP port (default: 8765)')
     parser.add_argument('--no-open', action='store_true', help='do not open a browser')
     args = parser.parse_args(argv)
     try:
-        config = load_config(args.config)
+        config = None if args.demo else load_config(args.config)
     except ValueError:
         print('config_invalid: check the configuration JSON and required fields.', file=sys.stderr)
         return 2
     try:
-        server = create_server(config, args.port, host=args.host)
+        if args.demo:
+            server = create_server(None, args.port, host=args.host, snapshot=load_demo_snapshot())
+        else:
+            server = create_server(config, args.port, host=args.host)
     except OSError as error:
         print(f'Cannot listen on {args.host}:{args.port}: {error.strerror or "socket unavailable"}; check bind permissions or choose another --host/--port.', file=sys.stderr)
         return 2
