@@ -67,6 +67,23 @@ class ServerTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_numeric_bind_serves_without_hostname_resolution(self):
+        for host in ('127.0.0.1', '0.0.0.0'):
+            for snapshot in (None, {'schema_version': 1, 'demo': True, 'sources': [], 'agents': []}):
+                with self.subTest(host=host, demo=snapshot is not None):
+                    with patch('socket.getfqdn', side_effect=AssertionError('DNS unavailable')):
+                        try:
+                            server = self.start(host=host, snapshot=snapshot)
+                        except AssertionError:
+                            self.fail('An explicit numeric bind must not depend on hostname resolution.')
+                        self.assertEqual(server.server_name, host)
+                        self.assertGreater(server.server_port, 0)
+                        status, _, body = self.request(server, 'GET', '/api/directory')
+                        self.assertEqual(status, 200)
+                        payload = json.loads(body)
+                        self.assertEqual(payload['schema_version'], 1)
+                        self.assertEqual(payload.get('demo', False), snapshot is not None)
+
     def test_fixed_routes_and_method_rejection_over_loopback(self):
         server = self.start()
         self.assertEqual(server.server_address[0], '127.0.0.1')

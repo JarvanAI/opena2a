@@ -3,6 +3,7 @@
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 import threading
 import time
 from urllib.parse import urlsplit
@@ -41,6 +42,13 @@ class _DirectoryCache:
                 self.snapshot = read_directory(self.config, self.snapshot)
                 self.refreshed_at = time.monotonic()
             return self.snapshot
+
+
+class _NumericHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Explicit IP binds need no reverse DNS, which can stall offline startup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
@@ -87,4 +95,4 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
                 return lambda: self._respond(405, b'method_not_allowed')
             raise AttributeError(name)
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _NumericHTTPServer((host, port), Handler)

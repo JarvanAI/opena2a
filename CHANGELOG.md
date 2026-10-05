@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - GitHub issue templates for bug reports and feature requests (`.github/ISSUE_TEMPLATE/`).
   - Candidate release draft (`docs/releases/v0.2.0a1.md`).
 
+### Fixed
+- Numeric IPv4 server binds avoid unnecessary reverse DNS, which can delay local startup on macOS or hosts with slow name resolution.
+
 ### Changed
 - Clarified relationship line semantics: lines represent undirected co-membership in the exact same Task assignment key; they do not indicate past/present messaging, execution order, dependency, or online presence.
 - Explicitly documented platform verification boundaries: Linux verified on Python 3.13; macOS best-effort pending physical AO acceptance; Windows native AO execution unverified.
