@@ -90,11 +90,13 @@ To inspect your real Arborist-Orca (AO) registry:
 
 ## Platform Support
 
-- **Linux**: Existing directory, graph and wheel checks were run on Python 3.13; preview verification is recorded separately.
-- **macOS**: Best-effort compatibility; pending verification in a physical macOS AO environment.
+- **Linux**: Python 3.10 and 3.13 pass unit/HTTP, graph-model, and installed-wheel checks in CI.
+- **macOS**: The same Python 3.10/3.13 checks pass on macOS CI. Integration with a real AO installation on a user’s Mac remains unverified.
 - **Windows**: Windows Edge browser verified; native Windows AO server execution is unverified (no Windows-native AO support is claimed).
 
 ---
+
+[CI evidence](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [Verification scope](docs/verification/V1.2-open-source-preview-results.md)
 
 ## Roadmap
 

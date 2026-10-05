@@ -90,11 +90,13 @@ opena2a --demo
 
 ## 平台支持与验证范围
 
-- **Linux**：已有名册、图模型及 wheel 在 Python 3.13 下的验证；本次预览版验证单独记录。
-- **macOS**：尽力兼容；尚未在物理 macOS AO 真实环境中完成验收。
+- **Linux**：Python 3.10/3.13 的单元测试、HTTP、图模型及隔离 wheel 检查均通过 CI。
+- **macOS**：上述 Python 3.10/3.13 检查已通过 macOS CI；用户 Mac 上接入真实 AO 仍未验收，继续按尽力兼容提供支持。
 - **Windows**：已通过 Windows Edge 浏览器验收；Windows 原生服务端运行 AO 尚未完成验证（不宣称支持 Windows 原生 AO 服务端）。
 
 ---
+
+[CI 证据](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [验证范围](docs/verification/V1.2-open-source-preview-results.md)
 
 ## 路线图
 
