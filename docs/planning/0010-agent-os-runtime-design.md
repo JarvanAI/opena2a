@@ -273,6 +273,8 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 | 空转/卡住 | 日志 N 分钟不增长 → 卡住；反复同样的工具调用与结果 → 打转；长时间花 token 无文件改动 → 只汇报 | a2aops 判断后报 rootorc | 只汇报 |
 | 速度异常 | 速度样本 | 记录，处理方式待定 | — |
 | agy 报 401 后停下 | 屏幕/日志 | a2aops：自动发"继续"，每个 tab 最多 3 次，仍失败转认证修复手册 | 自动〔dogfood 规则〕 |
+| agy 资格检查失败（`Eligibility check failed … loadCodeAssist: EOF`） | 屏幕 | 先查线路；线路正常就重启这个 agy 进程（P-agy-eligibility-restart），发消息或"继续"没用，因为 agy 会记住启动时的失败 | 自动〔dogfood 2026-11-19〕 |
+| 派活后迟迟没开工 | Orca dispatch 若干分钟仍是 `start_unknown`、没有心跳 | 读屏认出原因，按对应手册处理；认不出就告警 rootorc | 自动读屏，处理视原因〔dogfood 2026-11-19〕 |
 | Agent 空闲超过 15 分钟 | Orca agent list、日志 | 告警所属 rootorc | 只告警〔dogfood 规则〕 |
 | Codex 闲置超过 1 小时 | 日志 | 缓存已冷，换模型/换账号不再多付重读成本，是按规则调整的时机 | 按规则〔dogfood 规则〕 |
 | 使用重置卡 | — | **只有 Human** | 否〔定〕 |
@@ -313,7 +315,9 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
   - 第 2 步要往其他 Agent 的终端输入 `/exit`，这是 Orca 指南默认不允许的操作。Human 已同意 agy 切换可以自动做，因此本手册是写明的例外，别的手册不得照搬。
 - **P-agyw-launch**：`agyw exec <agy-ultra>|<agy-pro>` 启动指定账号的隔离 agy；旧对话不能直接续，要交接。
 - **P-grok-switch**：`grok-switch run <账号> -- <参数>`（单会话）或 `switch`（全局）。
-- **P-agy-auth-repair**：调用 `repair-agy-access` Skill。
+- **P-agy-auth-repair**：调用 `repair-agy-access` Skill。2026-11-19 发现它依赖的本机代理配置结构在 11-16 变了，脚本整体失效（退出码 1），已标"待复核"。
+- **P-agy-eligibility-restart**（dogfood 2026-11-19）：worker 启动时正赶上本机代理重载，资格检查断开，此后 agy 每条消息都报同一个 EOF。处理：确认线路正常 → 确认 worktree 没有未保存的改动 → `orchestration worker-stop --dispatch <id>` → `orchestration worker-start --task <task> --retry-of <id> --worktree <同一 worktree> --agent antigravity --model <原模型>` → 读屏确认开工。不能用 `--terminal` 在原终端重开（dispatch 还开着，会被拒）。
+- **手册依赖检查**（dogfood 2026-11-19）：每本手册写明依赖的外部配置结构（例如代理配置里的分组名和字段），执行前先检查；不符合就不执行、标"待复核"并上报，不硬跑。
 - 启动时指定账号：Orca `account select --agent codex|claude|antigravity --account <id>` 可让新启动的 Agent 用指定账号（不含 grok、cursor），本机尚未登记托管账号，待实测。
 
 切换账号的代价（实测）：Codex 切换后第一轮只命中 2.5%–6% 缓存，第二轮起恢复约 100%；每切一次，每个会话按全价重读整段上下文（最大一次约 47 万 token）。停着等待本身也会让缓存过期，两者分不开。agy、Claude、grok 待测。
