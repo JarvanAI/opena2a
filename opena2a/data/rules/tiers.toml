@@ -1,0 +1,16 @@
+schema_version = 1
+scale = "aa_intelligence_index_v5"
+tiers = [
+  {id = "frontier", min = 60},
+  {id = "high", min = 56},
+  {id = "medium", min = 47},
+  {id = "low"},
+]
+
+[knee]
+min_gain = 1.0
+min_cost_increase = 0.40
+
+[stale_days]
+aa = 7
+inventory = 1
