@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 from pathlib import Path
 import sqlite3
@@ -7,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.paths import config_dir, data_dir, db_path, read_secret
+import opena2a.store as store_mod
 from opena2a.store import BackupError, MIGRATIONS, StoreError, copy_database, open_db
 
 
@@ -120,6 +123,57 @@ class StoreTests(unittest.TestCase):
 
             with patch.dict(os.environ, {'AA_API_KEY': 'from-env'}):
                 self.assertEqual(read_secret('AA_API_KEY'), 'from-env')
+
+    def test_open_db_warns_on_wide_existing_data_dir_without_chmod(self):
+        self.data.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.data, 0o755)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertIn('warning:', stderr.getvalue().lower())
+        self.assertIn('0o700', stderr.getvalue())
+        self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o755)
+
+    def test_copy_database_creates_partial_with_0600_before_backup(self):
+        conn = open_db()
+        conn.close()
+        target = self.root / 'safe_copy.sqlite'
+        seen_modes = []
+        real_backup = store_mod._sqlite_backup
+
+        def spy_backup(src, dst):
+            self.assertTrue(dst.exists())
+            seen_modes.append(stat.S_IMODE(dst.stat().st_mode))
+            return real_backup(src, dst)
+
+        with patch('opena2a.store._sqlite_backup', side_effect=spy_backup):
+            copy_database(db_path(), target)
+
+        self.assertEqual(seen_modes, [0o600])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertIn('0600', copy_database.__doc__ or '')
+
+    def test_read_secret_supports_export_and_inline_comments(self):
+        with patch.dict(os.environ, {}, clear=False):
+            for key in ('K_EXPORT', 'K_INLINE', 'K_QUOTED_HASH', 'K_SINGLE_HASH', 'K_EMPTY'):
+                os.environ.pop(key, None)
+            self.config.mkdir(parents=True, exist_ok=True)
+            (self.config / 'secrets.env').write_text(
+                '\n'.join([
+                    'export K_EXPORT=val1 # trailing comment',
+                    'K_INLINE=val2 # another comment',
+                    'export K_QUOTED_HASH="val#3" # keep hash inside quotes',
+                    "K_SINGLE_HASH='val#4' # single quotes too",
+                    'K_EMPTY= # only comment',
+                ]) + '\n',
+                encoding='utf-8',
+            )
+            self.assertEqual(read_secret('K_EXPORT'), 'val1')
+            self.assertEqual(read_secret('K_INLINE'), 'val2')
+            self.assertEqual(read_secret('K_QUOTED_HASH'), 'val#3')
+            self.assertEqual(read_secret('K_SINGLE_HASH'), 'val#4')
+            self.assertIsNone(read_secret('K_EMPTY'))
 
 
 if __name__ == '__main__':

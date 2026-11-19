@@ -23,16 +23,13 @@ TIERS = ('frontier', 'high', 'medium', 'low', 'unknown', 'unmapped')
 
 
 def _cmd_refresh_aa(_args: argparse.Namespace) -> int:
-    api_key = read_secret('AA_API_KEY')
-    if not api_key:
-        print('aa_no_key: put AA_API_KEY in ~/.config/opena2a/secrets.env', file=sys.stderr)
-        return 2
+    conn = None
     try:
+        api_key = read_secret('AA_API_KEY')
+        if not api_key:
+            print('aa_no_key: put AA_API_KEY in ~/.config/opena2a/secrets.env', file=sys.stderr)
+            return 2
         conn = open_db()
-    except StoreError as err:
-        print(f'store_{err.code}', file=sys.stderr)
-        return 2
-    try:
         ii_version, rows = fetch_models(
             api_key,
             conn=conn,
@@ -42,23 +39,27 @@ def _cmd_refresh_aa(_args: argparse.Namespace) -> int:
         count = save_snapshot(conn, ii_version, rows, fetched_at)
         print(f'saved {count} models (II v{ii_version}) from {ATTRIBUTION}')
         return 0
+    except StoreError as err:
+        print(f'store_{err.code}', file=sys.stderr)
+        return 2
     except AAError as err:
         if err.code == 'no_key':
             print('aa_no_key: put AA_API_KEY in ~/.config/opena2a/secrets.env', file=sys.stderr)
         else:
             print(f'aa_{err.code}', file=sys.stderr)
         return 2
+    except Exception:
+        print('aa_failed', file=sys.stderr)
+        return 2
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _cmd_inventory(args: argparse.Namespace) -> int:
+    conn = None
     try:
         conn = open_db()
-    except StoreError as err:
-        print(f'store_{err.code}', file=sys.stderr)
-        return 2
-    try:
         results = collect(conn, runner=run_command, agents=args.agent or None)
         inv = latest_inventory(conn)
         any_ok = False
@@ -70,8 +71,15 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             else:
                 print(f'{agent}: {status}')
         return 0 if any_ok else 2
+    except StoreError as err:
+        print(f'store_{err.code}', file=sys.stderr)
+        return 2
+    except Exception:
+        print('store_failed', file=sys.stderr)
+        return 2
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _format_table(rows: list[dict]) -> str:
@@ -104,12 +112,9 @@ def _format_table(rows: list[dict]) -> str:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    conn = None
     try:
         conn = open_db()
-    except StoreError as err:
-        print(f'store_{err.code}', file=sys.stderr)
-        return 2
-    try:
         rules = load_tier_rules(DATA_DIR / 'rules' / 'tiers.toml')
         mapping = load_mapping(DATA_DIR / 'aa-map.toml')
         labels = load_labels([DATA_DIR / 'labels.toml', config_dir() / 'labels.toml'])
@@ -121,14 +126,21 @@ def _cmd_list(args: argparse.Namespace) -> int:
             today=datetime.now(timezone.utc).date(),
             include_unmapped=args.all,
         )
+    except StoreError as err:
+        print(f'store_{err.code}', file=sys.stderr)
+        return 2
     except LabelError as err:
         print(f'label_{err.code}: {err}', file=sys.stderr)
         return 2
     except MappingError as err:
         print(f'mapping_{err.code}: {err}', file=sys.stderr)
         return 2
+    except Exception:
+        print('catalog_failed', file=sys.stderr)
+        return 2
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
     rows = cat.rows
     if args.agent:

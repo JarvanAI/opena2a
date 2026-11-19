@@ -27,10 +27,21 @@ def db_path() -> Path:
     return data_dir() / 'opena2a.sqlite'
 
 
-def _strip_quotes(value: str) -> str:
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-        return value[1:-1]
-    return value
+def _parse_secret_value(value: str) -> str:
+    val = value.strip()
+    if not val:
+        return ''
+    if val[0] in ('"', "'"):
+        quote = val[0]
+        end = val.find(quote, 1)
+        if end != -1:
+            trailing = val[end + 1:].strip()
+            if not trailing or trailing.startswith('#'):
+                return val[1:end]
+        return val
+    if '#' in val:
+        val = val.split('#', 1)[0].strip()
+    return val
 
 
 def read_secret(name: str) -> str | None:
@@ -45,10 +56,12 @@ def read_secret(name: str) -> str | None:
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
+        if line.startswith('export') and len(line) > 6 and line[6].isspace():
+            line = line[6:].lstrip()
         if '=' not in line:
             continue
         key, val = line.split('=', 1)
         if key.strip() == name:
-            cleaned = _strip_quotes(val.strip())
+            cleaned = _parse_secret_value(val)
             return cleaned if cleaned else None
     return None

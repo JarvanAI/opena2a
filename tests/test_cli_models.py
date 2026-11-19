@@ -337,6 +337,26 @@ class CliModelsTests(unittest.TestCase):
         self.assertIn('index=0', stderr)
         self.assertNotIn('Traceback', stderr)
 
+    def test_unexpected_exception_in_each_subcommand_exits_2_without_traceback(self):
+        with patch.dict(os.environ, {'AA_API_KEY': 'fake-key'}), \
+             patch('opena2a.cli_models.fetch_models', side_effect=RuntimeError('boom')):
+            code, _, stderr = self._run_main(['models', 'refresh-aa'])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.strip(), 'aa_failed')
+        self.assertNotIn('Traceback', stderr)
+
+        with patch('opena2a.cli_models.collect', side_effect=RuntimeError('boom')):
+            code, _, stderr = self._run_main(['models', 'inventory'])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.strip(), 'store_failed')
+        self.assertNotIn('Traceback', stderr)
+
+        with patch('opena2a.cli_models.build_catalog', side_effect=RuntimeError('boom')):
+            code, _, stderr = self._run_main(['models', 'list'])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.strip(), 'catalog_failed')
+        self.assertNotIn('Traceback', stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

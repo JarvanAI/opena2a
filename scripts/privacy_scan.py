@@ -14,7 +14,7 @@ AA_KEY_RE = re.compile(r'(?<![A-Za-z0-9_])aa_[A-Za-z0-9]{32}(?![A-Za-z0-9_])')
 OPENAI_KEY_RE = re.compile(r'(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])')
 GITHUB_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{36}(?![A-Za-z0-9_])')
 EMAIL_RE = re.compile(
-    r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])'
+    r'(?<![A-Za-z0-9.%+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9-])'
 )
 
 ALLOWLISTED_EMAILS = frozenset({'noreply@anthropic.com'})
@@ -26,6 +26,15 @@ def _is_allowlisted_email(addr: str) -> bool:
     if lower in ALLOWLISTED_EMAILS:
         return True
     return any(lower.endswith(suffix) for suffix in ALLOWLISTED_EMAIL_DOMAINS)
+
+
+def _is_git_ssh_address(line: str, match: re.Match[str]) -> bool:
+    if not match.group(0).lower().startswith('git@'):
+        return False
+    if line[match.end():match.end() + 1] == ':':
+        return True
+    prefix_start = max(0, match.start() - 6)
+    return line[prefix_start:match.start()].lower() == 'ssh://'
 
 
 def scan_text(text: str, markers: list[str]) -> list[tuple[int, str]]:
@@ -40,6 +49,8 @@ def scan_text(text: str, markers: list[str]) -> list[tuple[int, str]]:
         if GITHUB_TOKEN_RE.search(line):
             findings.append((line_no, 'github-token'))
         for match in EMAIL_RE.finditer(line):
+            if _is_git_ssh_address(line, match):
+                continue
             if not _is_allowlisted_email(match.group(0)):
                 findings.append((line_no, 'email'))
                 break

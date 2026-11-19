@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sqlite3
+import stat
+import sys
 
 from .paths import db_path
 
@@ -89,6 +91,13 @@ def _ensure_private_file(target: Path) -> None:
     if not parent.exists():
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(parent, 0o700)
+    else:
+        mode = stat.S_IMODE(parent.stat().st_mode)
+        if mode & 0o077:
+            print(
+                f'warning: data directory permissions {oct(mode)} are wider than 0o700: {parent}',
+                file=sys.stderr,
+            )
     if not target.exists():
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
@@ -147,6 +156,8 @@ def copy_database(source: str | Path, destination: str | Path) -> None:
 
     Copied from agent-costbook `src/agent_costbook/backup.py` with identical
     error codes (`not_found`, `same_file`, `target_exists`, `failed`).
+    Creates both the temporary partial file and the final destination with
+    mode 0600.
     """
     source = Path(source)
     destination = Path(destination)
@@ -166,6 +177,9 @@ def copy_database(source: str | Path, destination: str | Path) -> None:
         descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
         placeholder = True
+        partial_fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(partial_fd)
+        os.chmod(partial, 0o600)
         _sqlite_backup(source, partial)
         os.chmod(partial, 0o600)
         os.replace(partial, destination)

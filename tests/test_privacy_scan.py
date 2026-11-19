@@ -60,6 +60,32 @@ class PrivacyScanTests(unittest.TestCase):
             [(1, 'email')],
         )
 
+    def test_email_followed_by_period_or_wrapped_in_underscores_detected(self):
+        addr = 'alice' + '@' + 'corp.com'
+        self.assertEqual(
+            self.mod.scan_text(f'contact {addr}.', []),
+            [(1, 'email')],
+        )
+        self.assertEqual(
+            self.mod.scan_text(f'_{addr}_', []),
+            [(1, 'email')],
+        )
+        # Allowlisted emails remain allowed even with trailing period or underscore wrapping.
+        self.assertEqual(
+            self.mod.scan_text('see noreply@anthropic.com. and _test@example.com_', []),
+            [],
+        )
+
+    def test_git_ssh_address_not_flagged_as_email(self):
+        self.assertEqual(
+            self.mod.scan_text('git clone git@github.com:org/repo.git', []),
+            [],
+        )
+        self.assertEqual(
+            self.mod.scan_text('remote = ssh://git@gitlab.com/team/proj.git', []),
+            [],
+        )
+
     def test_staged_output_never_echoes_secret(self):
         secret = 'aa_' + 'B' * 32
         with tempfile.TemporaryDirectory() as tmp:
