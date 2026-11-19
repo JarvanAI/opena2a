@@ -19,7 +19,7 @@
 | 期 | 交付 | Human 拿到什么 | Linear | 依赖 |
 |---|---|---|---|---|
 | **P1 模型目录** | 隐私守门；SQLite 存储；AA 抓取；各家 CLI 模型清单适配器；标签；现算分档；`opena2a models` | 一条命令看全部组合的档位、价格、禁用原因和默认值，代替人工分档 | JAR-30、JAR-46 | 无 |
-| P2 额度事实 | 账号私有配置（占位符映射）；Codex 日志 `rate_limits`、`codex-auth` / `agy-auth` / `grok-switch` 查询；agentsview 缓存命中；**消耗预测**；`opena2a quota` | 一条命令看所有账号、所有池的用量、重置时间和"按当前速度多久用完"，超过 10 分钟自动重查 | JAR-35（额度部分）、JAR-45（agentsview 部分）、JAR-48 | P1 的存储 |
+| P2 额度事实 | 账号私有配置（占位符映射）；Orca `account list` 的 `rateLimits`（激活账号，含 Codex 重置卡）为第一来源，`codex-auth` / `agy-auth` / `grok-switch` 补非激活账号，Codex 日志 `rate_limits` 兜底；agentsview 缓存命中；**消耗预测**；`opena2a quota` | 一条命令看所有账号、所有池的用量、重置时间和"按当前速度多久用完"，超过 10 分钟自动重查 | JAR-35（额度部分）、JAR-45（agentsview 部分）、JAR-48、JAR-50 | P1 的存储 |
 | P3 推荐 | 规则文件（R-daily-medium、R-super-pool、worker 顺序、grok 到期日）；额度态度；`recommend` / `report`；决策与结果表；共享 Skill `opena2a` | Agent 派活前调一次 `recommend` 就拿到组合、启动命令和理由，不自己查额度、不花模型 token（0010 §8.5） | JAR-33、JAR-39（Skill 部分）、JAR-40（前提与到期日） | P1、P2 |
 | P4 常驻服务与告警 | systemd 用户服务；定时采集；心跳；撞限、401、空闲超过 15 分钟等事件；投递梯子 | rootorc 不再看不到撞限：服务发现后用 Orca 邮件通知，超时没送达再直接提醒 | JAR-34、JAR-35（报错与空转）、JAR-36（事件与投递）、JAR-43 | P2 |
 | P5 手册与 a2aops | P-codex-switch、P-grok-switch、P-agy-auth-repair，最后做 P-agy-global-switch；DSH 持久会话；`events show / resolve / escalate` | Codex 撞限后自动切账号并发"继续"，Human 只看汇总 | JAR-36（手册）、JAR-37、JAR-44 | P4 |

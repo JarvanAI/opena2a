@@ -149,7 +149,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 |---|---|---|
 | Agent 与账号 | 每个 Agent 有哪些账号、各自订阅档位、额度池（如 Gemini Ultra 分 gemini 池和 claude/gpt 池；<agy-pro> 的 Argon 单独一池；cursor 分 Cursor Models 与 Other Models 两池、按月重置〔定〕；Human 的 cursor 与 grok 都是旧版套餐〔定〕，与 Cursor 官方文档对旧版套餐的描述一致。新版套餐是 Grok 与 Cursor 共用的单一周额度池，若迁到新版须改规则） | Human 的建议 + 切换工具的 list |
 | 额度快照 | 每个账号每个池：窗口（5h/周/月）、已用百分比、重置时间 | 见 7.3 |
-| 重置卡 | 数量、每张的过期时间 | Codex：非官方接口；其他家待查 |
+| 重置卡 | 数量、每张的过期时间 | Codex：Orca `rateLimits.codex.rateLimitResetCredits`（2026-11-19 实测可用）；其他家目前没发现这类机制 |
 | 速度样本 | 每个 Agent+模型：首字等待、生成速度（tok/s） | 从会话日志的时间戳与 token 数计算 |
 | 报错与进度 | 撞限提示、认证失败（如 agy 401）、确认提示、tab 消失、日志不再增长 | 会话日志、Orca 读屏与 agent list |
 | Human 的建议 | 搭配、优先级、账号切换方法、订阅到期日等 | Human 写或口述，rootorc 记录成带编号的条目 |
@@ -161,6 +161,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 - Orca `agent list --json`：每个 Agent 的 `state`、`lastAssistantMessage`、`updatedAt`。
 
 ### 7.3 采集方式与优先级〔提，Human 要求给建议〕
+0. **Orca 的 `account list --json`**〔定，Human 2026-11-19：先用 Orca，不行找开源，再不行才开发；JAR-50〕：`rateLimits` 字段已经给出每家**当前登录账号**的额度，包括 Claude（5 小时、周）、Codex（周，外加重置卡张数和过期时间）、agy（两个池的 5 小时和周）、grok（周）、cursor（Cursor Models 和 Other Models 两个池的月额度）。字段是已用百分比。非激活账号由切换工具补（下面第 2 项），它们报的是剩余百分比，入库前统一换算。还查不到的：DSH（按 API 花费，没有额度窗口）、Codex Reset Radar（只有网页）。
 1. **被动读本地日志**：最及时、不联网，但只覆盖正在用的账号。
 2. **切换工具的查询命令**：覆盖所有账号，要联网。
 3. **Orca 读屏兜底**：`terminal read --screen` 识别屏幕上的限额/报错/确认提示（dogfood 中有效）。
