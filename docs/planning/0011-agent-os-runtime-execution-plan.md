@@ -156,7 +156,7 @@ def test_staged_output_never_echoes_secret(self):
 - 消费：`open_db`、`aa_*` 三张表。
 - 产出：`AA_URL`；`class AAError(Exception)`，带属性 `code`，取值为 `no_key`、`http_<status>`、`network`、`schema`、`budget`、`shrunk`。
 - 产出：`fetch_models(api_key: str, *, conn: sqlite3.Connection, opener=urllib.request.urlopen, now=None) -> tuple[int, list[dict]]`，返回 `(ii_version, 原始行)`。
-  - 从第 1 页循环到 `total_pages`，每次请求前后都写一行 `aa_requests`。
+  - 从第 1 页循环到 `total_pages`；每次请求在发出前写一行 `aa_requests`，返回后补上状态码（一次请求只算一行）。
   - 请求前如果最近 24 小时已经有 90 行，抛 `budget`，并且不再调用 `opener`。
   - `api_key` 为空时抛 `no_key`。
 - 产出：`normalize(row: dict) -> dict`，各字段来源如下，缺失的填 `None`；缺 `slug` 或 `name` 时抛 `schema`。
