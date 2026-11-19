@@ -272,6 +272,40 @@ class CliModelsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(captured['today'], date(2026, 11, 18))
 
+    def test_refresh_aa_page2_failure_leaves_snapshots_unchanged(self):
+        conn = open_db()
+        save_snapshot(
+            conn,
+            5,
+            [
+                {
+                    'slug': 'existing-model',
+                    'name': 'Existing',
+                    'evaluations': {'artificial_analysis_intelligence_index': 55.0},
+                }
+            ],
+            '2026-11-18T00:00:00Z',
+        )
+        conn.close()
+
+        page1 = (FIXTURES / 'aa_page1.json').read_bytes()
+
+        def failing_page2(req, timeout=30):
+            if req.full_url.endswith('?page=1'):
+                return _FakeResponse(page1)
+            raise OSError('connection reset on page 2')
+
+        with patch.dict(os.environ, {'AA_API_KEY': 'fake-key'}), \
+             patch('opena2a.cli_models.urllib.request.urlopen', side_effect=failing_page2):
+            code, _, stderr = self._run_main(['models', 'refresh-aa'])
+        self.assertEqual(code, 2)
+        self.assertIn('aa_network', stderr)
+
+        conn2 = open_db()
+        self.addCleanup(conn2.close)
+        count = conn2.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0]
+        self.assertEqual(count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import http.client
 import json
+import math
 import sqlite3
 from typing import Any
 import urllib.error
@@ -11,6 +13,7 @@ import urllib.request
 
 AA_URL = 'https://artificialanalysis.ai/api/v2/language/models/free'
 DAILY_BUDGET = 90
+PAGE_SIZE_ESTIMATE = 200
 HTTP_TIMEOUT = 30
 
 
@@ -37,17 +40,9 @@ def _format_utc(dt: datetime) -> str:
 
 
 def _recent_request_count(conn: sqlite3.Connection, now_dt: datetime) -> int:
-    cutoff = now_dt - timedelta(hours=24)
-    count = 0
-    for row in conn.execute('SELECT at FROM aa_requests'):
-        raw = row['at'] if isinstance(row, sqlite3.Row) else row[0]
-        try:
-            ts = _utc_now(raw)
-        except ValueError:
-            continue
-        if ts >= cutoff:
-            count += 1
-    return count
+    cutoff = _format_utc(now_dt - timedelta(hours=24))
+    row = conn.execute('SELECT COUNT(*) FROM aa_requests WHERE at >= ?', (cutoff,)).fetchone()
+    return int(row[0]) if row is not None else 0
 
 
 def _num(value: Any) -> float | None:
@@ -93,12 +88,6 @@ def normalize(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _open_request(opener: Any, req: urllib.request.Request) -> Any:
-    if opener is urllib.request.urlopen:
-        return opener(req, timeout=HTTP_TIMEOUT)
-    return opener(req)
-
-
 def fetch_models(
     api_key: str,
     *,
@@ -111,13 +100,18 @@ def fetch_models(
         raise AAError('no_key')
 
     now_dt = _utc_now(now)
+    prev = conn.execute('SELECT model_count FROM aa_snapshots ORDER BY id DESC LIMIT 1').fetchone()
+    estimated_pages = max(1, math.ceil(int(prev['model_count']) / PAGE_SIZE_ESTIMATE)) if prev is not None else 1
+    if _recent_request_count(conn, now_dt) + estimated_pages > DAILY_BUDGET:
+        raise AAError('budget')
+
     page = 1
     total_pages = 1
     ii_version: int | None = None
     all_rows: list[dict[str, Any]] = []
 
     while page <= total_pages:
-        if _recent_request_count(conn, now_dt) >= DAILY_BUDGET:
+        if page > 1 and _recent_request_count(conn, now_dt) + (total_pages - page + 1) > DAILY_BUDGET:
             raise AAError('budget')
 
         url = f'{AA_URL}?page={page}'
@@ -136,7 +130,7 @@ def fetch_models(
         conn.commit()
 
         try:
-            with _open_request(opener, req) as resp:
+            with opener(req, timeout=HTTP_TIMEOUT) as resp:
                 status = getattr(resp, 'status', 200) or 200
                 body = resp.read()
         except urllib.error.HTTPError as err:
@@ -144,7 +138,7 @@ def fetch_models(
             conn.execute('UPDATE aa_requests SET status = ? WHERE rowid = ?', (code, req_rowid))
             conn.commit()
             raise AAError(f'http_{code}') from None
-        except (urllib.error.URLError, OSError, TimeoutError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
             raise AAError('network') from None
 
         conn.execute('UPDATE aa_requests SET status = ? WHERE rowid = ?', (int(status), req_rowid))
@@ -239,7 +233,7 @@ def save_snapshot(
                 for m in by_slug.values()
             ],
         )
-    return snapshot_id
+    return len(by_slug)
 
 
 def latest_snapshot(conn: sqlite3.Connection) -> tuple[dict[str, Any], dict[str, dict[str, Any]]] | None:

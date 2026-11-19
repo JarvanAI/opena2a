@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import http.client
 import io
 import json
 import os
@@ -173,20 +174,178 @@ class CatalogAATests(unittest.TestCase):
         page1 = json.loads((FIXTURES / 'aa_page1.json').read_text(encoding='utf-8'))
         page2 = json.loads((FIXTURES / 'aa_page2.json').read_text(encoding='utf-8'))
         save_snapshot(self.conn, 4, page1['data'], '2026-11-18T00:00:00Z')
-        snap2 = save_snapshot(
+        saved_count = save_snapshot(
             self.conn,
             5,
             page1['data'] + page2['data'],
             '2026-11-19T00:00:00Z',
         )
+        self.assertEqual(saved_count, 4)
         meta, models = latest_snapshot(self.conn)
-        self.assertEqual(meta['id'], snap2)
         self.assertEqual(meta['fetched_at'], '2026-11-19T00:00:00Z')
         self.assertEqual(meta['ii_version'], 5)
         self.assertEqual(meta['model_count'], 4)
         self.assertIn('synth-delta', models)
         self.assertEqual(models['synth-alpha']['ii'], 62.5)
         self.assertEqual(models['synth-alpha']['cost_per_task'], 4.25)
+
+    def _make_rows(self, n: int, prefix: str = 'model'):
+        return [
+            {
+                'slug': f'{prefix}-{i}',
+                'name': f'Model {prefix} {i}',
+                'evaluations': {'artificial_analysis_intelligence_index': 50.0},
+            }
+            for i in range(n)
+        ]
+
+    def test_budget_reserves_estimated_pages_with_previous_snapshot(self):
+        # Previous snapshot has 250 models -> ceil(250/200) = 2 estimated pages.
+        save_snapshot(self.conn, 5, self._make_rows(250), '2026-11-18T00:00:00Z')
+        now = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+        for _ in range(89):
+            self.conn.execute(
+                'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
+                ('2026-11-19T11:00:00Z', 200),
+            )
+        self.conn.commit()
+        called = 0
+
+        def fake_opener(req, timeout=30):
+            nonlocal called
+            called += 1
+            return _FakeResponse((FIXTURES / 'aa_page1.json').read_bytes())
+
+        with self.assertRaises(AAError) as ctx:
+            fetch_models('some-key', conn=self.conn, opener=fake_opener, now=now)
+        self.assertEqual(ctx.exception.code, 'budget')
+        self.assertEqual(called, 0)
+
+    def test_budget_blocks_before_page2_when_no_previous_snapshot(self):
+        # No previous snapshot -> estimated 1 page (89 + 1 <= 90), page 1 runs,
+        # then total_pages=2 needs 1 more page (90 + 1 > 90) -> blocks before page 2.
+        now = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+        for _ in range(89):
+            self.conn.execute(
+                'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
+                ('2026-11-19T11:00:00Z', 200),
+            )
+        # Older than 24h rows must not count against budget.
+        self.conn.execute(
+            'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
+            ('2026-11-18T11:59:59Z', 200),
+        )
+        self.conn.commit()
+        called = 0
+        page1 = (FIXTURES / 'aa_page1.json').read_bytes()
+        page2 = (FIXTURES / 'aa_page2.json').read_bytes()
+
+        def fake_opener(req, timeout=30):
+            nonlocal called
+            called += 1
+            if req.full_url.endswith('?page=1'):
+                return _FakeResponse(page1)
+            return _FakeResponse(page2)
+
+        with self.assertRaises(AAError) as ctx:
+            fetch_models('some-key', conn=self.conn, opener=fake_opener, now=now)
+        self.assertEqual(ctx.exception.code, 'budget')
+        self.assertEqual(called, 1)
+
+    def test_budget_blocks_multi_page_after_page1_without_wasting_middle_pages(self):
+        # 87 used, no prev snapshot, page 1 reports total_pages=4 -> 88 + 3 > 90 -> stop at 1 call.
+        now = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+        for _ in range(87):
+            self.conn.execute(
+                'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
+                ('2026-11-19T11:00:00Z', 200),
+            )
+        self.conn.commit()
+        called = 0
+        page1_4pages = json.dumps({
+            'intelligence_index_version': 5,
+            'pagination': {'page': 1, 'total_pages': 4},
+            'data': self._make_rows(1),
+        }).encode('utf-8')
+
+        def fake_opener(req, timeout=30):
+            nonlocal called
+            called += 1
+            return _FakeResponse(page1_4pages)
+
+        with self.assertRaises(AAError) as ctx:
+            fetch_models('some-key', conn=self.conn, opener=fake_opener, now=now)
+        self.assertEqual(ctx.exception.code, 'budget')
+        self.assertEqual(called, 1)
+
+    def test_http_401_429_and_network_errors(self):
+        secret = 'aa_fake_secret_value_999'
+        for status in (401, 429):
+            def make_opener(code):
+                def _opener(req, timeout=30):
+                    raise urllib.error.HTTPError(
+                        req.full_url,
+                        code,
+                        f'err {secret}',
+                        hdrs={},
+                        fp=io.BytesIO(b'err'),
+                    )
+                return _opener
+
+            with self.assertRaises(AAError) as ctx:
+                fetch_models(secret, conn=self.conn, opener=make_opener(status))
+            self.assertEqual(ctx.exception.code, f'http_{status}')
+            self.assertNotIn(secret, str(ctx.exception))
+            self.assertNotIn(secret, repr(ctx.exception))
+
+        def url_err_opener(req, timeout=30):
+            raise urllib.error.URLError('dns failed')
+
+        with self.assertRaises(AAError) as ctx:
+            fetch_models(secret, conn=self.conn, opener=url_err_opener)
+        self.assertEqual(ctx.exception.code, 'network')
+
+        def incomplete_read_opener(req, timeout=30):
+            raise http.client.IncompleteRead(b'partial')
+
+        with self.assertRaises(AAError) as ctx:
+            fetch_models(secret, conn=self.conn, opener=incomplete_read_opener)
+        self.assertEqual(ctx.exception.code, 'network')
+
+    def test_missing_evaluations_is_schema_error(self):
+        with self.assertRaises(AAError) as ctx:
+            normalize({'slug': 's-1', 'name': 'Model 1'})
+        self.assertEqual(ctx.exception.code, 'schema')
+
+        payload = json.dumps({
+            'intelligence_index_version': 5,
+            'pagination': {'page': 1, 'total_pages': 1},
+            'data': [{'slug': 's-1', 'name': 'Model 1'}],
+        }).encode('utf-8')
+        with self.assertRaises(AAError) as ctx:
+            fetch_models('some-key', conn=self.conn, opener=lambda req, timeout=30: _FakeResponse(payload))
+        self.assertEqual(ctx.exception.code, 'schema')
+
+    def test_shrunk_boundary_50_accepted_49_rejected_keeps_old_snapshot(self):
+        save_snapshot(self.conn, 5, self._make_rows(100, prefix='old'), '2026-11-18T00:00:00Z')
+
+        with self.assertRaises(AAError) as ctx:
+            save_snapshot(self.conn, 5, self._make_rows(49, prefix='bad'), '2026-11-19T00:00:00Z')
+        self.assertEqual(ctx.exception.code, 'shrunk')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0], 1)
+
+        meta, models = latest_snapshot(self.conn)
+        self.assertEqual(meta['fetched_at'], '2026-11-18T00:00:00Z')
+        self.assertEqual(meta['model_count'], 100)
+        self.assertIn('old-0', models)
+        self.assertNotIn('bad-0', models)
+
+        saved_count = save_snapshot(self.conn, 5, self._make_rows(50, prefix='half'), '2026-11-19T01:00:00Z')
+        self.assertEqual(saved_count, 50)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0], 2)
+        meta2, models2 = latest_snapshot(self.conn)
+        self.assertEqual(meta2['model_count'], 50)
+        self.assertIn('half-0', models2)
 
 
 if __name__ == '__main__':
