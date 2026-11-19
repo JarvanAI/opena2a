@@ -13,6 +13,7 @@ from typing import Any, Callable, NamedTuple
 
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh')
+STATIC_AGENTS = frozenset({'claude', 'dsh'})
 COMMAND_TIMEOUT = 30
 _GROK_LINE_RE = re.compile(r'^\s*[-*]\s+(\S+)')
 _STATIC_MODELS_PATH = Path(__file__).resolve().parents[1] / 'data' / 'static-models.toml'
@@ -146,7 +147,8 @@ def run_command(argv: list[str]) -> str:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding='utf-8',
+            errors='replace',
             timeout=COMMAND_TIMEOUT,
             check=False,
         )
@@ -201,9 +203,9 @@ def _collect_one(
     if agent == 'cursor':
         return 'cli:cursor-agent', default_observed_at, parse_cursor(runner(['cursor-agent', 'models']))
     if agent == 'codex':
-        fetched_at, models = _read_codex_cache(codex_cache_path)
-        return 'file:codex_cache', fetched_at or default_observed_at, models
-    if agent in ('claude', 'dsh'):
+        _, models = _read_codex_cache(codex_cache_path)
+        return 'file:codex_cache', default_observed_at, models
+    if agent in STATIC_AGENTS:
         return f'static:{agent}', default_observed_at, static_models(agent)
     raise InventoryError('unknown_agent')
 
@@ -218,6 +220,10 @@ def collect(
 ) -> dict[str, str]:
     """Collect model lists for the requested agents, isolating failures per agent."""
     target_agents = list(AGENTS) if agents is None else list(agents)
+    for agent in target_agents:
+        if agent not in AGENTS:
+            raise InventoryError('unknown_agent')
+
     observed_at = _format_now(now)
     cache_path = codex_cache_path if codex_cache_path is not None else (Path.home() / '.codex' / 'models_cache.json')
     results: dict[str, str] = {}
@@ -225,17 +231,23 @@ def collect(
     for agent in target_agents:
         source = f'agent:{agent}'
         run_observed_at = observed_at
+        error_code: str | None = None
         try:
             source, run_observed_at, models = _collect_one(agent, runner, cache_path, observed_at)
             if not models:
                 raise InventoryError('empty')
         except InventoryError as err:
+            error_code = err.code
+        except Exception:
+            error_code = 'parse_error'
+
+        if error_code is not None:
             with conn:
                 conn.execute(
                     'INSERT INTO inventory_runs (agent, observed_at, ok, error, source) VALUES (?, ?, 0, ?, ?)',
-                    (agent, run_observed_at, err.code, source),
+                    (agent, run_observed_at, error_code, source),
                 )
-            results[agent] = err.code
+            results[agent] = error_code
             continue
 
         with conn:
@@ -264,14 +276,16 @@ def latest_inventory(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             (agent,),
         ).fetchone()
         ok_run = conn.execute(
-            'SELECT id, observed_at FROM inventory_runs WHERE agent = ? AND ok = 1 ORDER BY id DESC LIMIT 1',
+            'SELECT id, observed_at, source FROM inventory_runs WHERE agent = ? AND ok = 1 ORDER BY id DESC LIMIT 1',
             (agent,),
         ).fetchone()
 
         models: list[CliModel] = []
         observed_at: str | None = None
+        source: str | None = None
         if ok_run is not None:
             observed_at = ok_run['observed_at']
+            source = ok_run['source']
             mrows = conn.execute(
                 'SELECT model, effort, cli_model_id FROM inventory_models WHERE run_id = ? ORDER BY rowid',
                 (ok_run['id'],),
@@ -290,6 +304,7 @@ def latest_inventory(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         result[agent] = {
             'models': models,
             'observed_at': observed_at,
+            'source': source,
             'last_error': last_error,
             'last_error_at': last_error_at,
         }

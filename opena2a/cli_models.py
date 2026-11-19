@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -11,7 +11,7 @@ import urllib.request
 
 from .catalog.aa import AAError, fetch_models, latest_snapshot, save_snapshot
 from .catalog.build import build_catalog, load_mapping
-from .catalog.inventory import collect, latest_inventory, run_command
+from .catalog.inventory import AGENTS, collect, latest_inventory, run_command
 from .catalog.labels import LabelError, load_labels
 from .catalog.tiers import load_tier_rules
 from .paths import config_dir, read_secret
@@ -19,6 +19,7 @@ from .store import StoreError, open_db
 
 ATTRIBUTION = 'Artificial Analysis (https://artificialanalysis.ai)'
 DATA_DIR = Path(__file__).resolve().parent / 'data'
+TIERS = ('frontier', 'high', 'medium', 'low', 'unknown', 'unmapped')
 
 
 def _cmd_refresh_aa(_args: argparse.Namespace) -> int:
@@ -119,7 +120,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             labels=labels,
             mapping=mapping,
             rules=rules,
-            today=date.today(),
+            today=datetime.now(timezone.utc).date(),
             include_unmapped=args.all,
         )
     except LabelError as err:
@@ -163,13 +164,13 @@ def main(argv: list[str] | None = None) -> int:
     p_refresh.set_defaults(func=_cmd_refresh_aa)
 
     p_inv = sub.add_parser('inventory', help='Collect available models from local agent CLIs')
-    p_inv.add_argument('--agent', action='append', help='Restrict collection to specific agent(s)')
+    p_inv.add_argument('--agent', action='append', choices=AGENTS, help='Restrict collection to specific agent(s)')
     p_inv.set_defaults(func=_cmd_inventory)
 
     p_list = sub.add_parser('list', help='Compute and display the current model catalog')
     p_list.add_argument('--json', action='store_true', help='Output JSON')
-    p_list.add_argument('--agent', action='append', help='Filter by agent')
-    p_list.add_argument('--tier', action='append', help='Filter by tier')
+    p_list.add_argument('--agent', action='append', choices=AGENTS, help='Filter by agent')
+    p_list.add_argument('--tier', action='append', choices=TIERS, help='Filter by tier')
     p_list.add_argument('--all', action='store_true', help='Include unmapped models')
     p_list.set_defaults(func=_cmd_list)
 

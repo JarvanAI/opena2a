@@ -1,4 +1,5 @@
 import contextlib
+from datetime import date, datetime, timezone
 import io
 import json
 import os
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from opena2a.__main__ import main
 from opena2a.catalog.aa import save_snapshot
-from opena2a.catalog.inventory import collect
+from opena2a.catalog.inventory import collect, latest_inventory
 from opena2a.store import open_db
 
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -224,6 +225,52 @@ class CliModelsTests(unittest.TestCase):
         browser.assert_not_called()
         self.assertTrue(server.served)
         self.assertTrue(server.closed)
+
+    def test_inventory_rejects_unknown_agent_without_db_entry(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx:
+                main(['models', 'inventory', '--agent', 'agy'])
+        self.assertEqual(ctx.exception.code, 2)
+        conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertNotIn('agy', latest_inventory(conn))
+
+    def test_list_rejects_unknown_agent_and_tier(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx1:
+                main(['models', 'list', '--agent', 'agy'])
+        self.assertEqual(ctx1.exception.code, 2)
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx2:
+                main(['models', 'list', '--tier', 'bogus'])
+        self.assertEqual(ctx2.exception.code, 2)
+
+        code, _, _ = self._run_main(['models', 'list', '--tier', 'unknown', '--json'])
+        self.assertEqual(code, 0)
+
+    def test_list_uses_utc_today(self):
+        captured = {}
+        real_build = __import__('opena2a.cli_models', fromlist=['build_catalog']).build_catalog
+
+        def spy_build(*args, **kwargs):
+            captured['today'] = kwargs.get('today')
+            return real_build(*args, **kwargs)
+
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                self.assertEqual(tz, timezone.utc)
+                return datetime(2026, 11, 18, 23, 30, tzinfo=timezone.utc)
+
+        with patch('opena2a.cli_models.datetime', FakeDateTime), \
+             patch('opena2a.cli_models.build_catalog', side_effect=spy_build):
+            code, _, _ = self._run_main(['models', 'list', '--json'])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured['today'], date(2026, 11, 18))
 
 
 if __name__ == '__main__':

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 import sqlite3
 import tomllib
 from typing import Any
 
 from .aa import latest_snapshot
-from .inventory import AGENTS, EFFORTS, latest_inventory
+from .inventory import AGENTS, EFFORTS, STATIC_AGENTS, latest_inventory
 from .labels import LabelSet, resolve, sync_history
 from .tiers import TierRules, knee_flags, tier_for
 
@@ -40,7 +40,10 @@ def load_mapping(path: Path) -> list[dict[str, Any]]:
 
 def _parse_iso_date(value: str) -> date | None:
     try:
-        return datetime.fromisoformat(value.replace('Z', '+00:00')).date()
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
+        return dt.date()
     except ValueError:
         try:
             return date.fromisoformat(value[:10])
@@ -99,7 +102,8 @@ def build_catalog(
         }
         if info['last_error']:
             _add_warning(warnings, seen_warnings, f'inventory_failed:{agent}:{info["last_error"]}')
-        if info['observed_at']:
+        is_static = (info.get('source') or '').startswith('static:') or agent in STATIC_AGENTS
+        if info['observed_at'] and not is_static:
             obs_date = _parse_iso_date(info['observed_at'])
             if obs_date is not None:
                 age_days = (today - obs_date).days

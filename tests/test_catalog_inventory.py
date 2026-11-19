@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -174,6 +175,68 @@ class CatalogInventoryTests(unittest.TestCase):
         self.assertEqual(len(inv['antigravity']['models']), 5)
         self.assertEqual(inv['antigravity']['last_error'], 'empty')
         self.assertEqual(inv['antigravity']['last_error_at'], '2026-11-19T11:00:00Z')
+
+    def test_collect_rejects_unknown_agent_without_writing_db(self):
+        with self.assertRaises(InventoryError) as ctx:
+            collect(self.conn, agents=['agy'], now='2026-11-19T12:00:00Z')
+        self.assertEqual(ctx.exception.code, 'unknown_agent')
+        self.assertNotIn('agy', latest_inventory(self.conn))
+        row_count = self.conn.execute('SELECT COUNT(*) FROM inventory_runs').fetchone()[0]
+        self.assertEqual(row_count, 0)
+
+    def test_run_command_replaces_non_utf8_bytes(self):
+        out = run_command([
+            sys.executable,
+            '-c',
+            'import sys; sys.stdout.buffer.write(b"ok\\xff\\n")',
+        ])
+        self.assertEqual(out, 'ok\ufffd\n')
+
+    def test_collect_catches_unexpected_exception_as_parse_error(self):
+        agy_out = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')
+        cursor_out = (FIXTURES / 'cursor_models.txt').read_text(encoding='utf-8')
+
+        def fake_runner(argv):
+            if argv[0] == 'agy':
+                return agy_out
+            if argv[0] == 'grok':
+                raise ValueError('SECRET_STDOUT_LEAK')
+            if argv[0] == 'cursor-agent':
+                return cursor_out
+            raise AssertionError(f'Unexpected command: {argv}')
+
+        results = collect(
+            self.conn,
+            runner=fake_runner,
+            codex_cache_path=FIXTURES / 'codex_models_cache.json',
+            now='2026-11-19T12:00:00Z',
+        )
+        self.assertEqual(results['grok'], 'parse_error')
+        self.assertEqual(results['antigravity'], 'ok')
+        self.assertEqual(results['cursor'], 'ok')
+        self.assertEqual(results['codex'], 'ok')
+        self.assertEqual(results['claude'], 'ok')
+        self.assertEqual(results['dsh'], 'ok')
+        inv = latest_inventory(self.conn)
+        self.assertEqual(inv['grok']['last_error'], 'parse_error')
+        errors = [r['error'] for r in self.conn.execute('SELECT error FROM inventory_runs').fetchall() if r['error']]
+        self.assertTrue(all('SECRET_STDOUT_LEAK' not in e for e in errors))
+
+    def test_codex_observed_at_uses_collection_time_not_cache_fetched_at(self):
+        cache_path = self.root / 'codex_cache.json'
+        cache_obj = json.loads((FIXTURES / 'codex_models_cache.json').read_text(encoding='utf-8'))
+        cache_obj['fetched_at'] = '2026-10-01T00:00:00Z'
+        cache_path.write_text(json.dumps(cache_obj), encoding='utf-8')
+
+        results = collect(
+            self.conn,
+            agents=['codex'],
+            codex_cache_path=cache_path,
+            now='2026-11-19T12:00:00Z',
+        )
+        self.assertEqual(results, {'codex': 'ok'})
+        inv = latest_inventory(self.conn)
+        self.assertEqual(inv['codex']['observed_at'], '2026-11-19T12:00:00Z')
 
 
 if __name__ == '__main__':

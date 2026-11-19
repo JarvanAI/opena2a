@@ -281,6 +281,34 @@ class CatalogBuildTests(unittest.TestCase):
         unmapped = [r for r in cat_all.rows if r['model'] == 'unmapped-model'][0]
         self.assertEqual(unmapped['tier'], 'unmapped')
 
+    def test_inventory_stale_warning_skips_static_agents(self):
+        self._seed_aa(fetched_at='2026-11-19T00:00:00Z')
+        self._seed_agy('gemini-4-neon-high\tGemini 4 Neon (High)\n', now='2026-11-10T00:00:00Z')
+        collect(self.conn, agents=['claude', 'dsh'], now='2026-11-10T00:00:00Z')
+        cat = build_catalog(
+            self.conn,
+            labels=LabelSet(labels=(), defaults=frozenset(), specialties={}),
+            mapping=[],
+            rules=self.rules,
+            today=date(2026, 11, 19),
+        )
+        self.assertIn('inventory_stale:antigravity:9', cat.warnings)
+        self.assertFalse(any(w.startswith('inventory_stale:claude:') for w in cat.warnings))
+        self.assertFalse(any(w.startswith('inventory_stale:dsh:') for w in cat.warnings))
+
+    def test_staleness_converts_offset_timestamp_to_utc_date(self):
+        self._seed_aa(fetched_at='2026-11-19T00:00:00Z')
+        # 2026-11-19T01:00:00+08:00 is 2026-11-18T17:00:00Z (UTC date 2026-11-18)
+        self._seed_agy('gemini-4-neon-high\tGemini 4 Neon (High)\n', now='2026-11-19T01:00:00+08:00')
+        cat = build_catalog(
+            self.conn,
+            labels=LabelSet(labels=(), defaults=frozenset(), specialties={}),
+            mapping=[],
+            rules=self.rules,
+            today=date(2026, 11, 20),
+        )
+        self.assertIn('inventory_stale:antigravity:2', cat.warnings)
+
 
 if __name__ == '__main__':
     unittest.main()
