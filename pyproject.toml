@@ -20,7 +20,16 @@ Issues = "https://github.com/JarvanAI/opena2a/issues"
 opena2a = "opena2a.__main__:main"
 
 [tool.setuptools]
-packages = ["opena2a"]
+packages = ["opena2a", "opena2a.catalog"]
 
 [tool.setuptools.package-data]
-opena2a = ["demo_snapshot.json", "web/index.html", "web/style.css", "web/app.js", "web/graph-model.js", "web/graph-view.js"]
+opena2a = [
+  "demo_snapshot.json",
+  "web/index.html",
+  "web/style.css",
+  "web/app.js",
+  "web/graph-model.js",
+  "web/graph-view.js",
+  "data/*.toml",
+  "data/rules/*.toml",
+]

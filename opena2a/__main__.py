@@ -24,6 +24,10 @@ def _host(value):
 
 
 def main(argv=None):
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == 'models':
+        from . import cli_models
+        return cli_models.main(args_list[1:])
     parser = argparse.ArgumentParser(description='Serve the local Agent directory')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--config', help='explicit configuration JSON file')
@@ -31,7 +35,7 @@ def main(argv=None):
     parser.add_argument('--host', type=_host, default='127.0.0.1', help='bind IPv4 address; use 0.0.0.0 for LAN access (default: 127.0.0.1)')
     parser.add_argument('--port', type=_port, default=8765, help='HTTP port (default: 8765)')
     parser.add_argument('--no-open', action='store_true', help='do not open a browser')
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
     try:
         config = None if args.demo else load_config(args.config)
     except ValueError:

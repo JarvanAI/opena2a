@@ -198,7 +198,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 - **档位阈值**〔定，Human 2026-11-19〕：只看 AA 智力指数，各档下限不重叠：超高 ≥60，高 ≥56，中 ≥47，其余为低。阈值本身是数字规则，按第 11 节迭代。
 - **动态数据怎么更新**：新模型推出时，Human 告诉 rootorc〔定，Human 2026-11-19〕，rootorc 运行 `opena2a models refresh-aa` 和 `opena2a models inventory`，档位随之现算；新模型的标签由 suborc 按"动态模型分档"提议、Human 批准。〔提〕另加被动发现作为兜底：清单里出现映射表没有的模型、或 AA 快照里映射过的 slug 消失时，`models list` 给警告；P4 起由服务每天检查一次，有变化就告诉 rootorc。
 - 2026-11-19 起，分档本身作为 dogfood 由 suborc 重做（**动态模型分档**）：suborc 读 AA、本机模型列表和 Human 的规则，交出档位定义和"Agent + 模型 + effort → 档位"表（带来源、日期、置信度，并标出被拐点规则剔除和被禁用的组合），Human 批准后替换上面的旧快照。第一次由 agy Neon high 执行（Run `run_d52a1e28e81d`），结果在私有区 `~/.local/share/opena2a/dogfood/model-tiering-2026-11-19/`。
-- 第一次 dogfood 的发现：AA Coding Agent 页面没有下载接口，要靠解析前端分块才能取全 41 条；claude 和 dsh 没有只读的模型列表命令；cursor 的模型列表混着大量旧型号。所以每家 CLI 都要有自己的模型清单适配器〔定〕。
+- 第一次 dogfood 的发现：AA Coding Agent 页面没有下载接口，要靠解析前端分块才能取全 41 条；claude 和 dsh 没有只读的模型列表命令；cursor 的模型列表混着大量旧型号。所以每家 CLI 都要有自己的模型清单适配器〔定〕。分档用 `opena2a models list` 现算。
 
 ### 8.2 额度态度（posture）〔提〕
 - **消耗预测**〔定，Human 2026-11-19，JAR-48〕：按最近的消耗速度，估算每个池多久用完；早于重置时间就提示提前切换，晚于重置时间就给出"重置时大约还剩多少会作废"，作为猛蹬的输入。只作参考，不自动切换。
