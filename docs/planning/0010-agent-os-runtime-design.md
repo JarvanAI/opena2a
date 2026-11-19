@@ -125,7 +125,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 
 任务拆分规则〔定〕：
 - rootorc 只做沟通与编排；设计、调研、review 交给 suborc；执行交给 worker。
-- **R-daily-medium**〔定，2026-11-19〕：Codex 和 agy 当 suborc，日常优先 Sol 和 Neon（中智能）。取代旧规则"总额度充裕就用高智能"。
+- **R-daily-medium**〔定，2026-11-19〕：Codex 和 agy 当 suborc，日常优先 Sol 和 Neon，按模型选，档位在中档或高档都可以（例：Neon high 是高档，仍是 agy 的默认）。取代旧规则"总额度充裕就用高智能"。
 - **R-super-pool（超高模用途池）**〔定，2026-11-19〕：只有池里的任务才用 Astra、Carbon（高智能）。池里现在有科研、前沿、3D 三类，Human 可以往里加。
 - **R-agy-no-orchestrator**〔定，2026-11-19〕：agy 的 Orchestrator 模式（Carbon、Neon、Argon 三种）一律不用，原因是它有 bug，缓存命中率极低。取代旧规则"Orchestrator（Carbon）一个包掉 suborc + worker"和"Orchestrator（Argon）不如单独 Hydrogen"。等 agy 修好、实测缓存正常后再复核。
 - suborc（Codex 或 agy）都另配 worker，顺序见 8.3〔定〕。<agy-pro>（Pro）账号的 gemini 池里也有 Neon，日常同样用 Neon；Carbon 在 Pro 上不可用。
@@ -189,7 +189,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 - **用途对应**〔定〕：
   - 超高模用途池 → 超高档；
   - 猛蹬和复杂日常任务 → 高档；
-  - 日常 suborc → 中档；
+  - 日常 suborc → 中档或高档〔定，Human 2026-11-19：P1 实跑后 Neon high 算出来是高档，仍作为 agy 默认〕；
   - worker 和 a2aops → 低档。
 - **R-specialty**〔定〕：日常任务选"满足智力要求的最低价"组合；任务命中某个模型的专长（如 Carbon 的安全攻防）时，换用那个模型。
 - **超高档默认**〔定〕：agy 用 Neon xhigh，Carbon 只用于安全攻防；Codex 用 Astra xhigh。上一代 6.1 Sol max 不放进高档。
