@@ -1,5 +1,7 @@
 # RFC 0001：OpenA2A 协议与轻量通信框架
 
+> **2026-09-30 产品范围变更：本 RFC 保留为通信层技术储备，当前不据此开发消息内核。这里的协议设计 V1/V2/V3 与当前产品版本不同：产品 V1 为本机注册 Agent 分类 WebUI，产品 V2 为 Run DAG 展示。当前产品边界以 [Agent OS 产品范围](../planning/0004-agent-os-product-scope.md)为准。**
+
 - 文档版本：1.1.0-draft，初稿 2026-09-26；组件集成修订 2026-09-27。
 - 状态：供实现的完整设计提案；V1 MUST/SHOULD 是本 RFC 的规范性要求，不表示产品已实现或已通过跨平台验收。
 - 范围：V1 本地文件邮箱；V2 可选近端实时通道；V3 跨机器身份、传输和编排扩展。
@@ -114,7 +116,15 @@ flowchart LR
 
 运行时后端只能显式选择一种持久状态权威：默认 file-spool，Orca 只提供 doorbell。若后续增加 `orca-native-inbox` transport profile，需独立声明能力和 conformance，禁止对同一消息双写两份可独立认领的正文并各自裁决完成。跨域桥接保留外部 ID 与 origin message 映射，不将两跳 stored 混成一个端到端 ACK。
 
-### 3.2 必补的 adapter 合同
+### 3.2 计划统一与生成成本（2026-09-27 决策）
+
+统一的是 `PlanSpec → 确定性 Validator → 授权执行` 合同，不是强制使用 PlaybookGenerator（PBG）。主 Agent 已生成的 DAG、模板和 PBG 输出均可直接进入同一校验入口；字段归一化、引用/环检查、能力匹配不调用模型。PBG 是可调用的生成组件，不要求另起一个 Agent。
+
+实现 MUST NOT 为格式转换、合法计划提交、消息重投或普通校验自动追加 PBG/其他模型调用。校验失败先返回结构化错误；生成式修复只能由调用者显式选择，并受单独的调用次数/token 预算约束。不得将同一计划因投递重试再次生成。
+
+因此该统一不增加**必需的模型生成调用**；本地校验仍消耗少量 CPU/存储，初次要求模型输出结构化字段也可能改变输出 token，不能承诺所有输入下总成本严格不变。OpenA2A core 不引入 LangChain/LangGraph；宿主已有图引擎时通过可选 adapter 使用。
+
+### 3.3 必补的 adapter 合同
 
 下列接口名是拟议合同，不声称已存在于三个工具：
 
@@ -134,6 +144,8 @@ router 首次接入采用每调用独立临时工作目录或单写者，避免�
 强制预算封顶若后续需要，由 Task authority 单独实现 reserve/settle/release，不能把成本估计当预占锁。V1 先完成建议估价和证据引用；启用实际观测导入需要授权写入 costbook。
 
 ## 4. V1 部署、身份与运行模型
+
+首版范围决定：用户选择 A。V1 保证离线投递与接收者运行后的取信、处理和回执；自动启动/唤醒接收者是可选宿主能力，不是基础协议保证。Skill 不会自行唤醒停止的模型，stored/claimed 也不表示模型已读。
 
 ### 4.1 最小安装契约
 
@@ -967,7 +979,9 @@ hello 响应：selected_version、features 交集、server_epoch、connection_id
 
 V2 性能目标：受支持本机、热连接、空闲负载、1 KiB doorbell 的 commit→subscriber P95 ≤50ms；另计 CLI 启动、落盘和模型耗时。该数字是待验收目标，没有本轮 benchmark 结果。
 
-## 14. Phase 3：开放网络与自主注册
+## 14. Phase 3：开放网络与自主注册（按需启用，暂缓实施）
+
+**2026-09-27 用户决定：只有实际需要远端 A2A 连接时才启动 V3；当前保留设计，不安排网关、远端注册或分布式编排实现。** 以下为未来设计约束，届时结合部署环境重新确认接口。两端均为 OpenA2A 时只需网络传输网关；对端采用其他 A2A 协议时才增加协议转换。远端连通不自动要求广播、竞标、多主 Registry 或 DAG 自动分发，这些能力另按真实需求启用。
 
 ### 14.1 传输与离线交付
 
@@ -1074,21 +1088,29 @@ V3 首版推荐“一个任务 authority + 多站点 worker”；多主一致性
 
 真实 Agent E2E 要使用现有会话测试一次，而不是只用两个 Python 进程冒充品牌兼容。传输自测与模型任务成功率分开统计；失败、unknown、timeout 都计入分母。
 
-### 15.2 V2/V3 退出条件
+### 15.2 状态机性质测试工具选择
+
+建议在开始实现 spool/recovery 时引入 **Hypothesis，限定为开发/CI 测试依赖**，不进入 Skill/CLI 运行安装，不产生模型调用。本轮仅记录选型，未安装依赖。[Hypothesis 官方状态机文档](https://hypothesis.readthedocs.io/en/latest/stateful.html)。
+
+使用独立的简化参考模型，生成 send、重复 send、claim、renew、推进虚拟时钟、resume、旧 token ACK、recover、GC 的组合序列。每一步检查：至多一个有效 claim；旧实例/旧 token 不能改状态；同 ID 异正文不能覆盖；终态不回退；GC 保留期内不重新执行业务。失败时由 Hypothesis 缩减出最小可复现序列，并把案例保留为回归测试。
+
+例如 `claim(A) → lease 过期 → recover → claim(B) → ACK(A)` 必须拒绝最后一步，同时保留 B 的有效认领。单步单元测试容易漏掉这种顺序依赖。该工具不证明真实多进程锁正确、断电持久性或 Agent 任务质量；V1-02/04/07/17 仍须真实并发、I/O 故障与跨 OS 检查。
+
+### 15.3 V2/V3 退出条件
 
 V2：daemon 被 kill 后文件路径继续可用；漏通知通过 rescan 收敛；过期心跳显示 unknown；流断线支持 gap/resume；背压有界；在明确机器/负载下测 commit→notify 分位数，不把平均值当尾延迟。
 
 V3：双主机断网重连同 ID 不重复入队；错误租户/密钥/过期签名拒绝；key rotation 与撤销有效；广播部分失败可见；同竞标轮次不会授予两个有效 epoch；旧 assignment 结果不能推进 DAG；broker 停机边界与静态 peer fallback 可复现。
 
-### 15.3 可立即拆分的实施工作包
+### 15.4 可立即拆分的实施工作包
 
 1. `codec + vectors`：落实第 5 节严格 validator 和 schema，覆盖所有字段、嵌套、字节上限和黄金摘要。
 2. `spool + recovery`：第 6–8 节；故障注入先于真实业务执行，不在未验证 rename/lease 语义时接模型。
 3. `CLI + Skill`：第 9 节三个必备接口及恢复命令；对两种品牌跑 offline→poll→ack→receipt。
 4. `handoff importer`：现有 agent-handoff JSON → handoff/1；保留 PROPOSED/coverage 缺口，验证工件可达性。
 5. `V1 release gate`：V1-01 至 V1-21 与跨 OS CI；发布声明只覆盖已验证 profile。
-6. 可选集成包按第 3.1–3.2 节连接 router/costbook、Orca/A-O/Raven。验证 defer 不隐式派发、方法能力交集、重复消息不重复建立执行、processed 不计作验收成功、auto-pointer 不双唤醒。
-7. 后续分别实施 V2 通知、V3 网络/注册、V3 编排扩展；这些不是 V1 安装依赖。LangGraph/Temporal/Prefect 的适用条件见组件调研，不同时引入多套调度权威。
+6. 可选集成包按第 3.1–3.3 节连接 router/costbook、Orca/A-O/Raven。验证 defer 不隐式派发、方法能力交集、重复消息不重复建立执行、processed 不计作验收成功、auto-pointer 不双唤醒。
+7. V2 通知按近端延迟需要实施；V3 暂缓，待实际远端 A2A 需求出现再选取网络/注册能力，编排扩展另行评估。这些不是 V1 安装依赖。LangGraph/Temporal/Prefect 的适用条件见组件调研，不同时引入多套调度权威。
 
 ## 16. 本次交付与证据边界
 

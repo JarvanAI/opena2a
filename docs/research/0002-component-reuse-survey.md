@@ -1,5 +1,7 @@
 # OpenA2A 组件复用调研与集成建议
 
+> **2026-09-30：本文是此前通信框架的组件调研，不是当前开发顺序。当前先复用 Registry 做 Agent 分类 WebUI，再读取 Planner 的 DAG，见 [Agent OS 产品范围](../planning/0004-agent-os-product-scope.md)。router/costbook/handoff 保留为后续候选组件。**
+
 日期：2026-09-27。状态：源码与官方资料调研；未安装依赖、启动服务或实现集成。
 
 本轮用户明确增加 Raven DAG Planner、Orca inbox/terminal、Arborist-Orca workflow/中央注册表，以及 agent-router、agent-costbook、agent-handoff。三路子 Agent 分别研究 DAG、运行时/工程工作流、三个独立工具，主 Agent 核对接口差异并补充开源构件。
@@ -106,6 +108,22 @@ registry 回答“有哪些逻辑 Agent、绑定证据是什么”；router 回�
 
 AgentWorkforce 的产品叫 Agent Relay；本机用户要求的上下文工具叫 **agent-handoff**，两者必须在依赖名和文档中分开。外部 SDK 的“存在持久消息能力”不证明与 RFC 的 TTL/lease/fencing/目录协议相同。
 
+#### Relay 与 Orca 的比较及吸收决定（2026-09-27）
+
+结论：**完整 Agent Relay 的消息服务 + DeliveryRunner + harness-driver，与 Orca inbox + terminal/structured delivery 属于同类系统能力；Relay SDK 单独只是其中的公共接口和客户端层。** 它也不是本机负责上下文蒸馏的 agent-handoff。
+
+| 比较面 | Agent Relay 官方 SDK 描述 | 本机 Orca 源码证据 | 吸收决定 |
+|---|---|---|---|
+| 持久消息 | identity、inbox、DM/channel/thread、read state | SQLite inbox；read/delivered 分离，mutation receipt 去重 | V1 保留既定 spool；不再叠加 Relay 持久层 |
+| 会话接入 | `AgentSession.receiveMessage(message, context)`；DeliveryRunner；driver 独立负责 PTY/进程生命周期 | terminal pointer 与 structured session 两种路径；Orca 并非只能敲终端 | 借鉴通用 SessionAdapter 合同，让 Orca、独立进程及自建 Agent 使用一致入口 |
+| 投递时机 | 显式能力 `immediate/next-tool-call/on-idle`、queue；返回 delivered/deferred，携带 deliveryId/availableAt | stage/submit 与 runtime fence；确认 idle/working 等状态后受保护提交 | 借鉴能力声明与 deferred 结果，区分“暂不接收”和“失败”，减少盲目重投 |
+| 防重复与恢复 | 文档提供 idempotency key 与 delivery receipt | reservation、write/Enter attempted 先记账；不明提交结果不盲目重复 Enter | 延续 Orca 已核对的防重复边界；不能仅凭 Relay 文档声称其具备相同崩溃保证 |
+| 部署 | TypeScript SDK、消息服务与可选 harness-driver | 已有 Orca runtime 与数据库 | 均为可选宿主适配；V1 不新增 npm/Relay 服务依赖 |
+
+Relay 能力来源：[SDK 官方说明](https://github.com/AgentWorkforce/relay/blob/main/packages/sdk/README.md)。Orca 对照：[inbox](/home/shenzhou/Codes/Tool_dev/orca/src/main/runtime/orchestration/db/messages/message-inbox.ts)、[stage](/home/shenzhou/Codes/Tool_dev/orca/src/main/runtime/orchestration/mailbox-pointer-stage.ts)、[submit](/home/shenzhou/Codes/Tool_dev/orca/src/main/runtime/orchestration/mailbox-pointer-submit.ts)、[structured delivery](/home/shenzhou/Codes/Tool_dev/orca/src/main/runtime/orchestration/structured-mailbox-pointer-delivery.ts)。比较依据为文档和源码阅读，未做两个产品的运行对测。
+
+拟议 SessionAdapter 输出 `{status: delivered|deferred|failed|unknown, delivery_id, retry_after?}`，并声明支持的接收时机。它属于会话注入结果，不替代 spool claim 或业务 processed。`delivered` 只表示适配器定义的会话接收点；`deferred` 延后到允许时机；`unknown` 查询/对账而非自动重复终端提交。这样可统一接入能力而保留各宿主的安全投递机制。此合同是待实现的借鉴结果，不是已引入 Relay SDK。
+
 ### 3.3 存储、通知与校验
 
 | 组件 | 借鉴点 | 引入判断 |
@@ -172,6 +190,8 @@ TaskRequest + permission/budget constraints
 最小验证场景：指定 worker 时即使 router/costbook 不在线也能发送；router defer 不触发隐式模型调用；handoff 缺工件返回 blocked；Orca auto-pointer 环境只唤醒一次；Raven judge unavailable 不提升 accepted；重复消息不重复建立 execution_attempt；重复观测导入不重复计入成本。
 
 ## 6. 实施顺序与本轮边界
+
+2026-09-27 决策更新：统一 PlanSpec 与确定性校验，不强制 PBG，不为归一化追加模型调用；用户认可多种计划来源。V3 在实际需要远端 A2A 时再启动，目前暂缓。Hypothesis 建议于 spool 实现阶段作为开发依赖引入，仅测试、不进运行时；本轮未安装。详见 [RFC 计划成本与验收](../rfcs/0001-opena2a.md)。
 
 先实现 standalone 两个 Agent 的 offline→claim→ack→receipt 和故障恢复，再接 agent-handoff 完成跨品牌上下文接续。随后把 router/costbook 作为可选建议与观测层接入，最后连接 Orca/Raven 的运行控制面。
 
