@@ -1,0 +1,14 @@
+schema_version = 1
+
+[claude]
+models = ["opus", "sonnet", "haiku", "fable"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+note = "Claude Code CLI has no read-only model list command."
+
+[dsh]
+models = ["deepseek-flash", "deepseek-v4-pro"]
+note = "DSH CLI has no read-only model list command."
+
+[grok]
+efforts = ["low", "medium", "high", "xhigh"]
+note = "grok --help confirms --reasoning-effort/--effort exists but does not list allowed values; populated from public docs referenced in dogfood."

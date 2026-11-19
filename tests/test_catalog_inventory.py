@@ -1,0 +1,180 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from opena2a.catalog.inventory import (
+    CliModel,
+    EFFORTS,
+    InventoryError,
+    collect,
+    latest_inventory,
+    parse_agy,
+    parse_codex_cache,
+    parse_cursor,
+    parse_grok,
+    run_command,
+    static_models,
+)
+from opena2a.store import open_db
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'cli'
+
+
+class CatalogInventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        env_patch = patch.dict(
+            os.environ,
+            {
+                'OPENA2A_DATA_DIR': str(self.root / 'data'),
+                'OPENA2A_CONFIG_DIR': str(self.root / 'config'),
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.conn = open_db()
+        self.addCleanup(self.conn.close)
+
+    def test_efforts_order(self):
+        self.assertEqual(EFFORTS, ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'))
+
+    def test_parse_agy_effort_and_orchestrator(self):
+        text = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')
+        models = parse_agy(text)
+        self.assertIn(
+            CliModel('antigravity', 'gemini-4-neon', 'high', 'gemini-4-neon-high'),
+            models,
+        )
+        self.assertIn(
+            CliModel('antigravity', 'gemini-pro-orchestrator-neon', None, 'gemini-pro-orchestrator-neon'),
+            models,
+        )
+        self.assertIn(
+            CliModel('antigravity', 'gemini-pro-orchestrator', None, 'gemini-pro-orchestrator'),
+            models,
+        )
+        self.assertEqual(len(models), 5)
+
+    def test_parse_grok_strips_default_marker(self):
+        text = (FIXTURES / 'grok_models.txt').read_text(encoding='utf-8')
+        models = parse_grok(text)
+        names = {m.model for m in models}
+        self.assertEqual(names, {'grok-4.7', 'grok-4.7-build-fast', 'grok-4.6'})
+        self.assertTrue(all('(default)' not in m.model and '(default)' not in m.cli_model_id for m in models))
+        efforts_for_47 = [m.effort for m in models if m.model == 'grok-4.7']
+        self.assertEqual(efforts_for_47, ['low', 'medium', 'high', 'xhigh'])
+
+    def test_parse_cursor_skips_header_and_auto(self):
+        text = (FIXTURES / 'cursor_models.txt').read_text(encoding='utf-8')
+        models = parse_cursor(text)
+        self.assertEqual(
+            models,
+            [
+                CliModel('cursor', 'grok-4.7-high', None, 'grok-4.7-high'),
+                CliModel('cursor', 'composer-2.5', None, 'composer-2.5'),
+            ],
+        )
+
+    def test_parse_codex_ignores_hidden_and_identity(self):
+        obj = json.loads((FIXTURES / 'codex_models_cache.json').read_text(encoding='utf-8'))
+        models = parse_codex_cache(obj)
+        self.assertEqual(
+            models,
+            [
+                CliModel('codex', 'gpt-6.2-sol', 'low', 'gpt-6.2-sol'),
+                CliModel('codex', 'gpt-6.2-sol', 'high', 'gpt-6.2-sol'),
+            ],
+        )
+        serialized = repr(models)
+        self.assertNotIn('gpt-reserve', serialized)
+        self.assertNotIn('fake-account-secret-123', serialized)
+        self.assertNotIn('fake-user@example.com', serialized)
+
+    def test_static_models_claude_and_dsh(self):
+        claude = static_models('claude')
+        self.assertIn(CliModel('claude', 'opus', 'max', 'opus'), claude)
+        self.assertEqual(len(claude), 4 * 5)
+        dsh = static_models('dsh')
+        self.assertEqual({m.model for m in dsh}, {'deepseek-flash', 'deepseek-v4-pro'})
+
+    def test_run_command_error_mapping_and_no_stdout_leak(self):
+        with patch('opena2a.catalog.inventory.subprocess.run', side_effect=FileNotFoundError):
+            with self.assertRaises(InventoryError) as ctx:
+                run_command(['missing-cli'])
+            self.assertEqual(ctx.exception.code, 'not_installed')
+
+        with patch(
+            'opena2a.catalog.inventory.subprocess.run',
+            side_effect=subprocess.TimeoutExpired(['slow'], 30),
+        ):
+            with self.assertRaises(InventoryError) as ctx:
+                run_command(['slow'])
+            self.assertEqual(ctx.exception.code, 'timeout')
+
+        completed = subprocess.CompletedProcess(['bad'], 7, stdout='SECRET_STDOUT', stderr='err')
+        with patch('opena2a.catalog.inventory.subprocess.run', return_value=completed):
+            with self.assertRaises(InventoryError) as ctx:
+                run_command(['bad'])
+            self.assertEqual(ctx.exception.code, 'exit_7')
+            self.assertNotIn('SECRET_STDOUT', str(ctx.exception))
+
+    def test_collect_isolates_failures(self):
+        agy_out = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')
+        cursor_out = (FIXTURES / 'cursor_models.txt').read_text(encoding='utf-8')
+
+        def fake_runner(argv):
+            if argv[0] == 'agy':
+                return agy_out
+            if argv[0] == 'grok':
+                raise InventoryError('not_installed')
+            if argv[0] == 'cursor-agent':
+                return cursor_out
+            raise AssertionError(f'Unexpected command: {argv}')
+
+        results = collect(
+            self.conn,
+            runner=fake_runner,
+            codex_cache_path=FIXTURES / 'codex_models_cache.json',
+            now='2026-11-19T12:00:00Z',
+        )
+        self.assertEqual(results['grok'], 'not_installed')
+        self.assertEqual(results['antigravity'], 'ok')
+        self.assertEqual(results['cursor'], 'ok')
+        self.assertEqual(results['codex'], 'ok')
+        self.assertEqual(results['claude'], 'ok')
+        self.assertEqual(results['dsh'], 'ok')
+
+    def test_empty_output_keeps_previous(self):
+        agy_out = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')
+
+        res1 = collect(
+            self.conn,
+            runner=lambda argv: agy_out,
+            agents=['antigravity'],
+            now='2026-11-19T10:00:00Z',
+        )
+        self.assertEqual(res1, {'antigravity': 'ok'})
+
+        res2 = collect(
+            self.conn,
+            runner=lambda argv: 'Please log in to continue\n',
+            agents=['antigravity'],
+            now='2026-11-19T11:00:00Z',
+        )
+        self.assertEqual(res2, {'antigravity': 'empty'})
+
+        inv = latest_inventory(self.conn)
+        self.assertEqual(inv['antigravity']['observed_at'], '2026-11-19T10:00:00Z')
+        self.assertEqual(len(inv['antigravity']['models']), 5)
+        self.assertEqual(inv['antigravity']['last_error'], 'empty')
+        self.assertEqual(inv['antigravity']['last_error_at'], '2026-11-19T11:00:00Z')
+
+
+if __name__ == '__main__':
+    unittest.main()

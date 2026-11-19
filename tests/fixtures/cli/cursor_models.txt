@@ -1,0 +1,7 @@
+Available models
+
+auto - Auto (default)
+grok-4.7-high - Grok 4.7 High
+composer-2.5 - Composer 2.5
+
+Tip: use --model <id> to switch.
