@@ -31,6 +31,7 @@ cd opena2a
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
+git config core.hooksPath .githooks
 ```
 
 Verify your installation by running the demo:
