@@ -7,10 +7,9 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
-from .inventory import EFFORTS
+from .inventory import EFFORT_ORDER
 
 _EPS = 1e-9
-_EFFORT_ORDER = {name: idx for idx, name in enumerate(EFFORTS)}
 
 
 @dataclass(frozen=True)
@@ -71,13 +70,13 @@ def knee_flags(rows: list[dict[str, Any]], rules: TierRules) -> set[tuple[str, s
         if row.get('ii') is None or row.get('cost_per_task') is None:
             continue
         effort = row.get('effort')
-        if effort not in _EFFORT_ORDER:
+        if effort not in EFFORT_ORDER:
             continue
         groups.setdefault((row['agent'], row['model']), []).append(row)
 
     flagged: set[tuple[str, str, str | None]] = set()
     for (agent, model), group in groups.items():
-        group.sort(key=lambda r: _EFFORT_ORDER[r['effort']])
+        group.sort(key=lambda r: EFFORT_ORDER[r['effort']])
         last_kept: dict[str, Any] | None = None
         for row in group:
             if last_kept is None:

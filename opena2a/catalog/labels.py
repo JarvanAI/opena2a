@@ -14,6 +14,12 @@ VALID_VALUES = frozenset({'forbidden', 'discouraged', 'recommended'})
 VALID_REASONS = frozenset({'lazy', 'cache-miss', 'overpriced', 'knee', 'superseded', 'other'})
 VALID_SOURCES = frozenset({'human', 'measured', 'aa'})
 _STATUS_PRIORITY = ('forbidden', 'discouraged', 'recommended')
+_LABEL_KEYS = frozenset({
+    'id', 'agent', 'model', 'effort', 'value', 'reason',
+    'evidence', 'source', 'set_by', 'set_at', 'premise', 'expires',
+})
+_DEFAULT_KEYS = frozenset({'agent', 'model', 'effort'})
+_SPECIALTY_KEYS = frozenset({'agent', 'model', 'tags'})
 
 
 class LabelError(Exception):
@@ -83,6 +89,8 @@ def _opt_str(item: dict[str, Any], key: str, path: Path, idx: int) -> str | None
 
 def _parse_label(item: Any, path: Path, idx: int) -> Label:
     if not isinstance(item, dict):
+        raise LabelError('field', path, idx)
+    if set(item.keys()) - _LABEL_KEYS:
         raise LabelError('field', path, idx)
     label_id = _req_str(item, 'id', path, idx)
     agent = _req_str(item, 'agent', path, idx)
@@ -168,22 +176,24 @@ def load_labels(paths: list[Path]) -> LabelSet:
         raw_defaults = data.get('defaults', [])
         if not isinstance(raw_defaults, list):
             raise LabelError('field', path, None)
+        file_defaults: set[tuple[str, str]] = set()
         for idx, item in enumerate(raw_defaults):
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or (set(item.keys()) - _DEFAULT_KEYS):
                 raise LabelError('field', path, idx)
             agent = _req_str(item, 'agent', path, idx)
             model = _req_str(item, 'model', path, idx)
             effort = _req_str(item, 'effort', path, idx)
             key = (agent, model)
-            if key in defaults_by_model:
+            if key in file_defaults:
                 raise LabelError('duplicate_default', path, idx)
+            file_defaults.add(key)
             defaults_by_model[key] = effort
 
         raw_specialties = data.get('specialties', [])
         if not isinstance(raw_specialties, list):
             raise LabelError('field', path, None)
         for idx, item in enumerate(raw_specialties):
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or (set(item.keys()) - _SPECIALTY_KEYS):
                 raise LabelError('field', path, idx)
             agent = _req_str(item, 'agent', path, idx)
             model = _req_str(item, 'model', path, idx)

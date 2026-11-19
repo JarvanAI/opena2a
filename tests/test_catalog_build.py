@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.catalog.aa import save_snapshot
-from opena2a.catalog.build import Catalog, build_catalog
+from opena2a.catalog.build import Catalog, MappingError, build_catalog, load_mapping
 from opena2a.catalog.inventory import collect
 from opena2a.catalog.labels import Label, LabelSet
 from opena2a.catalog.tiers import TierRule, TierRules, knee_flags, load_tier_rules, tier_for
@@ -14,6 +14,7 @@ from opena2a.store import open_db
 
 REPO = Path(__file__).resolve().parents[1]
 TIERS_TOML = REPO / 'opena2a' / 'data' / 'rules' / 'tiers.toml'
+AA_MAP_TOML = REPO / 'opena2a' / 'data' / 'aa-map.toml'
 
 
 class CatalogBuildTests(unittest.TestCase):
@@ -308,6 +309,135 @@ class CatalogBuildTests(unittest.TestCase):
             today=date(2026, 11, 20),
         )
         self.assertIn('inventory_stale:antigravity:2', cat.warnings)
+
+    def test_default_and_specialty_target_unknown_warnings(self):
+        self._seed_aa()
+        self._seed_agy('gemini-4-neon-high\tGemini 4 Neon (High)\n')
+        labels = LabelSet(
+            labels=(),
+            defaults=frozenset({
+                ('antigravity', 'gemini-4-neon', 'high'),
+                ('antigravity', 'gemini-4-neon', 'hgih'),
+                ('codex', 'ghost-model', 'low'),
+            }),
+            specialties={
+                ('antigravity', 'gemini-4-neon'): ('general',),
+                ('antigravity', 'ghost-model'): ('security',),
+            },
+        )
+        cat = build_catalog(
+            self.conn,
+            labels=labels,
+            mapping=[],
+            rules=self.rules,
+            today=date(2026, 11, 19),
+        )
+        self.assertIn('default_target_unknown:antigravity/gemini-4-neon/hgih', cat.warnings)
+        self.assertIn('default_target_unknown:codex/ghost-model/low', cat.warnings)
+        self.assertNotIn('default_target_unknown:antigravity/gemini-4-neon/high', cat.warnings)
+        self.assertIn('specialty_target_unknown:antigravity/ghost-model', cat.warnings)
+        self.assertNotIn('specialty_target_unknown:antigravity/gemini-4-neon', cat.warnings)
+
+    def test_flags_for_no_aa_score_and_no_aa_entry(self):
+        save_snapshot(
+            self.conn,
+            5,
+            [
+                {
+                    'slug': 'synth-no-ii',
+                    'name': 'Synth No II',
+                    'evaluations': {},
+                }
+            ],
+            '2026-11-19T00:00:00Z',
+        )
+        self._seed_agy(
+            'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+            'gemini-pro-orchestrator\tOrchestrator\n'
+        )
+        mapping = [
+            {
+                'agent': 'antigravity',
+                'model': 'gemini-4-neon',
+                'effort': 'high',
+                'aa_slug': 'synth-no-ii',
+                'pool': 'gemini',
+            },
+            {
+                'agent': 'antigravity',
+                'model': 'gemini-pro-orchestrator',
+                'pool': 'gemini',
+            },
+        ]
+        cat = build_catalog(
+            self.conn,
+            labels=LabelSet(labels=(), defaults=frozenset(), specialties={}),
+            mapping=mapping,
+            rules=self.rules,
+            today=date(2026, 11, 19),
+        )
+        by_model = {r['model']: r for r in cat.rows}
+        self.assertEqual(by_model['gemini-4-neon']['tier'], 'unknown')
+        self.assertEqual(by_model['gemini-4-neon']['flags'], ['no_aa_score'])
+        self.assertEqual(by_model['gemini-pro-orchestrator']['tier'], 'unknown')
+        self.assertEqual(by_model['gemini-pro-orchestrator']['flags'], ['no_aa_entry'])
+        self.assertEqual(cat.warnings, [])
+
+    def test_load_mapping_validates_entries_and_real_aa_map(self):
+        real_entries = load_mapping(AA_MAP_TOML)
+        self.assertGreater(len(real_entries), 0)
+
+        cases = [
+            (
+                'missing_model.toml',
+                'schema_version = 1\n[[entries]]\nagent = "antigravity"\npool = "gemini"\n',
+                'field',
+                0,
+            ),
+            (
+                'missing_pool.toml',
+                'schema_version = 1\n[[entries]]\nagent = "antigravity"\nmodel = "m"\n',
+                'field',
+                0,
+            ),
+            (
+                'bad_agent.toml',
+                'schema_version = 1\n[[entries]]\nagent = "agy"\nmodel = "m"\npool = "gemini"\n',
+                'agent',
+                0,
+            ),
+            (
+                'bad_effort.toml',
+                'schema_version = 1\n[[entries]]\nagent = "antigravity"\nmodel = "m"\neffort = "hgih"\npool = "gemini"\n',
+                'effort',
+                0,
+            ),
+            (
+                'bad_pool.toml',
+                'schema_version = 1\n[[entries]]\nagent = "antigravity"\nmodel = "m"\npool = "bogus"\n',
+                'pool',
+                0,
+            ),
+            (
+                'dup_entry.toml',
+                (
+                    'schema_version = 1\n'
+                    '[[entries]]\nagent = "antigravity"\nmodel = "m"\neffort = "high"\npool = "gemini"\n'
+                    '[[entries]]\nagent = "antigravity"\nmodel = "m"\neffort = "high"\npool = "gemini"\n'
+                ),
+                'duplicate',
+                1,
+            ),
+        ]
+        for fname, text, expected_code, expected_idx in cases:
+            p = self.root / fname
+            p.write_text(text, encoding='utf-8')
+            with self.subTest(case=fname):
+                with self.assertRaises(MappingError) as ctx:
+                    load_mapping(p)
+                self.assertEqual(ctx.exception.code, expected_code)
+                self.assertEqual(ctx.exception.index, expected_idx)
+                self.assertIn(f'index={expected_idx}', str(ctx.exception))
 
 
 if __name__ == '__main__':

@@ -306,6 +306,37 @@ class CliModelsTests(unittest.TestCase):
         count = conn2.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0]
         self.assertEqual(count, 1)
 
+    def test_list_label_error_exits_2_without_traceback(self):
+        self.config.mkdir(parents=True, exist_ok=True)
+        bad_labels = self.config / 'labels.toml'
+        bad_labels.write_text('schema_version = 2\n', encoding='utf-8')
+
+        code, _, stderr = self._run_main(['models', 'list'])
+        self.assertEqual(code, 2)
+        self.assertIn('label_schema_version', stderr)
+        self.assertIn(str(bad_labels), stderr)
+        self.assertNotIn('Traceback', stderr)
+
+    def test_list_mapping_error_exits_2_without_traceback(self):
+        bad_data = self.root / 'bad_data'
+        (bad_data / 'rules').mkdir(parents=True, exist_ok=True)
+        (bad_data / 'rules' / 'tiers.toml').write_text(
+            (Path(__file__).resolve().parents[1] / 'opena2a' / 'data' / 'rules' / 'tiers.toml').read_text(encoding='utf-8'),
+            encoding='utf-8',
+        )
+        (bad_data / 'labels.toml').write_text('schema_version = 1\n', encoding='utf-8')
+        (bad_data / 'aa-map.toml').write_text(
+            'schema_version = 1\n[[entries]]\nagent = "agy"\nmodel = "m"\npool = "gemini"\n',
+            encoding='utf-8',
+        )
+
+        with patch('opena2a.cli_models.DATA_DIR', bad_data):
+            code, _, stderr = self._run_main(['models', 'list'])
+        self.assertEqual(code, 2)
+        self.assertIn('mapping_agent', stderr)
+        self.assertIn('index=0', stderr)
+        self.assertNotIn('Traceback', stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

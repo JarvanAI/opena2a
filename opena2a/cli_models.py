@@ -9,8 +9,8 @@ from pathlib import Path
 import sys
 import urllib.request
 
-from .catalog.aa import AAError, fetch_models, save_snapshot
-from .catalog.build import build_catalog, load_mapping
+from .catalog.aa import AAError, fetch_models, format_utc, save_snapshot
+from .catalog.build import MappingError, build_catalog, load_mapping
 from .catalog.inventory import AGENTS, collect, latest_inventory, run_command
 from .catalog.labels import LabelError, load_labels
 from .catalog.tiers import load_tier_rules
@@ -38,7 +38,7 @@ def _cmd_refresh_aa(_args: argparse.Namespace) -> int:
             conn=conn,
             opener=urllib.request.urlopen,
         )
-        fetched_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        fetched_at = format_utc()
         count = save_snapshot(conn, ii_version, rows, fetched_at)
         print(f'saved {count} models (II v{ii_version}) from {ATTRIBUTION}')
         return 0
@@ -123,6 +123,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
     except LabelError as err:
         print(f'label_{err.code}: {err}', file=sys.stderr)
+        return 2
+    except MappingError as err:
+        print(f'mapping_{err.code}: {err}', file=sys.stderr)
         return 2
     finally:
         conn.close()

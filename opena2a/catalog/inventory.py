@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -11,7 +11,10 @@ import subprocess
 import tomllib
 from typing import Any, Callable, NamedTuple
 
+from .aa import format_utc
+
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+EFFORT_ORDER = {effort: idx for idx, effort in enumerate(EFFORTS)}
 AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh')
 STATIC_AGENTS = frozenset({'claude', 'dsh'})
 COMMAND_TIMEOUT = 30
@@ -163,15 +166,6 @@ def run_command(argv: list[str]) -> str:
     return result.stdout
 
 
-def _format_now(now: datetime | str | None) -> str:
-    if now is None:
-        return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    if isinstance(now, datetime):
-        dt = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    return now
-
-
 def _read_codex_cache(cache_path: Path) -> tuple[str | None, list[CliModel]]:
     if not cache_path.is_file():
         raise InventoryError('not_found')
@@ -224,7 +218,7 @@ def collect(
         if agent not in AGENTS:
             raise InventoryError('unknown_agent')
 
-    observed_at = _format_now(now)
+    observed_at = format_utc(now)
     cache_path = codex_cache_path if codex_cache_path is not None else (Path.home() / '.codex' / 'models_cache.json')
     results: dict[str, str] = {}
 

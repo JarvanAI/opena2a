@@ -256,6 +256,170 @@ premise = "until next gen"
             [('L-HIST', 'set'), ('L-HIST', 'removed')],
         )
 
+    def test_unknown_key_in_labels_defaults_and_specialties_rejected(self):
+        p_label = self._write(
+            'typo_label.toml',
+            """
+schema_version = 1
+
+[[labels]]
+id = "L-OK"
+agent = "antigravity"
+model = "gemini-4-neon"
+effort = "high"
+value = "recommended"
+reason = "other"
+evidence = "ok"
+source = "human"
+set_by = "human"
+set_at = 2026-11-19
+premise = "ok"
+
+[[labels]]
+id = "L-TYPO"
+agent = "antigravity"
+model = "gemini-4-neon"
+efort = "low"
+value = "forbidden"
+reason = "lazy"
+evidence = "x"
+source = "human"
+set_by = "human"
+set_at = 2026-11-19
+premise = "x"
+""",
+        )
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_label])
+        self.assertEqual(ctx.exception.code, 'field')
+        self.assertEqual(ctx.exception.path, p_label)
+        self.assertEqual(ctx.exception.index, 1)
+
+        p_def = self._write(
+            'typo_def.toml',
+            """
+schema_version = 1
+
+[[defaults]]
+agent = "antigravity"
+model = "gemini-4-neon"
+effort = "high"
+extra = "nope"
+""",
+        )
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_def])
+        self.assertEqual(ctx.exception.code, 'field')
+        self.assertEqual(ctx.exception.path, p_def)
+        self.assertEqual(ctx.exception.index, 0)
+
+        p_spec = self._write(
+            'typo_spec.toml',
+            """
+schema_version = 1
+
+[[specialties]]
+agent = "antigravity"
+model = "gemini-4-carbon"
+tags = ["security"]
+unknown_key = 1
+""",
+        )
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_spec])
+        self.assertEqual(ctx.exception.code, 'field')
+        self.assertEqual(ctx.exception.path, p_spec)
+        self.assertEqual(ctx.exception.index, 0)
+
+    def test_cross_file_default_overrides_earlier_file(self):
+        p1 = self._write(
+            'def_pub.toml',
+            """
+schema_version = 1
+
+[[defaults]]
+agent = "antigravity"
+model = "gemini-4-neon"
+effort = "high"
+""",
+        )
+        p2 = self._write(
+            'def_priv.toml',
+            """
+schema_version = 1
+
+[[defaults]]
+agent = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+""",
+        )
+        ls = load_labels([p1, p2])
+        self.assertIn(('antigravity', 'gemini-4-neon', 'medium'), ls.defaults)
+        self.assertNotIn(('antigravity', 'gemini-4-neon', 'high'), ls.defaults)
+
+    def test_error_codes_toml_schema_version_reason_source(self):
+        p_toml = self._write('broken.toml', 'schema_version = [unclosed\n')
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_toml])
+        self.assertEqual(ctx.exception.code, 'toml')
+        self.assertEqual(ctx.exception.path, p_toml)
+        self.assertIsNone(ctx.exception.index)
+
+        p_ver = self._write('bad_ver.toml', 'schema_version = 2\n')
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_ver])
+        self.assertEqual(ctx.exception.code, 'schema_version')
+        self.assertEqual(ctx.exception.path, p_ver)
+
+        p_reason = self._write(
+            'bad_reason.toml',
+            """
+schema_version = 1
+
+[[labels]]
+id = "L-R"
+agent = "codex"
+model = "gpt-6.2-sol"
+value = "forbidden"
+reason = "not-a-reason"
+evidence = "x"
+source = "human"
+set_by = "human"
+set_at = 2026-11-19
+premise = "x"
+""",
+        )
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_reason])
+        self.assertEqual(ctx.exception.code, 'reason')
+        self.assertEqual(ctx.exception.path, p_reason)
+        self.assertEqual(ctx.exception.index, 0)
+
+        p_source = self._write(
+            'bad_source.toml',
+            """
+schema_version = 1
+
+[[labels]]
+id = "L-S"
+agent = "codex"
+model = "gpt-6.2-sol"
+value = "forbidden"
+reason = "lazy"
+evidence = "x"
+source = "rumor"
+set_by = "human"
+set_at = 2026-11-19
+premise = "x"
+""",
+        )
+        with self.assertRaises(LabelError) as ctx:
+            load_labels([p_source])
+        self.assertEqual(ctx.exception.code, 'source')
+        self.assertEqual(ctx.exception.path, p_source)
+        self.assertEqual(ctx.exception.index, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -23,7 +23,7 @@ class AAError(Exception):
         self.code = code
 
 
-def _utc_now(now: datetime | str | None = None) -> datetime:
+def utc_now(now: datetime | str | None = None) -> datetime:
     if now is None:
         return datetime.now(timezone.utc)
     if isinstance(now, str):
@@ -35,12 +35,12 @@ def _utc_now(now: datetime | str | None = None) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _format_utc(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+def format_utc(now: datetime | str | None = None) -> str:
+    return utc_now(now).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def _recent_request_count(conn: sqlite3.Connection, now_dt: datetime) -> int:
-    cutoff = _format_utc(now_dt - timedelta(hours=24))
+    cutoff = format_utc(now_dt - timedelta(hours=24))
     row = conn.execute('SELECT COUNT(*) FROM aa_requests WHERE at >= ?', (cutoff,)).fetchone()
     return int(row[0]) if row is not None else 0
 
@@ -99,7 +99,7 @@ def fetch_models(
     if not isinstance(api_key, str) or not api_key.strip():
         raise AAError('no_key')
 
-    now_dt = _utc_now(now)
+    now_dt = utc_now(now)
     prev = conn.execute('SELECT model_count FROM aa_snapshots ORDER BY id DESC LIMIT 1').fetchone()
     estimated_pages = max(1, math.ceil(int(prev['model_count']) / PAGE_SIZE_ESTIMATE)) if prev is not None else 1
     if _recent_request_count(conn, now_dt) + estimated_pages > DAILY_BUDGET:
@@ -124,7 +124,7 @@ def fetch_models(
         )
         cur = conn.execute(
             'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
-            (_format_utc(now_dt), 0),
+            (format_utc(now_dt), 0),
         )
         req_rowid = cur.lastrowid
         conn.commit()
