@@ -206,8 +206,8 @@ class CollectTests(unittest.TestCase):
         self.orca_patch.stop()
         with (
             patch.dict('os.environ', {}, clear=True),
-            patch.object(collect.sys, 'platform', 'linux'),
-            patch.object(collect.shutil, 'which', side_effect=lambda name: '/bin/orca' if name == 'orca' else None),
+            patch('sys.platform', 'linux'),
+            patch('shutil.which', side_effect=lambda name: '/bin/orca' if name == 'orca' else None),
         ):
             self.assertIsNone(collect.orca_command())
 

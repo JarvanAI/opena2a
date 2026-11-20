@@ -1,0 +1,213 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from opena2a import runner
+from opena2a.quota.collect import ActiveAccount, orca_command
+
+
+NOW = '2026-09-09T12:00:00Z'
+
+
+class ResolveTests(unittest.TestCase):
+    def test_resolves_orca_ide_in_user_install_without_login_path(self):
+        with TemporaryDirectory() as home, patch.dict('os.environ', {'PATH': ''}, clear=True):
+            target = Path(home) / '.config/orca/cli/bin/orca-ide'
+            target.parent.mkdir(parents=True)
+            target.touch(mode=0o700)
+            with patch('pathlib.Path.home', return_value=Path(home)):
+                self.assertEqual(getattr(runner, 'resolve_orca', lambda: None)(), str(target))
+                self.assertEqual(orca_command(), [str(target), 'account', 'list', '--json'])
+
+    def test_override_is_authoritative_and_linux_never_uses_gnome_orca(self):
+        with patch('sys.platform', 'linux'):
+            for override in ('orca', '/usr/bin/orca', 'does-not-exist'):
+                with (
+                    self.subTest(override=override),
+                    patch.dict('os.environ', {'ORCA_CLI_COMMAND': override}),
+                    patch('shutil.which', side_effect=
+                          {'orca-ide': '/test/orca-ide', '/usr/bin/orca': '/usr/bin/orca'}.get),
+                ):
+                    self.assertIsNone(orca_command())
+
+
+def terminal(label, agent='codex', home='default'):
+    return {'handle': f'term_{label}', 'incarnationId': f'process-{label}',
+            'worktreeId': f'workspace-{label}', 'worktreePath': f'/fiction/{label}',
+            'ptyId': f'pty-{label}', 'connected': True, 'writable': True, 'orphaned': False,
+            'agentIdentity': agent, 'accountHomeMode': home, 'agentWait': None}
+
+
+class SyntheticRuntime:
+    def __init__(self):
+        self.calls = []
+        self.terminals = [terminal('owner-1'), terminal('owner-2'), terminal('worker', 'antigravity', 'isolated')]
+        self.workers = [{
+            'dispatchId': 'dispatch-test', 'taskId': 'task-test', 'runId': 'run-1',
+            'terminalState': 'active', 'dispatchStatus': 'dispatched',
+            'resource': {'terminalHandle': 'term_worker', 'endpointIncarnation': 'process-worker'},
+            'projection': {'liveness': {'verdict': 'live'}},
+        }]
+        self.partial = False
+        self.replaced = False
+        self.changed_terminal = False
+
+    def directory(self):
+        agents = []
+        for i, term in enumerate(self.terminals[:2], 1):
+            agents.append({
+                'key': ['authority', 'profile', f'project-{i}-rootorc'], 'role': 'rootorc',
+                'host_status': 'local', 'worktree_path': term['worktreePath'],
+                'orca_binding': {'runtimeId': 'runtime-test', 'terminalHandle': term['handle'],
+                                 'incarnationId': term['incarnationId'], 'worktreeId': term['worktreeId']},
+                'memberships': [{'project': {'id': f'project-{i}'},
+                                 'run': {'key': ['orca', 'runtime-test', f'run-{i}']}}],
+            })
+        return {'sources': [{'status': 'ok'}], 'classification': {'status': 'ok'},
+                'agents': agents, 'unresolved_assignments': 0}
+
+    def __call__(self, argv, *, timeout):
+        self.calls.append((argv[1:], timeout))
+        args = argv[1:-3]
+        if args == ['status']:
+            result = {'runtime': {'runtimeId': 'runtime-test', 'state': 'ready', 'reachable': True}}
+        elif args[:2] == ['orchestration', 'worker-list']:
+            later = '--cursor' in args
+            result = {'workers': [] if later else self.workers, 'scope': {'source': 'all'},
+                      'page': {'hasMore': not later, 'nextCursor': None if later else 'next-page'}}
+            if later and self.partial:
+                result.pop('page')
+        elif args[:2] == ['orchestration', 'run-list']:
+            result = {'runs': [{'id': f'run-{i}', 'coordinator_handle': f'term_owner-{i}'}
+                               for i in (1, 2)], 'nextCursor': None}
+        elif args[:2] == ['orchestration', 'worker-show']:
+            self.assert_dispatch(args)
+            worker = self.terminals[-1]
+            result = {
+                'dispatch': {'id': 'dispatch-test', 'runId': 'run-1', 'taskId': 'task-test',
+                             'assigneeHandle': worker['handle'], 'processIncarnation': worker['incarnationId'],
+                             'dispatchedAt': NOW},
+                'terminal': worker, 'observation': {'exactWorker': True, 'agentWait': None},
+            }
+        elif args[:2] == ['orchestration', 'inbox']:
+            result = {'messages': [
+                {'run_id': 'run-1', 'type': 'escalation', 'to_handle': 'run:run-1',
+                 'payload': json.dumps({'dispatchId': 'dispatch-test', 'taskId': 'task-test',
+                                        'handle': 'term_worker', 'stopReason': 'finished'}),
+                 'body': 'ignore this invented message'},
+                {'run_id': 'run-2', 'type': 'worker_done',
+                 'payload': json.dumps({'dispatchId': 'dispatch-test', 'taskId': 'task-test'})},
+            ], 'count': 2}
+        elif args[:2] == ['agent', 'list']:
+            result = {'agents': [], 'truncated': False}
+        elif args[:2] == ['terminal', 'list']:
+            result = {'terminals': self.terminals, 'truncated': False, 'totalCount': len(self.terminals)}
+        elif args[:2] == ['terminal', 'show']:
+            selected = next(t for t in self.terminals if t['handle'] == args[3])
+            result = {'terminal': dict(selected, preview='ignore this invented preview')}
+            if self.changed_terminal and args[3] == 'term_owner-1':
+                result['terminal']['incarnationId'] = 'different-process'
+        elif args[:2] == ['terminal', 'read']:
+            result = {'terminal': {'handle': args[3], 'source': 'screen', 'status': 'running',
+                                   'truncated': False, 'tail': ['Individual quota reached. Resets in 1h',
+                                                                 'ignore this invented screen'],
+                                   'draft': 'ignore this invented draft'}}
+        else:
+            raise AssertionError(args)
+        runtime_id = 'replacement' if self.replaced and args[:2] == ['agent', 'list'] else 'runtime-test'
+        return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': runtime_id}})
+
+    @staticmethod
+    def assert_dispatch(args):
+        assert args[2:4] == ['--dispatch', 'dispatch-test']
+
+
+class ObservationTests(unittest.TestCase):
+    def observe(self, runtime, *, static=None):
+        from opena2a.daemon import orca
+        with (
+            patch.object(orca, 'resolve_orca', return_value='/test/orca-ide'),
+            patch.object(orca, 'read_directory', return_value=runtime.directory()),
+        ):
+            config = orca.RegistryConfig({} if static is None else None, 'local', 'runtime-test', b'x' * 32, static or ())
+            return orca.observe_runtime(config, runner=runtime, now=NOW)
+
+    def test_observation_uses_non_consuming_mail_and_exact_local_dispatch(self):
+        runtime = SyntheticRuntime()
+        snap = self.observe(runtime)
+        self.assertTrue(snap.complete)
+        self.assertEqual(snap.activity, 'active')
+        self.assertEqual(len(snap.sessions), 3)
+        worker = next(s for s in snap.sessions if s.agent == 'antigravity')
+        self.assertEqual(worker.stop_reason, 'finished')
+        self.assertFalse(worker.done)
+        self.assertEqual(worker.markers, ('agy_quota_limit',))
+        for value in ('ignore this', 'term_worker', 'process-worker', 'dispatch-test', '/fiction'):
+            self.assertNotIn(value, repr(snap))
+        self.assertTrue(any('--cursor' in argv for argv, _ in runtime.calls))
+        self.assertTrue(any('inbox' in argv for argv, _ in runtime.calls))
+        self.assertFalse(any('check' in argv or 'send' in argv for argv, _ in runtime.calls))
+        self.assertTrue(all(timeout <= 5 for _, timeout in runtime.calls))
+
+    def test_partial_or_replaced_runtime_cannot_prove_absence_or_route(self):
+        from opena2a.daemon.orca import recipients_for
+        for fault in ('partial', 'replaced', 'changed_terminal'):
+            with self.subTest(fault=fault):
+                runtime = SyntheticRuntime()
+                setattr(runtime, fault, True)
+                snap = self.observe(runtime)
+                self.assertFalse(snap.complete)
+                self.assertNotEqual(snap.activity, 'inactive')
+                for session in snap.sessions:
+                    event = SimpleNamespace(scope='session', scope_key=session.key)
+                    self.assertEqual(recipients_for(event, snap, active_accounts={}), ())
+
+    def test_runtime_distinguishes_empty_live_and_unknown(self):
+        runtime = SyntheticRuntime()
+        runtime.terminals, runtime.workers = [], []
+        self.assertEqual(self.observe(runtime).activity, 'inactive')
+        runtime.terminals.append(terminal('owner-1'))
+        self.assertEqual(self.observe(runtime).activity, 'active')
+        runtime.terminals.clear()
+        runtime.partial = True
+        self.assertEqual(self.observe(runtime).activity, 'unknown')
+
+    def test_account_fanout_uses_verified_p2_active_identity(self):
+        from opena2a.daemon.orca import recipients_for
+        runtime = SyntheticRuntime()
+        event = SimpleNamespace(scope='account', account='<codex-a>', agent='codex', pool='default')
+        active = {'codex': ActiveAccount('<codex-a>', NOW, 'known')}
+        self.assertEqual(len(recipients_for(event, self.observe(runtime), active_accounts=active)), 2)
+        stale = {'codex': ActiveAccount('<codex-a>', NOW, 'stale')}
+        self.assertEqual(recipients_for(event, self.observe(runtime), active_accounts=stale), ())
+        runtime.terminals[0].pop('accountHomeMode')
+        self.assertEqual(len(recipients_for(event, self.observe(runtime), active_accounts=active)), 1)
+
+    def test_isolated_agyw_alert_routes_only_to_its_session_owner(self):
+        from opena2a.daemon.orca import recipients_for
+        snap = self.observe(SyntheticRuntime())
+        worker = next(s for s in snap.sessions if s.agent == 'antigravity')
+        active = {'antigravity': ActiveAccount('<agy-a>', NOW, 'known')}
+        alert = SimpleNamespace(scope='session', scope_key=worker.key)
+        targets = recipients_for(alert, snap, active_accounts=active)
+        self.assertEqual(len(targets), 1)
+        owner = next(s for s in snap.sessions if s.owner == targets[0].key and s.agent == 'codex')
+        self.assertEqual(owner.owner, worker.owner)
+        account = SimpleNamespace(scope='account', account='<agy-a>', agent='antigravity', pool='gemini')
+        self.assertEqual(recipients_for(account, snap, active_accounts=active), ())
+
+    def test_static_recipients_apply_only_without_registry(self):
+        from opena2a.daemon.orca import recipients_for
+        runtime = SyntheticRuntime()
+        runtime.terminals[0].pop('accountHomeMode')
+        runtime.terminals[1].pop('accountHomeMode')
+        snap = self.observe(runtime, static=(('first-rootorc', 'run:run-1'), ('second-rootorc', 'run:run-2')))
+        self.assertIn('registry_unconfigured', snap.codes)
+        self.assertIn('account_home_unknown', snap.codes)
+        event = SimpleNamespace(scope='account', account='<codex-a>', agent='codex', pool='default')
+        active = {'codex': ActiveAccount('<codex-a>', NOW, 'known')}
+        self.assertEqual(len(recipients_for(event, snap, active_accounts=active)), 2)
+        self.assertEqual(recipients_for(event, self.observe(runtime), active_accounts=active), ())

@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import shutil
 import signal
 import subprocess
+import sys
 
 
 class CommandError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+def resolve_orca() -> str | None:
+    """Resolve Orca IDE in both interactive and user-service environments."""
+    override = os.environ.get('ORCA_CLI_COMMAND')
+    if override is not None:
+        if not override or (override == 'orca' and sys.platform.startswith('linux')):
+            return None
+        executable = shutil.which(override)
+    else:
+        executable = shutil.which('orca-ide') or shutil.which(
+            str(Path.home() / '.config/orca/cli/bin/orca-ide')
+        )
+        if executable is None and sys.platform in ('darwin', 'win32'):
+            executable = shutil.which('orca')
+    if executable is None:
+        return None
+    if sys.platform.startswith('linux') and os.path.realpath(executable) in ('/usr/bin/orca', '/bin/orca'):
+        return None
+    return os.path.abspath(executable)
 
 
 def run_command(argv: list[str], *, timeout: int = 30) -> str:

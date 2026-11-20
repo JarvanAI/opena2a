@@ -4,10 +4,8 @@ from dataclasses import astuple, dataclass
 import json
 import os
 from pathlib import Path
-import shutil
-import sys
 
-from ..runner import CommandError, run_command
+from ..runner import CommandError, resolve_orca, run_command
 from ..timeutil import format_utc, utc_now
 from .accounts import Account, is_account_id
 from .codex_log import latest_codex_log_limits
@@ -57,15 +55,7 @@ class ActiveAccount:
 
 
 def orca_command() -> list[str] | None:
-    override = os.environ.get('ORCA_CLI_COMMAND')
-    if override:
-        if override == 'orca' and sys.platform.startswith('linux'):
-            return None
-        executable = shutil.which(override)
-    else:
-        executable = shutil.which('orca-ide')
-        if executable is None and sys.platform in ('darwin', 'win32'):
-            executable = shutil.which('orca')
+    executable = resolve_orca()
     if executable is None:
         return None
     return [executable, 'account', 'list', '--json']
