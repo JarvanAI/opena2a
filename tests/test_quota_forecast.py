@@ -84,16 +84,16 @@ class ForecastTests(unittest.TestCase):
                 self.assertEqual(result.basis_minutes, elapsed_hours * 60)
 
     def test_window_average_checks_elapsed_time_and_small_usage(self):
-        reset = '2026-09-16T10:30:00Z'
+        reset = '2026-09-16T05:30:00Z'
         self.assertEqual(
-            forecast([(at(11), 10)], reset, at(11), self.rules, period='weekly').status,
+            forecast([(at(11, 29), 10)], reset, at(11, 29), self.rules, period='weekly').status,
             'insufficient',
         )
-        for used, status in ((0, 'idle'), (1, 'insufficient'), (2, 'exhausts_before_reset')):
+        for used, status in ((0, 'idle'), (1, 'insufficient'), (2, 'lasts_to_reset')):
             with self.subTest(used=used):
                 result = forecast([(at(11, 30), used)], reset, at(11, 30), self.rules, period='weekly')
                 self.assertEqual(result.status, status)
-                self.assertEqual(result.basis_minutes, 60)
+                self.assertEqual(result.basis_minutes, 360)
 
     def test_one_point_step_is_insufficient(self):
         result = forecast([(at(10, 45), 90), (at(11), 91)], at(18), at(11), self.rules)
