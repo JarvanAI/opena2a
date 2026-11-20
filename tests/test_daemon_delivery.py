@@ -53,7 +53,9 @@ class DeliveryTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.root / 'db.sqlite'
         self.conn = self.enterContext(closing(open_db(self.path)))
-        snapshot = RuntimeSnapshot('active', True, SCOPE, (Session(KEY, 'codex', scope=SCOPE, waiting=True),))
+        snapshot = RuntimeSnapshot('active', True, SCOPE, (
+            Session(KEY, 'codex', scope=SCOPE, waiting=True, owner=RECIPIENT.key),
+        ))
         self.event = detect_events(self.conn, snapshot, (), now=START, rules=DetectionRules())[0]
         self.transport = Transport()
 
@@ -152,6 +154,20 @@ class DeliveryTests(unittest.TestCase):
         result = self.advance(START, ())
         self.assertEqual(result.codes, ('target_unknown',))
         self.assertEqual(self.transport.calls, [])
+
+    def test_unowned_session_event_is_recorded_not_escalated(self):
+        unowned = RuntimeSnapshot('active', True, SCOPE, (
+            Session('9' * 64, 'codex', scope=SCOPE, waiting=True),
+        ))
+        self.event = next(event for event in detect_events(self.conn, unowned, (), now=START,
+                          rules=DetectionRules()) if event.scope_key == unowned.sessions[0].key)
+        self.assertEqual(self.event.evidence, 'owner_unknown')
+        self.assertEqual(self.advance(START, (), dry_run=True).codes, ('owner_unknown',))
+        self.assertEqual(self.advance(START, ()).codes, ('owner_unknown',))
+        self.assertEqual(self.transport.calls, [])
+        row = self.conn.execute('SELECT evidence, human_at FROM daemon_events WHERE id = ?',
+                                (self.event.id,)).fetchone()
+        self.assertEqual(tuple(row), ('owner_unknown', None))
 
     def test_orca_adapter_checks_composer_and_binds_native_prompt_to_current_instance(self):
         from opena2a.daemon import orca

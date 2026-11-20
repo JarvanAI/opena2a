@@ -17,7 +17,8 @@ SCOPE = '2' * 64
 
 
 def session(**changes):
-    return replace(Session(KEY, 'antigravity', scope=SCOPE, live=True, started_at=BEGAN), **changes)
+    return replace(Session(KEY, 'antigravity', scope=SCOPE, live=True, started_at=BEGAN,
+                           dispatched=True), **changes)
 
 
 class EventsTests(unittest.TestCase):
@@ -82,6 +83,20 @@ class EventsTests(unittest.TestCase):
         self.assertEqual(self.codes(idle), {'idle'})
         self.assertEqual(self.codes(replace(idle, state='running'), at='2031-05-01T12:17:00Z'), set())
         self.assertEqual(self.codes(idle, at='2031-05-01T12:18:00Z'), set())
+
+    def test_idle_rules_only_watch_dispatched_workers(self):
+        idle = session(state='idle', waiting=False)
+        for i, owner in enumerate((None, '3' * 64), 4):
+            for j, state in enumerate(('idle', 'stalled', 'start_unknown'), 1):
+                with self.subTest(owner=owner, state=state):
+                    other = Session((str(i) + str(j)) * 32, 'antigravity', scope=SCOPE,
+                                    live=True, waiting=False, started_at=BEGAN, owner=owner, state=state)
+                    self.assertEqual(self.codes(other, at=BEGAN), set())
+                    self.assertEqual(self.codes(other), set())
+                    self.assertEqual(self.codes(other, at='2031-05-01T12:17:00Z'), set())
+        self.assertEqual(self.codes(idle, at=BEGAN), set())
+        self.assertEqual(self.codes(idle), {'idle'})
+        self.assertEqual(self.codes(replace(idle, dispatched=False), at='2031-05-01T12:17:00Z'), set())
 
     def test_tab_loss_requires_complete_repeated_observations(self):
         self.assertEqual(self.codes(session(expected=True), at=BEGAN), set())

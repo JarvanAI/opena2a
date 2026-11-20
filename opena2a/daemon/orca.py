@@ -86,6 +86,7 @@ class Session:
     state: str | None = None
     absent: bool = False
     expected: bool = False
+    dispatched: bool = False
 
 
 @dataclass(frozen=True)
@@ -404,7 +405,7 @@ def _registry_owners(reader, config, directory, runs, endpoints, codes):
     return owners
 
 
-def _worker_session(reader, worker, endpoints, mail, owner, codes):
+def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinators):
     dispatch, task, run = (worker.get(name) for name in ('dispatchId', 'taskId', 'runId'))
     if not all(_identifier(item) for item in (dispatch, task, run)):
         raise CommandError('orca_worker_incomplete')
@@ -474,7 +475,7 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes):
         pools=endpoint.pools if endpoint else (), scope=reader.key('runtime'), live=live,
         stop_reason=stop, done=done, markers=markers, screen_known=screen_known, waiting=_wait(observed),
         started_at=started_at, last_progress_at=endpoint.last_output_at if endpoint else None, state=state,
-        expected=registered and live is True,
+        expected=registered and live is True, dispatched=handle not in coordinators,
     ), endpoint
 
 
@@ -555,7 +556,8 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 continue
             if run not in mail:
                 mail[run] = _mail(reader, run)
-            observed = _worker_session(reader, worker, endpoints, mail[run], owners.get(run), codes)
+            observed = _worker_session(reader, worker, endpoints, mail[run], owners.get(run), codes,
+                                       coordinators=coordinator_handles)
             if observed is not None:
                 session, endpoint = observed
                 sessions.append(session)

@@ -46,7 +46,7 @@ _DEGRADED = frozenset({
     'delivery_degraded', 'cycle_failed',
 })
 _DELIVERY_RESULT = frozenset({
-    'simulated_mail', 'simulated_human', 'target_unknown', 'recorded', 'desktop_unavailable', 'write_failed',
+    'simulated_mail', 'simulated_human', 'target_unknown', 'owner_unknown', 'recorded', 'desktop_unavailable', 'write_failed',
     'mail_accepted', 'mail_unknown', 'mail_unreachable', 'nudge_accepted', 'nudge_unknown', 'nudge_unsafe',
     'nudge_unreachable', 'nudge_unsupported', 'acknowledged', 'event_closed',
     'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',

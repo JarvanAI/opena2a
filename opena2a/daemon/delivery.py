@@ -114,6 +114,8 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) 
     if current is None or event.severity == 'automatic':
         return DeliveryResult()
     recipients = tuple(dict.fromkeys(r for r in recipients if _valid(_RECIPIENT_KEY, r.key)))
+    if not recipients and event.scope == 'session' and event.owner is None:
+        return DeliveryResult(('owner_unknown',))
     if dry_run:
         return DeliveryResult(('simulated_mail',) * len(recipients) or (
             'simulated_human' if transport.targets_known else 'target_unknown',

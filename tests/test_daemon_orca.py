@@ -144,6 +144,7 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(snap.activity, 'active')
         self.assertEqual(len(snap.sessions), 3)
         worker = next(s for s in snap.sessions if s.agent == 'antigravity')
+        self.assertEqual([s for s in snap.sessions if s.dispatched], [worker])
         self.assertEqual(worker.stop_reason, 'finished')
         self.assertFalse(worker.done)
         self.assertEqual(worker.markers, ('agy_quota_limit',))

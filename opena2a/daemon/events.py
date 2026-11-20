@@ -16,8 +16,9 @@ _KEY = re.compile(r'[a-f0-9]{64}')
 _AGENTS = ('antigravity', 'claude', 'codex', 'cursor', 'grok')
 _WAIT = ('trust_wait', 'external_read_wait', 'command_wait')
 _AUTH = ('agy_unauthorized', 'authentication_failed')
+_WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
 _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
-                  'start_unconfirmed', 'idle', 'stalled', 'tab_missing')
+                  *_WORKER_CODES, 'tab_missing')
 
 
 @dataclass(frozen=True)
@@ -99,11 +100,11 @@ def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
     new_tick = state is None or now > state['last_at']
     absent = (state['absent_count'] if state else 0) + int(new_tick) if item.absent and complete else 0
     waiting = item.waiting is True or any(code in item.markers for code in _WAIT)
-    idle = item.state == 'idle' and item.live is True and item.waiting is False and not waiting
+    idle = item.dispatched and item.state == 'idle' and item.live is True and item.waiting is False and not waiting
     idle_since = (state['idle_since'] or now) if state and idle else now if idle else None
     progressing = item.last_progress_at and item.started_at and item.last_progress_at > item.started_at
     start_unknown = (
-        item.live is True and item.state in ('start_unknown', 'turn_start_unobserved')
+        item.dispatched and item.live is True and item.state in ('start_unknown', 'turn_start_unobserved')
         and not waiting and not progressing and item.started_at is not None
         and utc_now(now) - utc_now(item.started_at) >= timedelta(minutes=rules.startup_minutes)
     )
@@ -117,7 +118,7 @@ def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
 
     def signal(code, active, proof, recovered=False):
         if active:
-            _open(conn, code, 'session', item.key, proof, now,
+            _open(conn, code, 'session', item.key, proof if owner else 'owner_unknown', now,
                   runtime=runtime, agent=item.agent if item.agent in _AGENTS else None)
         elif recovered:
             _close(conn, 'session', item.key, code, now, 'recovered')
@@ -127,11 +128,16 @@ def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
         return
     signal('confirmation_wait', waiting, next((code for code in _WAIT if code in item.markers), 'agent_wait'),
            item.waiting is False and not waiting)
-    signal('start_unconfirmed', start_count >= 2, 'launch_state', bool(progressing or waiting or item.state == 'running'))
-    signal('idle', idle_since is not None and utc_now(now) - utc_now(idle_since) > timedelta(minutes=rules.idle_minutes),
-           'activity_state', waiting or item.state == 'running')
-    signal('stalled', item.live is True and item.state == 'stalled' and not waiting,
-           'structured_stall', waiting or (item.state == 'running' and bool(progressing)))
+    if item.dispatched:
+        signal('start_unconfirmed', start_count >= 2, 'launch_state',
+               bool(progressing or waiting or item.state == 'running'))
+        signal('idle', idle_since is not None and utc_now(now) - utc_now(idle_since) > timedelta(minutes=rules.idle_minutes),
+               'activity_state', waiting or item.state == 'running')
+        signal('stalled', item.live is True and item.state == 'stalled' and not waiting,
+               'structured_stall', waiting or (item.state == 'running' and bool(progressing)))
+    else:
+        for code in _WORKER_CODES:
+            _close(conn, 'session', item.key, code, now, 'not_dispatched')
     for code in _AUTH:
         matches = code in item.markers and item.screen_known
         signal(code, matches, 'terminal_marker', item.screen_known and not matches and item.state == 'running')

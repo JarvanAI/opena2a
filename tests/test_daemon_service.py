@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from opena2a.daemon.orca import RegistryConfig, RuntimeSnapshot, Session
+from opena2a.daemon.orca import Recipient, RegistryConfig, RuntimeSnapshot, Session
 from opena2a.quota.accounts import Account
 from opena2a.quota.collect import SOURCES, latest_quota
 from opena2a.quota.forecast import load_quota_rules
@@ -122,9 +122,10 @@ class ServiceTests(unittest.TestCase):
         stop, entered, delivered = Event(), Event(), Event()
         root = self.root / 'continuous'
         account = Account('<test>', 'codex', None, None, None, True)
+        recipient = Recipient('3' * 64, ('fixture-rootorc',), 'run:fixture')
         snapshot = RuntimeSnapshot('active', True, SCOPE, (
-            Session(KEY, 'codex', scope=SCOPE, waiting=True),
-        ))
+            Session(KEY, 'codex', scope=SCOPE, waiting=True, owner=recipient.key),
+        ), recipients=(recipient,))
 
         def runner(argv, *, timeout):
             entered.set()
@@ -134,9 +135,9 @@ class ServiceTests(unittest.TestCase):
         class Hook:
             targets_known = True
 
-            def notify_human(self, event, now):
+            def send_mail(self, recipient, event, receipt):
                 delivered.set()
-                return 'recorded'
+                return 'accepted'
 
         args = {'root': root, 'config': DaemonConfig(), 'rules': DaemonRules(poll_seconds=0.03),
                 'quota_rules': self.quota, 'accounts': [account], 'stop': stop, 'runner': runner,
