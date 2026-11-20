@@ -191,13 +191,14 @@ class TestRelocationAdapter(unittest.TestCase):
         from opena2a.sessions.relocation import RelocationError, project_dir
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             config = root / 'custom-config'
             source, target = root / 'source', root / 'target'
             source.mkdir()
             target.mkdir()
             session_id = '00000000-0000-4000-8000-000000000001'
             project = project_dir(config, source)
+            config.mkdir(mode=0o700)
             project.mkdir(parents=True)
             (config / 'history.jsonl').write_text('{}\n')
             adapter = get_adapter('claude')
@@ -221,10 +222,11 @@ class TestRelocationAdapter(unittest.TestCase):
         from opena2a.sessions.relocation import RelocationError, project_dir
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             config, source, target = (root / name for name in ('config', 'source', 'target'))
             source.mkdir()
             target.mkdir()
+            config.mkdir(mode=0o700)
             sid = '00000000-0000-4000-8000-000000000002'
             project = project_dir(config, source)
             project.mkdir(parents=True)
@@ -235,7 +237,8 @@ class TestRelocationAdapter(unittest.TestCase):
             plan = adapter.relocation(config, source, target, sid, ('claude', '-r', sid, '--effort', 'high'))
             self.assertEqual(plan.base_argv, ('claude', '--effort', 'high'))
             self.assertEqual(plan.argv.count(sid), 1)
-            for args in (('-r', 'fixture-wrong'), ('--continue',), ('-c',), ('-p',), ('--print',), ('line\nbreak',)):
+            for args in (('-r', 'fixture-wrong'), ('--continue',), ('-c',), ('-p',), ('--print',),
+                         ('--effort', 'line\nbreak'), ('--unknown', 'fixture-value'), ('one', 'two')):
                 with self.subTest(args=args), self.assertRaises(RelocationError):
                     adapter.relocation(config, source, target, sid, ('claude', *args))
             for bad_path in (Path('relative'), target / 'missing', target / '..' / source.name):
@@ -263,3 +266,24 @@ class TestRelocationAdapter(unittest.TestCase):
                 transcript.write_bytes(initial.encode() + bad + b'\n')
                 with self.assertRaisesRegex(RelocationError, 'session_unverified'):
                     adapter.relocation(config, source, target, sid, ('claude',))
+
+    def test_relocate_drops_only_the_initial_prompt(self):
+        from opena2a.sessions.relocation import project_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            config, source, target = (root / name for name in ('config', 'source', 'target'))
+            source.mkdir()
+            target.mkdir()
+            config.mkdir(mode=0o700)
+            sid = '00000000-0000-4000-8000-000000000002'
+            project = project_dir(config, source)
+            project.mkdir(parents=True)
+            (project / (sid + '.jsonl')).write_text(json.dumps({'sessionId': sid}) + '\n')
+            adapter = get_adapter('claude')
+            for prompt in (('Fixture prompt\nspanning lines',), ('--', '--literal-prompt')):
+                with self.subTest(prompt=prompt):
+                    plan = adapter.relocation(config, source, target, sid,
+                                              ('claude.exe', '--model=fixture-model', '--effort', 'high', *prompt))
+                    self.assertEqual(plan.argv, ('claude.exe', '--model', 'fixture-model', '--effort', 'high',
+                                                 '--resume', sid))

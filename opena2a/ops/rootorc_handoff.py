@@ -174,7 +174,7 @@ def _system_quota(accounts, reader, now, max_age_minutes):
 
 class RootorcHost(RelocationHost):
     def system_claude(self, process, config):
-        if config != self.home / '.claude':
+        if config != (self.home / '.claude').resolve():
             return False
         for entry in (self.proc / str(process.pid) / 'environ').read_bytes().split(b'\0'):
             key, _, value = entry.partition(b'=')

@@ -6,53 +6,60 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 
 from ..daemon.orca import _identifier, _object, _rows, _runs, match_screen
 from ..ops.playbooks import load_playbooks
 from ..paths import data_dir
 from ..runner import CommandError
 from ..sessions import get_adapter
+from ..sessions.relocation import CLAUDE_EXECUTABLES, RelocationError, claude_config_root, claude_startup
 from .agy_switch_host import LocalHost, process_chain
 
 _VERSION = re.compile(r'\b(\d+\.\d+\.\d+)\b')
-_VALUE_FLAGS = frozenset({'--model', '--effort', '--permission-mode', '--fallback-model'})
-_SWITCH_FLAGS = frozenset({'--dangerously-skip-permissions', '--allow-dangerously-skip-permissions'})
-_ID_FLAGS = frozenset({'--resume', '-r', '--session-id'})
 
 
 class RelocateError(ValueError):
     pass
 
 
-def restart_argv(argv, executable, session_id, plugin=None):
-    """Preserve known startup settings and reject unidentified or unsafe flags."""
-    result = [executable]
-    arguments = iter(argv)
-    plugin_seen = False
-    for item in arguments:
-        if item in _SWITCH_FLAGS:
-            if item in result:
-                raise RelocateError('startup_unverified')
-            result.append(item)
-            continue
-        raw, separator, value = item.partition('=')
-        if raw not in _VALUE_FLAGS | _ID_FLAGS and raw != '--plugin-dir':
-            raise RelocateError('startup_unverified')
-        value = value if separator else next(arguments, '')
-        if not value or value.startswith('-') or any(not char.isprintable() for char in value):
-            raise RelocateError('startup_unverified')
-        if raw == '--plugin-dir':
-            if value != plugin or plugin_seen:
-                raise RelocateError('startup_unverified')
-            plugin_seen = True
-        elif raw in _ID_FLAGS:
-            if value != session_id:
-                raise RelocateError('session_changed')
-        elif raw in result:
-            raise RelocateError('startup_unverified')
-        else:
-            result.extend((raw, value))
-    return tuple(result)
+def _ipc_stdio(proc):
+    # A stdio server inherits Claude's controlling tty even when neither channel uses it.
+    try:
+        return all(os.readlink(proc / 'fd' / fd).startswith(('pipe:[', 'socket:[')) for fd in ('0', '1'))
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return False
+
+
+def _claude_executable(proc, argv0, *, check_restart):
+    try:
+        link = os.readlink(proc / 'exe')
+        deleted = link.endswith(' (deleted)')
+        running = Path(link.removesuffix(' (deleted)'))
+        if not running.is_absolute() or running.name not in CLAUDE_EXECUTABLES:
+            raise RelocateError('claude_executable_unverified')
+        launcher = proc / 'exe'
+        if deleted:
+            # npm can unlink the running binary while keeping argv[0] as the
+            # absolute launcher for the current installation.
+            launcher = Path(argv0)
+            if launcher.name not in CLAUDE_EXECUTABLES:
+                raise RelocateError('claude_executable_unverified')
+            if not check_restart:
+                return None
+            if not launcher.is_absolute():
+                raise RelocateError('claude_executable_unverified')
+        executable = launcher.resolve(strict=True)
+        if executable.name not in CLAUDE_EXECUTABLES:
+            raise RelocateError('claude_executable_unverified')
+        if deleted:
+            info = executable.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
+                    or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
+                raise RelocateError('claude_executable_unverified')
+        return executable
+    except (OSError, RuntimeError):
+        raise RelocateError('claude_executable_unverified') from None
 
 
 class RelocationHost(LocalHost):
@@ -86,7 +93,7 @@ class RelocationHost(LocalHost):
         processes = self.processes()
         matches = []
         for process in processes.values():
-            if process.name != 'claude' or process.foreground != process.group:
+            if process.name not in CLAUDE_EXECUTABLES or process.foreground != process.group:
                 continue
             chain = process_chain(process, processes)
             if chain and self._shell_matches(chain[-1], row):
@@ -95,7 +102,8 @@ class RelocationHost(LocalHost):
             raise RelocateError('claude_process_unverified')
         process, shell = matches[0]
         if shell.foreground != process.group or require_idle and any(
-            p.parent == process.pid and p.tty == process.tty for p in processes.values()
+            p.parent == process.pid and p.tty == process.tty and not _ipc_stdio(self.proc / str(p.pid))
+            for p in processes.values()
         ):
             raise RelocateError('session_busy')
         proc = self.proc / str(process.pid)
@@ -108,13 +116,14 @@ class RelocationHost(LocalHost):
                 env[key] = os.fsdecode(value)
         home = Path(env.get(b'HOME', ''))
         config = Path(env.get(b'CLAUDE_CONFIG_DIR') or home / '.claude')
-        if not home.is_absolute() or not config.is_absolute() or config.resolve() != config:
+        if not home.is_absolute():
             raise RelocateError('claude_config_unverified')
-        executable = (proc / 'exe').resolve(strict=True)
-        if executable.name != 'claude':
-            raise RelocateError('claude_executable_unverified')
+        try:
+            config = claude_config_root(config)
+        except RelocationError as error:
+            raise RelocateError(str(error)) from None
         session_file = config / 'sessions' / f'{process.pid}.json'
-        if session_file.is_symlink() or not session_file.is_file():
+        if session_file.parent.is_symlink() or session_file.is_symlink() or not session_file.is_file():
             raise RelocateError('claude_session_unverified')
         with session_file.open(encoding='utf-8') as handle:
             session = json.loads(handle.read(65536))
@@ -128,17 +137,19 @@ class RelocationHost(LocalHost):
             raise RelocateError('claude_session_unverified')
         if require_idle and (session.get('backgroundTasks') or session.get('activeTool')):
             raise RelocateError('session_busy')
-        if not check_restart:
-            if self.processes().get(process.pid) != process:
-                raise RelocateError('claude_process_unverified')
-            return process, shell, config, session_id, None, None
-        raw_argv = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
-        argv = tuple(os.fsdecode(arg) for arg in raw_argv[1:])
-        plugin = env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR')
-        command = restart_argv(argv, str(executable), session_id, plugin=plugin)
+        raw_argv = (proc / 'cmdline').read_bytes().removesuffix(b'\0').split(b'\0')
+        launcher, *args = map(os.fsdecode, raw_argv)
+        executable = _claude_executable(proc, launcher, check_restart=check_restart)
+        command = used_plugin = None
+        if check_restart:
+            try:
+                command, used_plugin = claude_startup(
+                    (str(executable), *args), session_id, plugin=env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'),
+                )
+            except RelocationError as error:
+                raise RelocateError(str(error)) from None
         if self.processes().get(process.pid) != process:
             raise RelocateError('claude_process_unverified')
-        used_plugin = plugin if any(arg.partition('=')[0] == '--plugin-dir' for arg in argv) else None
         return process, shell, config, session_id, command, used_plugin
 
     def idle(self, reader, endpoint):
@@ -147,9 +158,10 @@ class RelocationHost(LocalHost):
         screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
                                        '--screen', '--limit', '80').get('terminal'))
         tail = screen.get('tail')
+        draft = screen.get('draft')
         if (screen.get('source') != 'screen' or screen.get('handle') != endpoint.handle
                 or screen.get('status') != 'running' or screen.get('truncated') is not False
-                or screen.get('limited') is True or screen.get('draft') != '' or not isinstance(tail, list)
+                or screen.get('limited') is True or (isinstance(draft, str) and draft) or not isinstance(tail, list)
                 or any(not isinstance(line, str) for line in tail)
                 or match_screen('claude', tail[-8:], waiting=True)
                 or not any(line.strip() == '❯' for line in tail[-8:])
@@ -173,7 +185,7 @@ class RelocationHost(LocalHost):
         if not load_playbooks()['P-session-relocate'].supports(versions):
             raise RelocateError('unsupported_version')
         source_path = Path(endpoint.path).resolve(strict=True)
-        files = get_adapter('claude').relocation(config.resolve(strict=True), source_path,
+        files = get_adapter('claude').relocation(config, source_path,
                                                 Path(destination).resolve(strict=True), sid, command)
         runs = [key for key, run in _runs(reader).items() if run.get('coordinator_handle') == handle]
         if len(runs) > 1:

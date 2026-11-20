@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,9 +15,10 @@ from opena2a.daemon.service import DaemonConfig, DaemonError, LockBusy
 from opena2a.ops.coordination import CoordinationError
 from opena2a.ops.operation_plan import OperationPlans, PlanError
 from opena2a.ops.playbooks import PlaybookError
-from opena2a.ops.session_relocate import RelocateError, RelocationHost, execute, restart_argv, resume, rollback
+from opena2a.ops.rootorc_handoff import RootorcHost
+from opena2a.ops.session_relocate import RelocateError, RelocationHost, execute, resume, rollback
 from opena2a.runner import CommandError
-from opena2a.sessions.relocation import RelocationError, project_dir
+from opena2a.sessions.relocation import RelocationError, claude_config_root, claude_startup, project_dir
 
 RUNTIME = 'fixture-runtime'
 RUN = 'run-fixture'
@@ -35,7 +37,9 @@ class FakeRuntime:
         self.terminal_rows = {}
         self.writes = []
         self.version = '2.1.328'
+        self.version_commands = []
         self.draft = ''
+        self.tail = ['❯']
         self.provider = 'structured'
         self.launch_unknown = False
         self.verify_transfer = True
@@ -50,16 +54,22 @@ class FakeRuntime:
         if (area, operation) == ('terminal', 'show'):
             return {'terminal': self.terminal_rows[more[1]]}
         if (area, operation) == ('terminal', 'read'):
-            return {'terminal': {'handle': more[1], 'source': 'screen', 'status': 'running',
-                                 'truncated': False, 'draft': self.draft, 'tail': ['❯']}}
+            screen = {'handle': more[1], 'source': 'screen', 'status': 'running',
+                      'truncated': False, 'tail': self.tail}
+            if self.draft is not None:
+                screen['draft'] = self.draft
+            return {'terminal': screen}
         if (area, operation) == ('worktree', 'show'):
+            if more[1] == 'id:workspace-source':
+                return {'worktree': {'id': 'workspace-source', 'path': str(self.fixture.source),
+                                     'isBare': False, 'isArchived': False, 'hostId': 'local'}}
             if more[1] not in ('fixture-target', 'id:workspace-target'):
                 raise AssertionError('worktree must use its id selector on apply')
             return {'worktree': {'id': 'workspace-target', 'path': str(self.fixture.target),
                                  'isBare': False, 'isArchived': False, 'hostId': 'local'}}
         if (area, operation) == ('orchestration', 'run-list'):
             return {'runs': [self.run_state] if self.run_state else [], 'nextCursor': None}
-        if (area, operation) == ('orchestration', 'run-show'):
+        if (area, operation) in (('orchestration', 'run-show'), ('orchestration', 'run-current')):
             return {'run': dict(self.run_state)}
         if (area, operation) == ('orchestration', 'run-use'):
             self.writes.append(args)
@@ -86,6 +96,7 @@ class FakeRuntime:
 
     def run(self, command, *, timeout):
         if command[1:] == ['--version']:
+            self.version_commands.append(command[0])
             return self.version if command[0] != self.executable else '1.4.263'
         if command[-1] == 'list':
             return json.dumps({'view': 'current-diagnostic', 'agents': [self.registry] if self.registry else []})
@@ -109,6 +120,7 @@ class NativeRelocationTests(unittest.TestCase):
         self.config = self.root / 'claude-config'
         for path in (self.source, self.target, self.proc, self.config / 'sessions'):
             path.mkdir(parents=True)
+        self.config.chmod(0o700)
         self.executable = self.root / 'claude'
         self.executable.touch()
         self.plugin = str(self.root / 'fixture-plugin')
@@ -156,10 +168,11 @@ class NativeRelocationTests(unittest.TestCase):
             self.process(shell + 1, shell, path, 'claude', shell + 1, row)
         return row
 
-    def process(self, pid, shell, path, name, foreground, row, *, plugin=True):
+    def process(self, pid, shell, path, name, foreground, row, *, plugin=True, parent=None, group=None):
         folder = self.proc / str(pid)
         folder.mkdir(exist_ok=True)
-        fields = ['S', str(shell if pid != shell else 0), str(pid), str(shell), str(shell + 5), str(foreground)]
+        fields = ['S', str(parent if parent is not None else shell if pid != shell else 0),
+                  str(group if group is not None else pid), str(shell), str(shell + 5), str(foreground)]
         fields.extend(['0'] * 13 + [str(pid)])
         (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
         values = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config),
@@ -198,6 +211,128 @@ class NativeRelocationTests(unittest.TestCase):
 
     def mutations(self, action):
         return [row for row in self.runtime.writes if row[:2] == action]
+
+    def linked_config(self):
+        link = self.root / '.claude'
+        link.symlink_to(self.config, target_is_directory=True)
+        environ = self.proc / '101' / 'environ'
+        environ.write_bytes(environ.read_bytes().replace(os.fsencode(self.config), os.fsencode(link)))
+        return link
+
+    def native_executable(self, *, deleted):
+        native = self.root / 'claude.exe'
+        native.touch(mode=0o700)
+        self.executable.unlink()
+        self.executable.symlink_to(native)
+        exe = self.proc / '101' / 'exe'
+        exe.unlink()
+        exe.symlink_to(native.with_name('claude.exe (deleted)') if deleted else native)
+        stat = self.proc / '101' / 'stat'
+        stat.write_text(stat.read_text().replace('(claude)', '(claude.exe)'))
+        return native
+
+    def test_idle_stdio_child_is_allowed_but_active_turns_and_tasks_are_busy(self):
+        row = self.runtime.terminal_rows['term_source']
+        self.process(102, 100, self.source, 'fixture-mcp', 101, row, parent=101, group=101)
+        fds = self.proc / '102' / 'fd'
+        fds.mkdir()
+        (fds / '0').symlink_to('socket:[1]')
+        (fds / '1').symlink_to('pipe:[2]')
+        self.host.inspect('term_source', 'fixture-target')
+
+        session = self.config / 'sessions' / '101.json'
+        idle = json.loads(session.read_text())
+        for evidence in ({'status': 'running'}, {'activeTool': 'fixture-tool'}, {'backgroundTasks': ['fixture-task']}):
+            with self.subTest(evidence=evidence):
+                session.write_text(json.dumps(dict(idle, **evidence)))
+                with self.assertRaisesRegex(RelocateError, 'session_busy'):
+                    self.host.inspect('term_source', 'fixture-target')
+        session.write_text(json.dumps(idle))
+        self.runtime.tail = ['❯', 'esc to interrupt']
+        with self.assertRaisesRegex(RelocateError, 'session_busy'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.runtime.tail = ['❯']
+        (fds / '1').unlink()
+        (fds / '1').symlink_to('/dev/pts/0')
+        with self.assertRaisesRegex(RelocateError, 'session_busy'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_only_nonempty_screen_draft_blocks_preview(self):
+        for draft in (None, ''):
+            with self.subTest(draft=draft):
+                self.runtime.draft = draft
+                self.host.inspect('term_source', 'fixture-target')
+        self.runtime.draft = ' '
+        with self.assertRaisesRegex(RelocateError, 'session_busy'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_config_root_link_requires_a_private_owned_directory(self):
+        link = self.linked_config()
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['config'], str(self.config))
+        self.assertNotIn(str(link), spec['files'])
+        for mode in (0o720, 0o702):
+            with self.subTest(mode=mode):
+                self.config.chmod(mode)
+                with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
+                    self.host.inspect('term_source', 'fixture-target')
+        self.config.chmod(0o700)
+        with (patch('opena2a.sessions.relocation.os.getuid', return_value=self.config.stat().st_uid + 1),
+              self.assertRaisesRegex(RelocationError, 'claude_config_unverified')):
+            claude_config_root(link)
+        parent_link = self.root / 'external-config-parent'
+        parent_link.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(RelocationError, 'claude_config_unverified'):
+            claude_config_root(parent_link / link.name)
+        link.unlink()
+        link.symlink_to(self.transcript)
+        with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_config_sessions_directory_cannot_be_linked(self):
+        sessions = self.config / 'sessions'
+        elsewhere = sessions.rename(self.root / 'external-session-state')
+        sessions.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(RelocateError, 'claude_session_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_deleted_native_binary_resumes_with_current_version_checked_installation(self):
+        native = self.native_executable(deleted=True)
+        self.runtime.version = '2.2.0'
+        with self.assertRaisesRegex(RelocateError, 'unsupported_version'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(self.runtime.version_commands[-1], str(native))
+        self.runtime.version = '2.1.328'
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['argv'][0], str(native))
+        native.chmod(0o722)
+        with self.assertRaisesRegex(RelocateError, 'claude_executable_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        native.unlink()
+        with self.assertRaisesRegex(RelocateError, 'claude_executable_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_native_binary_can_be_named_claude_exe(self):
+        native = self.native_executable(deleted=False)
+        self.assertEqual(self.host.inspect('term_source', 'fixture-target')['argv'][0], str(native))
+
+    def test_rootorc_backup_rechecks_linked_config_and_deleted_binary(self):
+        self.linked_config()
+        native = self.native_executable(deleted=True)
+        native.unlink()
+        host = RootorcHost(proc=self.proc, runner=self.runtime.run, home=self.root)
+        account = SimpleNamespace(id='fixture-claude')
+        with (patch.object(host, 'reader', return_value=self.runtime),
+              patch.object(host, 'registry_identity', return_value=IDENTITY),
+              patch('opena2a.ops.rootorc_handoff._system_quota', return_value='threshold')):
+            spec = host.prepare_backup('term_source', account, [])
+            self.assertEqual(spec['config'], str(self.config))
+            self.assertEqual(host.verify_claude(spec, [account], NOW, 10), 'threshold')
+            self.config.chmod(0o720)
+            with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
+                host.verify_claude(spec, [account], NOW, 10)
+        self.assertEqual(self.runtime.version_commands, [])
+        self.assertEqual(self.runtime.writes, [])
 
     def test_cli_reports_fixed_relocation_codes(self):
         for error, expected in (
@@ -431,11 +566,18 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
         self.assertEqual(self.runtime.writes, [])
 
-    def test_restart_argv_only_accepts_the_expected_plugin_and_session(self):
-        argv = ('--effort', 'high', '--plugin-dir', self.plugin, '-r', SID)
-        self.assertEqual(restart_argv(argv, str(self.executable), SID, self.plugin),
-                         (str(self.executable), '--effort', 'high'))
-        with self.assertRaisesRegex(RelocateError, 'startup_unverified'):
-            restart_argv(argv, str(self.executable), SID, '/fixture/wrong')
-        with self.assertRaisesRegex(RelocateError, 'session_changed'):
-            restart_argv(('--resume', 'wrong'), str(self.executable), SID)
+    def test_startup_only_accepts_the_expected_plugin_and_session(self):
+        argv = (str(self.executable), '--effort', 'high', '--plugin-dir', self.plugin, '-r', SID)
+        self.assertEqual(claude_startup(argv, SID, plugin=self.plugin),
+                         ((str(self.executable), '--effort', 'high'), self.plugin))
+        with self.assertRaisesRegex(RelocationError, 'startup_unverified'):
+            claude_startup(argv, SID, plugin='/fixture/wrong')
+        with self.assertRaisesRegex(RelocationError, 'session_changed'):
+            claude_startup((str(self.executable), '--resume', 'wrong'), SID)
+
+    def test_host_drops_initial_prompt_and_preserves_option_values(self):
+        cmdline = self.proc / '101' / 'cmdline'
+        cmdline.write_bytes(cmdline.read_bytes() + b'Fixture prompt\nspanning lines\0')
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['argv'], [str(self.executable), '--effort', 'high', '--resume', SID])
+        self.assertEqual(spec['plugin_dir'], self.plugin)
