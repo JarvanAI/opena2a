@@ -24,6 +24,9 @@ class AgySwitchTests(unittest.TestCase):
             code = main(['agy', 'switch', '--to', 'fixture-private-selector', '--plan'])
         self.assertEqual(help_result.exception.code, 0)
         self.assertIn('--confirm', out.getvalue())
+        self.assertIn('--approved-by', out.getvalue())
+        self.assertIn('--revoke', out.getvalue())
+        self.assertNotIn('--action', out.getvalue())
         self.assertEqual(code, 2)
         self.assertNotIn('fixture-private-selector', out.getvalue() + err.getvalue())
 
@@ -48,14 +51,70 @@ class AgySwitchTests(unittest.TestCase):
         self.assertNotIn('fixture-private', json.dumps(view))
         self.assertEqual(self.host.calls, [])
 
-    def test_confirm_is_scoped_to_verified_operator_and_current_inventory(self):
+    def test_either_rootorc_can_approve_and_confirmation_is_bound_to_current_inventory(self):
+        for pid in (8, 9):
+            with self.subTest(pid=pid):
+                plan = self.make_plan()
+                self.assertEqual(plan.request('confirm', pid=7)['code'], 'operator_required')
+                receipt = plan.request('confirm', pid=pid)
+                self.assertEqual(receipt['code'], 'confirmed')
+                self.assertEqual(receipt['approved_by'], 'rootorc')
+                self.assertEqual(plan.request('confirm', pid=17 - pid)['code'], 'already_confirmed')
+                self.host.census = replace(self.host.census, revision='different-config')
+                self.assertEqual(plan.request('prepare', pid=pid)['code'], 'inventory_changed')
+
+    def test_human_approval_is_recorded_privately_against_the_kernel_peer_terminal(self):
+        from opena2a.ops.agy_switch_host import LocalHost
+
         plan = self.make_plan()
+        self.assertEqual(plan.request('confirm', pid=6, approved_by='human')['code'], 'operator_required')
         self.assertEqual(plan.request('confirm', pid=7)['code'], 'operator_required')
-        self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
-        self.assertEqual(plan.request('confirm', pid=8)['code'], 'already_confirmed')
-        self.assertEqual(plan.request('status', pid=8)['approved'], ['exit'])
-        self.host.census = replace(self.host.census, revision='different-config')
-        self.assertEqual(plan.request('approve', pid=8, action='switch')['code'], 'inventory_changed')
+        asked_at = '2025-01-01T00:00:00Z'
+        with TemporaryDirectory() as directory:
+            local = object.__new__(LocalHost)
+            local.root = Path(directory)
+            self.host.record = local.record
+            receipt = plan.request('confirm', pid=7, approved_by='human', asked_at=asked_at)
+            self.assertEqual(receipt['code'], 'confirmed')
+            self.assertEqual(receipt['approved_by'], 'human')
+            self.assertNotIn('fixture-requester', json.dumps(receipt))
+            path = local.root / (plan.id + '.json')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            record = json.loads(path.read_text())
+            self.assertEqual(record['approval']['terminal'], 'fixture-requester')
+            self.assertEqual(record['approval']['asked_at'], asked_at)
+            self.assertEqual(plan.request('exit', pid=10, tab='tab-1')['code'], 'operator_required')
+            self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'exit_sent')
+
+    def test_cli_sends_human_approval_and_global_revocation_to_the_active_plan(self):
+        plan = self.make_plan()
+        with (patch('opena2a.cli_agy.send_request',
+                    side_effect=lambda _, request: plan.request(pid=7, **request)) as send,
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(main(['agy', 'switch', '--confirm', plan.id, '--approved-by', 'human', '--json']), 0)
+            self.assertEqual(main(['agy', 'switch', '--revoke', plan.id, '--json']), 0)
+        approved, revoked = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(approved['approved_by'], 'human')
+        self.assertTrue(revoked['revoked'])
+        self.assertEqual(send.call_count, 2)
+
+    def test_human_approval_requires_a_stored_receipt_before_forward_operations(self):
+        plan = self.make_plan()
+        with patch.object(self.host, 'record', side_effect=OSError):
+            with self.assertRaises(OSError):
+                plan.request('confirm', pid=7, approved_by='human')
+        self.assertFalse(plan.confirmed)
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(self.host.writes, [])
+
+    def test_verified_plan_initiator_can_execute_after_rootorc_approval(self):
+        plan = self.make_plan()
+        plan = type(plan)(self.host, plan.target, plan.scope, pid=7, clock=plan.clock)
+        self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(plan.request('confirm', pid=9)['code'], 'confirmed')
+        self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'exit_sent')
+        self.host.terminal = lambda pid, runtime: ('fixture-requester', 'new-incarnation', (120, 100))
+        self.assertEqual(plan.request('check-exit', pid=7, tab='tab-1')['code'], 'operator_required')
 
     def test_operator_rejects_non_coordinator_and_incomplete_registry_binding(self):
         from opena2a.daemon.orca import _endpoint, _registry_owners
@@ -87,6 +146,9 @@ class AgySwitchTests(unittest.TestCase):
             runs.return_value = {'run-1': {'coordinator_handle': 'term_someone-else'}}
             with self.subTest('non-coordinator terminal'):
                 self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
+                self.assertEqual(host.terminal(caller.pid, reader.runtime_id),
+                                 (endpoint.handle, endpoint.incarnation, shell.key))
+                self.assertIsNone(host.terminal(caller.pid, 'other-runtime'))
             codes = set()
             with self.subTest('missing terminal and run are not a binding'):
                 self.assertEqual(_registry_owners(reader, reader.config, directory, {}, {}, codes), {})
@@ -196,7 +258,8 @@ class AgySwitchTests(unittest.TestCase):
         import os
 
         plan = self.make_plan()
-        self.host.operator = lambda pid, runtime: 'fixture-root-operator' if pid == os.getpid() else None
+        operator = ('fixture-root', 'fixture-peer', 'fixture-inc', (120, 100))
+        self.host.operator = lambda pid, runtime: operator if pid == os.getpid() else None
         with TemporaryDirectory() as root:
             endpoint = Path(root) / 'control'
             with control_socket(endpoint) as listener:
@@ -217,17 +280,15 @@ class AgySwitchTests(unittest.TestCase):
             self.host.census = replace(self.host.census, panes=(
                 replace(plan.census.panes[0], dispatched=False), plan.census.panes[1]))
             plan = type(plan)(self.host, plan.target, plan.scope, clock=plan.clock)
-        plan.request('confirm', pid=8)
-        for action in ('switch', 'rollback', 'refresh'):
-            plan.request('approve', pid=8, action=action)
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
         return plan
 
-    def test_exit_requires_checkpoint_and_account_approvals(self):
+    def test_single_checkpoint_approval_covers_exit(self):
         plan = self.make_plan()
         self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
         plan.request('confirm', pid=8)
-        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
         self.assertEqual(self.host.writes, [])
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_sent')
 
     def test_protected_exit_is_operator_only_and_process_is_rechecked(self):
         plan = self.approved_plan(protected=True)
@@ -245,7 +306,6 @@ class AgySwitchTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_unknown')
         self.assertEqual([item[0] for item in self.host.writes], ['exit'])
-        self.assertEqual(plan.request('approve', pid=8, action='import')['code'], 'approval_window_closed')
 
     def test_only_composer_status_crosses_the_process_boundary(self):
         from opena2a.ops.agy_switch_host import composer_state
@@ -287,8 +347,6 @@ class AgySwitchTests(unittest.TestCase):
         plan = self.approved_plan()
         self.host.stale = True
         self.assertEqual(plan.request('switch', pid=8)['code'], 'sessions_remaining')
-        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
-        plan.request('approve', pid=8, action='import')
         self.complete_exit(plan)
         self.assertEqual(plan.request('switch', pid=8)['code'], 'import_required')
         self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
@@ -297,22 +355,16 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
         self.assertEqual([item[0] for item in self.host.writes], ['exit', 'import', 'switch'])
 
-    def test_switch_rechecks_approvals_revoked_after_prepare_and_exit(self):
-        for action in ('rollback', 'refresh', 'import', 'routes'):
-            with self.subTest(action=action):
-                if action == 'routes':
-                    plan = self.all_agy_before_switch()
-                else:
-                    plan = self.approved_plan()
-                    if action == 'import':
-                        self.host.stale = True
-                        self.assertEqual(plan.request('approve', pid=8, action='import')['code'], 'approved')
-                    self.complete_exit(plan)
-                    if action == 'import':
-                        self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
-                self.assertEqual(plan.request('revoke', pid=8, action=action)['code'], 'revoked')
-                self.assertEqual(plan.request('switch', pid=8)['code'], 'approval_required')
-                self.assertNotIn('switch', [item[0] for item in self.host.writes])
+    def test_global_revocation_blocks_each_forward_step_and_cannot_be_reconfirmed(self):
+        plan = self.all_agy_before_switch()
+        self.assertEqual(plan.request('revoke', pid=10)['code'], 'operator_required')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'approval_required')
+        writes = list(self.host.writes)
+        for step in ('exit', 'import', 'switch', 'verify', 'routes', 'restore', 'continue'):
+            with self.subTest(step=step):
+                self.assertEqual(plan.request(step, pid=8, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(self.host.writes, writes)
 
     def test_unknown_switch_is_never_resubmitted_and_rollback_requires_reconfirmation(self):
         plan = self.approved_plan()
@@ -482,7 +534,7 @@ class AgySwitchTests(unittest.TestCase):
                     self.host.mail_result = 'mail_failed'
                     self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
                 self.host.writes.clear()
-                self.assertEqual(plan.request('revoke', pid=8, action='exit')['code'], 'revoked')
+                self.assertEqual(plan.request('revoke', pid=8)['code'], 'revoked')
                 self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'approval_required')
                 self.assertEqual(self.host.writes, [])
 
@@ -519,6 +571,7 @@ class AgySwitchTests(unittest.TestCase):
         plan = self.ready_to_restore()
         self.bring_back(plan)
         self.assertEqual(plan.request('rollback', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
         self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'exit_sent')
         self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
         self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
@@ -551,8 +604,6 @@ class AgySwitchTests(unittest.TestCase):
         plan = type(plan)(self.host, plan.target, 'all-agy', pause_until=date(2090, 1, 2), clock=plan.clock)
         self.assertEqual([row['tab'] for row in plan.view()['tabs']], ['tab-1', 'tab-2'])
         self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
-        for action in ('switch', 'rollback', 'refresh', 'routes'):
-            plan.request('approve', pid=8, action=action)
         self.assertEqual(plan.request('routes', pid=8)['code'], 'sessions_remaining')
         self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_sent')
         self.assertEqual(plan.request('exit', pid=8, tab='tab-2')['code'], 'operator_exit')
@@ -576,13 +627,15 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(plan.request('restore', pid=8, tab='tab-2')['code'], 'notify_only')
         self.assertEqual([record[0] for record in self.host.writes], ['exit', 'dates', 'switch', 'routes', 'routes'])
 
-    def test_all_agy_rollback_requires_routes_approval_before_switching_back(self):
+    def test_global_revocation_allows_rollback_of_account_and_routes(self):
         plan = self.all_agy_before_switch()
         self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
-        self.assertEqual(plan.request('revoke', pid=8, action='routes')['code'], 'revoked')
-        self.assertEqual(plan.request('rollback', pid=8)['code'], 'approval_required')
-        self.assertEqual(self.host.active, plan.target)
-        self.assertEqual(plan.route_state, 'applied')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(self.host.active, plan.original)
+        self.assertEqual(plan.route_state, 'restored')
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_verified')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
 
     def test_all_agy_route_rollback_failure_does_not_publish_verified_account(self):
         from opena2a.ops.agy_switch import SwitchError
@@ -846,7 +899,14 @@ class FakeHost:
         return self.census
 
     def operator(self, pid, runtime):
-        return 'fixture-root-operator' if pid == 8 and runtime == self.census.runtime else None
+        if pid in (8, 9) and runtime == self.census.runtime:
+            return ('fixture-root', f'fixture-root-{pid}', 'fixture-inc', (pid + 120, 100))
+        return None
+
+    def terminal(self, pid, runtime):
+        if pid in (7, 10) and runtime == self.census.runtime:
+            return ('fixture-requester' if pid == 7 else 'fixture-unrelated', 'fixture-inc', (pid + 120, 100))
+        return None
 
     def record(self, plan):
         self.calls.append(plan.view())
@@ -884,7 +944,7 @@ class FakeHost:
         self.writes.append(('restore', pane, nonce))
         return 'restore_sent'
 
-    def continue_mail(self, original, current, operator, text, nonce, *, attested=False):
+    def continue_mail(self, original, current, sender, text, nonce, *, attested=False):
         self.writes.append(('mail', text, nonce))
         return self.mail_result
 

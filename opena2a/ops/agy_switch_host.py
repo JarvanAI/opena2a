@@ -358,29 +358,51 @@ class LocalHost:
             codes.add('accounts_changed')
         return Census(reader.runtime_id, revision, tuple(panes), tuple(sorted(codes)))
 
+    def _caller(self, pid, runtime):
+        reader = self.reader(runtime)
+        if reader.runtime_id != runtime:
+            return None
+        processes = self.processes()
+        caller = processes.get(pid)
+        chain = process_chain(caller, processes) if caller else ()
+        if not chain:
+            return None
+        matches = [row for row in self._terminals(reader) if self._shell_matches(chain[-1], row)]
+        if len(matches) != 1:
+            return None
+        row, endpoint = self._verify_pane(reader, matches[0])
+        controlling_shells = []
+        for process in processes.values():
+            try:
+                if self._shell_matches(process, row):
+                    controlling_shells.append(process.key)
+            except FileNotFoundError:
+                continue
+        if controlling_shells != [chain[-1].key]:
+            return None
+        # The terminal's controlling shell and the kernel-identified caller must
+        # be in the same session. A CLI-supplied handle or PID has no authority.
+        return reader, endpoint, chain[-1].key, caller.key
+
+    def terminal(self, pid, runtime):
+        try:
+            caller = self._caller(pid, runtime)
+            if caller is not None:
+                _, endpoint, shell, key = caller
+                if read_process(self.proc / str(pid)).key == key:
+                    return endpoint.handle, endpoint.incarnation, shell
+        except (OSError, ValueError, CommandError):
+            return None
+        return None
+
     def operator(self, pid, runtime):
         if self.config.directory is None:
             return None
         try:
-            reader = self.reader(runtime)
-            processes = self.processes()
-            caller = processes.get(pid)
-            chain = process_chain(caller, processes) if caller else ()
-            matches = [row for row in self._terminals(reader) if chain and self._shell_matches(chain[-1], row)]
-            if len(matches) != 1:
+            caller = self._caller(pid, runtime)
+            if caller is None:
                 return None
-            row, endpoint = self._verify_pane(reader, matches[0])
-            controlling_shells = []
-            for process in processes.values():
-                try:
-                    if self._shell_matches(process, row):
-                        controlling_shells.append(process.key)
-                except FileNotFoundError:
-                    continue
-            if controlling_shells != [chain[-1].key]:
-                return None
-            # The terminal's controlling shell and the kernel-identified caller must
-            # be in the same session. A CLI-supplied handle or PID has no authority.
+            reader, endpoint, shell, key = caller
             runs = _runs(reader)
             if not any(run.get('coordinator_handle') == endpoint.handle for run in runs.values()):
                 return None
@@ -391,8 +413,8 @@ class LocalHost:
             if codes or not owners or any(owner.endpoint != endpoint for owner in owners.values()):
                 return None
             identities = {owner.canonical for owner in owners.values()}
-            if len(identities) == 1 and read_process(self.proc / str(pid)).key == caller.key:
-                return identities.pop(), endpoint.handle, endpoint.incarnation, chain[-1].key
+            if len(identities) == 1 and read_process(self.proc / str(pid)).key == key:
+                return identities.pop(), endpoint.handle, endpoint.incarnation, shell
         except (OSError, ValueError, CommandError):
             return None
         return None
@@ -502,7 +524,7 @@ class LocalHost:
             raise SwitchError('continuation_target_unverified')
         return endpoint
 
-    def continue_mail(self, original, current, operator, text, nonce, *, attested=False):
+    def continue_mail(self, original, current, sender, text, nonce, *, attested=False):
         reader = self.reader()
         try:
             self._continuation_target(reader, original, current)
@@ -514,7 +536,7 @@ class LocalHost:
         except (CommandError, SwitchError):
             return 'mail_input_review'
         try:
-            mail = reader.query('orchestration', 'send', '--type', 'status', '--from', operator[1],
+            mail = reader.query('orchestration', 'send', '--type', 'status', '--from', sender,
                                 '--to', 'dispatch:' + original.dispatch[0],
                                 '--subject', 'OpenA2A agy continuation', '--body', text,
                                 '--retry-request', nonce, '--full')
@@ -560,6 +582,7 @@ class LocalHost:
 
     def record(self, plan):
         record = {'view': plan.view(), 'runtime': plan.census.runtime, 'revision': plan.revision,
+                  'approval': plan.approval, 'revocation': plan.revocation,
                   'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()},
                   'restored': {key: pane.process for key, pane in plan.restored.items()}}
         atomic_private_text(self.root / (plan.id + '.json'), json.dumps(record))

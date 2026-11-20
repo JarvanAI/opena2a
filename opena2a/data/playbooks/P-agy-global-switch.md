@@ -27,10 +27,10 @@ The first live run on 2026-11-20 restored eight conversations in their
 original tabs. See the [live runbook](../../../docs/runbooks/2026-11-20-agy-global-switch.md).
 General enablement remains subject to the JAR-51 checks below.
 
-For a case approved by rootorc, the `agy-global-switch` Skill coordinates the
+For a case approved by a registered rootorc or Human, the `agy-global-switch` Skill coordinates the
 OpenA2A steps. Use `opena2a agy switch --to '<agy-free>' --plan --json`
 to review the affected sessions and blockers. The foreground plan shares
-approvals and receipts with its step commands. Run live checks through the
+its approval and receipts with its step commands. Run live checks through the
 approved operator and record which tool versions and evidence are available.
 
 ### Preflight
@@ -50,17 +50,20 @@ approved operator and record which tool versions and evidence are available.
    pastes and pending confirmations. With `account_home_unknown`, use
    session-scoped handling. Escalate unresolved IDs or mismatched tabs.
 3. Confirm the target's needed quota pools. If the saved snapshot returns
-   `forbidden`, confirm the target is usable in its isolated HOME and get
-   approval to refresh the snapshot by importing it during the switch.
+   `forbidden`, confirm the target is usable in its isolated HOME and include
+   the conditional import in the plan review.
 4. Wait up to 30 minutes for live work to finish. A quota-stopped turn at an
    idle prompt can proceed. An idle prompt with an agent timer such as
    `1h timer running` can also proceed when there is evidence that no turn or
    confirmation is pending. Record the timer for re-creation after recovery.
    Escalate real activity, ambiguity, timeouts or inventory changes.
-5. At checkpoint A, have rootorc explicitly approve the session scope and
-   affected operators before the first exit. Obtain the required approvals
-   for account writes under D22. Fence new launches and revalidate the
-   inventory. Human and rootorc terminals require their operators.
+5. At checkpoint A, obtain one approval covering the plan and its scope
+   under D36 before the first exit. Any verified registered rootorc can
+   approve. When rootorc approval is absent, ask Human and record their
+   explicit approval through the local CLI as described in the Skill.
+   Fence new launches and revalidate the inventory. Human and rootorc
+   terminals require their operators. Use `--revoke <plan-id>` to stop forward
+   actions and leave rollback available.
 
 ### Procedure
 

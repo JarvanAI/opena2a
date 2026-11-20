@@ -13,7 +13,7 @@ import struct
 import sys
 
 from .daemon.service import LockBusy
-from .ops.agy_switch import ACCOUNT_ACTIONS, RESTORE_EVIDENCE, STEPS, Plan, SwitchError
+from .ops.agy_switch import RESTORE_EVIDENCE, STEPS, Plan, SwitchError
 from .ops.agy_switch_host import LocalHost, launch_fence, switch_fence
 from .paths import data_dir
 from .quota.accounts import AccountError, is_account_id
@@ -24,7 +24,7 @@ _PLAN = re.compile(r'[0-9a-f]{32}')
 _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
 _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
-_OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
+_OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'revoked',
                  'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back',
                  'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived',
                  'routes_applied', 'routes_verified', 'observing', 'observed', 'hold_released'})
@@ -60,12 +60,19 @@ def _credentials(connection):
 
 
 def _request_valid(request):
-    if not isinstance(request, dict) or request.keys() - {'step', 'tab', 'evidence', 'action'}:
+    if not isinstance(request, dict) or request.keys() - {'step', 'tab', 'evidence', 'approved_by', 'asked_at'}:
         return False
-    step, tab, evidence, action = (request.get(key) for key in ('step', 'tab', 'evidence', 'action'))
-    return (step in (*STEPS, 'confirm')
+    step, tab, evidence, approved_by, asked_at = (request.get(key) for key in (
+        'step', 'tab', 'evidence', 'approved_by', 'asked_at'))
+    if step == 'confirm':
+        return (tab is None and evidence is None and approved_by in (None, 'human')
+                and (asked_at is None or approved_by == 'human' and isinstance(asked_at, str) and len(asked_at) == 20))
+    if approved_by is not None or asked_at is not None:
+        return False
+    if step == 'revoke':
+        return tab is None and evidence is None
+    return (step in STEPS
             and (tab is None or isinstance(tab, str) and _TAB.fullmatch(tab))
-            and (action is None or action in (*ACCOUNT_ACTIONS, 'exit'))
             and (evidence is None or evidence in _EVIDENCE))
 
 
@@ -162,13 +169,15 @@ def main(argv=None):
     mode = switch.add_mutually_exclusive_group(required=True)
     mode.add_argument('--to')
     mode.add_argument('--confirm', metavar='PLAN_ID')
+    mode.add_argument('--revoke', metavar='PLAN_ID', help='stop progress on this plan and allow recovery')
     mode.add_argument('--plan-id')
     switch.add_argument('--plan', action='store_true', help='read-only preview')
     switch.add_argument('--scope', choices=('default-home', 'all-agy'))
     switch.add_argument('--pause-until', metavar='YYYY-MM-DD')
     switch.add_argument('--step', choices=(*STEPS, 'release-hold'))
     switch.add_argument('--tab')
-    switch.add_argument('--action', choices=(*ACCOUNT_ACTIONS, 'exit'))
+    switch.add_argument('--approved-by', choices=('human',), help='record explicit Human approval for --confirm')
+    switch.add_argument('--asked-at', metavar='UTC_TIMESTAMP', help='when the terminal asked Human for approval')
     switch.add_argument('--evidence', choices=_EVIDENCE)
     switch.add_argument('--event-id')
     switch.add_argument('--json', action='store_true')
@@ -178,8 +187,9 @@ def main(argv=None):
         machine = args.json
         if sys.platform != 'linux':
             raise SwitchError('linux_required')
-        if args.to:
-            if (not is_account_id(args.to) or args.step or args.tab or args.action or args.evidence):
+        if args.to is not None:
+            if (not is_account_id(args.to) or args.step or args.tab or args.evidence
+                    or args.approved_by is not None or args.asked_at is not None):
                 raise SwitchError('invalid_arguments')
             host = LocalHost()
             host.require_target(args.to)
@@ -195,21 +205,22 @@ def main(argv=None):
                 stack.enter_context(launch_fence(host.home, maintenance=True))
                 if scope == 'all-agy':
                     stack.enter_context(launch_fence(host.home, isolated=True, maintenance=True))
-                plan = Plan(host, args.to, scope, pause_until=until, event=event)
+                plan = Plan(host, args.to, scope, pause_until=until, event=event, pid=os.getpid())
                 return _serve(host, plan, machine=machine, release_launches=stack.close)
-        plan_id = args.confirm or args.plan_id
+        plan_id = args.confirm or args.revoke or args.plan_id
         if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope or args.pause_until or args.event_id
-                or not (bool(args.confirm) ^ bool(args.step))):
+                or (args.plan_id is None) != (args.step is None)):
             raise SwitchError('invalid_arguments')
         root = data_dir() / 'agy-switch'
         if args.step == 'release-hold':
-            if args.tab or args.action or args.evidence:
+            if args.tab or args.evidence or args.approved_by is not None or args.asked_at is not None:
                 raise SwitchError('invalid_arguments')
             code = LocalHost().release_launches(_archived_status(root, plan_id), os.getpid())
             _emit({'plan_id': plan_id, 'code': code}, machine)
             return 0
-        request = {'step': 'confirm' if args.confirm else args.step, 'tab': args.tab,
-                   'action': args.action, 'evidence': args.evidence}
+        step = 'confirm' if args.confirm else 'revoke' if args.revoke else args.step
+        request = {'step': step, 'tab': args.tab, 'evidence': args.evidence,
+                   'approved_by': args.approved_by, 'asked_at': args.asked_at}
         if not _request_valid(request):
             raise SwitchError('invalid_arguments')
         try:
