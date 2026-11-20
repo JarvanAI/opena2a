@@ -20,7 +20,7 @@ Issues = "https://github.com/JarvanAI/opena2a/issues"
 opena2a = "opena2a.__main__:main"
 
 [tool.setuptools]
-packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon"]
+packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon", "opena2a.ops"]
 
 [tool.setuptools.package-data]
 opena2a = [
@@ -32,5 +32,7 @@ opena2a = [
   "web/graph-view.js",
   "data/*.toml",
   "data/rules/*.toml",
+  "data/playbooks/index.toml",
+  "data/playbooks/P-*.md",
   "data/systemd/*.service",
 ]

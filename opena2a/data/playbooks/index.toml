@@ -1,0 +1,2 @@
+# Runtime playbook entries are added with their packaged handbooks.
+playbooks = []
