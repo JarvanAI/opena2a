@@ -14,6 +14,7 @@ from ..catalog.build import MappingError, load_mapping
 from ..catalog.inventory import AGENTS
 from ..paths import config_dir
 from ..quota.accounts import Account, is_account_id
+from ..quota.model import PERIODS, POOLS
 
 _DATA_PATH = Path(__file__).resolve().parents[1] / 'data'
 RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
@@ -74,6 +75,7 @@ class RouteRules:
     grok_review_days: int
     capacity_sample_days: int
     capacity_min_samples: int
+    windows: dict[tuple[str, str, str], tuple[str, ...]]
     save_below: float
     push_at_least: float
     push_reset_minutes: int
@@ -82,6 +84,10 @@ class RouteRules:
     @property
     def task_kinds(self) -> frozenset[str]:
         return self.daily_tasks | self.super_tasks
+
+    def expected_periods(self, account: Account, pool: str) -> tuple[str, ...]:
+        plan = (account.plan or '').lower()
+        return self.windows.get((account.agent, plan, pool), self.windows.get((account.agent, '*', pool), ()))
 
 
 def _read(path: Path, *, optional: bool = False) -> dict:
@@ -186,9 +192,28 @@ def _metadata(value: object, version: int) -> dict[str, RuleMetadata]:
     return result
 
 
+def _windows(value: object) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    if not isinstance(value, dict) or set(value).difference(AGENTS):
+        raise RouteRulesError('field')
+    result = {}
+    for agent, plans in value.items():
+        if not isinstance(plans, dict):
+            raise RouteRulesError('field')
+        for plan, pools in plans.items():
+            if (plan != '*' and not _TASK_KIND.fullmatch(plan)) or not isinstance(pools, dict):
+                raise RouteRulesError('field')
+            if set(pools).difference(POOLS):
+                raise RouteRulesError('field')
+            for pool, periods in pools.items():
+                result[agent, plan, pool] = _enum(periods, PERIODS)
+    return result
+
+
 def load_route_rules(path: Path | None = None) -> RouteRules:
     data = _read(RULES_PATH if path is None else Path(path))
-    if set(data) != {'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture'}:
+    if set(data) != {
+        'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
+    }:
         raise RouteRulesError('field')
     version = _positive(data['version'])
     metadata = _metadata(data['rules'], version)
@@ -237,6 +262,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         grok_review_days=_positive(expiry['grok_review_days']),
         capacity_sample_days=_positive(capacity['sample_days']),
         capacity_min_samples=_positive(capacity['min_samples']),
+        windows=_windows(data['windows']),
         save_below=save_below,
         push_at_least=push_at_least,
         push_reset_minutes=_positive(posture['push_reset_minutes']),

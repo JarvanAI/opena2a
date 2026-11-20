@@ -37,6 +37,34 @@ grok_review_days = 30
 sample_days = 30
 min_samples = 3
 
+[windows.codex.plus]
+default = ["5h", "weekly"]
+
+[windows.codex.prolite]
+default = ["weekly"]
+
+[windows.codex.free]
+default = ["monthly"]
+
+[windows.antigravity.pro]
+gemini = ["5h", "weekly"]
+claude-gpt = ["5h", "weekly"]
+argon = ["weekly"]
+
+[windows.antigravity.ultra]
+gemini = ["5h", "weekly"]
+claude-gpt = ["5h", "weekly"]
+
+[windows.claude.pro]
+default = ["5h", "weekly"]
+
+[windows.grok."*"]
+default = ["weekly"]
+
+[windows.cursor.legacy]
+cursor-models = ["monthly"]
+other = ["monthly"]
+
 [posture]
 save_below = 1
 push_at_least = 3
