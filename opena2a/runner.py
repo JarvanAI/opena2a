@@ -27,7 +27,7 @@ def run_command(argv: list[str], *, timeout: int = 30) -> str:
         ) as process:
             try:
                 stdout, _ = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
                 if os.name == 'posix':
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -35,6 +35,9 @@ def run_command(argv: list[str], *, timeout: int = 30) -> str:
                         pass
                 else:
                     process.kill()
+                if isinstance(error, KeyboardInterrupt):
+                    process.wait()
+                    raise
                 process.communicate()
                 raise CommandError('timeout') from None
     except FileNotFoundError:
