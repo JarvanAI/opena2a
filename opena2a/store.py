@@ -328,6 +328,9 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         'ALTER TABLE daemon_events ADD COLUMN session_ref TEXT',
         'ALTER TABLE daemon_session_health ADD COLUMN session_ref TEXT',
     ),
+    (
+        'ALTER TABLE daemon_events ADD COLUMN resolution_excluded_recipient TEXT',
+    ),
 )
 
 

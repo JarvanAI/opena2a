@@ -162,7 +162,7 @@ def event_view(conn, event_id, *, minimal=False):
     return view
 
 
-def write_disposition(conn, event_id, action, code, *, now, claim=None):
+def write_disposition(conn, event_id, action, code, *, now, claim=None, resolver_key=None):
     """Apply a fixed disposition under the current operation claim or as an unclaimed operator."""
     if not valid_event_id(event_id):
         return 'unknown_event'
@@ -201,11 +201,18 @@ def write_disposition(conn, event_id, action, code, *, now, claim=None):
                 disposition_owner = coalesce(disposition_owner, ?) WHERE id = ?
         """, (code, format_utc(now), row['owner_key'], event_id))
         stage = 'resolution' if action == 'resolve' else 'escalation'
+        excluded = None
+        if action == 'resolve' and resolver_key is not None and conn.execute("""
+            SELECT 1 FROM daemon_deliveries WHERE event_id = ? AND stage = 'alert' AND recipient_key = ?
+        """, (event_id, resolver_key)).fetchone():
+            excluded = resolver_key
+            conn.execute('UPDATE daemon_events SET resolution_excluded_recipient = ? WHERE id = ?',
+                         (excluded, event_id))
         conn.execute("""
             INSERT INTO daemon_deliveries(event_id, stage, recipient_key, receipt_id)
             SELECT event_id, ?, recipient_key, 'receipt_' || lower(hex(randomblob(16)))
-            FROM daemon_deliveries WHERE event_id = ? AND stage = 'alert'
-        """, (stage, event_id))
+            FROM daemon_deliveries WHERE event_id = ? AND stage = 'alert' AND recipient_key IS NOT ?
+        """, (stage, event_id, excluded))
     return status
 
 

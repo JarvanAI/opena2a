@@ -492,6 +492,42 @@ def _registry_owners(reader, config, directory, runs, endpoints, codes, *, coord
     return owners
 
 
+def resolution_recipient(config, handle, alert_keys):
+    """Match a current Orca binding to exactly one of the original recipients."""
+    reader = RuntimeReader(config, run_command, config.secret, budget=5)
+    reader.fence()
+    endpoint = _endpoint(_object(reader.query('terminal', 'show', '--terminal', handle).get('terminal')))
+    if endpoint.handle != handle or not endpoint.connected:
+        return None
+
+    matches = set()
+    run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
+    if run is not None:
+        run = _object(run)
+        run_id = run.get('id')
+        if not _identifier(run_id) or run.get('coordinator_handle') != handle:
+            return None
+        directory = (read_directory(config.directory, runner=reader.run, private_binding=True)
+                     if config.directory is not None else None)
+        owners = _registry_owners(reader, config, directory, {run_id: run}, {handle: endpoint}, set(),
+                                  coordinator_handle=handle)
+        if run_id in owners and owners[run_id].key in alert_keys:
+            matches.add(owners[run_id].key)
+    for key in alert_keys:
+        if not key.startswith('dispatch:') or not _identifier(key[9:]):
+            continue
+        detail = reader.query('orchestration', 'worker-show', '--dispatch', key[9:], '--full')
+        dispatch = _object(detail.get('dispatch'))
+        if (dispatch.get('id'), dispatch.get('assigneeHandle'), dispatch.get('processIncarnation')) != (
+            key[9:], handle, endpoint.incarnation,
+        ):
+            continue
+        if (_object(detail.get('observation')).get('exactWorker') is True
+                and _same_endpoint(endpoint, _endpoint(_object(detail.get('terminal'))))):
+            matches.add(key)
+    return matches.pop() if len(matches) == 1 else None
+
+
 def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinators):
     dispatch, task, run = (worker.get(name) for name in ('dispatchId', 'taskId', 'runId'))
     if not all(_identifier(item) for item in (dispatch, task, run)):

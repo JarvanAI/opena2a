@@ -227,9 +227,9 @@ def collect_scheduled(conn, *, root, collector=collect_quota, now=None, schedule
     return None
 
 
-def _service_secret(root):
+def _service_secret(root, *, create=True):
     target = Path(root) / 'daemon-key'
-    if not target.exists():
+    if create and not target.exists():
         atomic_private_text(target, os.urandom(32).hex() + '\n')
     if os.name == 'posix' and stat.S_IMODE(target.stat().st_mode) & 0o077:
         raise DaemonError('key_invalid')
