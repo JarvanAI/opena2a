@@ -882,15 +882,16 @@ reset_drop_points = 1.0
   1. `resets_at` 不为空且不晚于 `now`：`reset_passed`。
   2. 末样本已用 ≥ 100：`exhausted`。
   3. 保留原来的"下降超过 `reset_drop_points` 就截断"，作为没有 `resets_at` 时的兜底。
-  4. `period` 是 `weekly` 或 `monthly`，并且 `resets_at` 已知时，用窗口平均速度：
+  4. **最近没用就算空闲**〔15:25 补，依据修复后的实跑〕：用 lookback 的样本，样本有 2 个以上、跨度不短于 `min_span_minutes`，而且涨幅 ≤ 0 时，判 `idle`，不论周期是什么。不加这条，窗口开头用得猛、后来不再用的池子，会被窗口平均速度误报为"重置前用完"。
+  5. `period` 是 `weekly` 或 `monthly`，并且 `resets_at` 已知时，用窗口平均速度：
      - 窗口起点 = `resets_at` − 周期时长（`weekly` 10080 分钟，`monthly` 43200 分钟）；
      - 末样本距窗口起点不到 `min_window_minutes`：`insufficient`；
      - 末样本已用为 0：`idle`；已用不到 `min_delta_points`：`insufficient`；
      - 速度 = 末样本已用 ÷ 末样本距窗口起点的小时数，`basis_minutes` 记这段时长。
-  5. 其他情况（`5h`，或者没有 `resets_at`），用原来的 lookback 速度：
+  6. 其他情况（`5h`，或者没有 `resets_at`），用原来的 lookback 速度：
      - 样本不到 2 个，或者跨度不到 `min_span_minutes`：`insufficient`；
      - 涨幅 ≤ 0：`idle`；涨幅不到 `min_delta_points`：`insufficient`。
-  6. 用完时间和最终状态的算法同任务 12 第 5、6 步。
+  7. 用完时间和最终状态的算法同任务 12 第 5、6 步。
 - 原来任务 12 的测试值保留，调用时传 `period=None`。
 
 **小问题，一并修**
@@ -917,6 +918,7 @@ reset_drop_points = 1.0
 - `test_samples_from_previous_window_are_ignored`
 - `test_weekly_uses_window_average`：重置在 3 天后，15 分钟内涨 1 个点，结果不是 `exhausts_before_reset`。
 - `test_one_point_step_is_insufficient`
+- `test_recent_flat_wins_over_window_average`：周窗口开头涨到 50，最近 3 小时一直是 50，结果是 `idle`。
 - `test_orca_single_candidate_needs_active_for_switch_agents`
 - `test_show_text_prints_failed_sources`
 - `test_reset_credits_prefer_priority_and_recent_expiries`
