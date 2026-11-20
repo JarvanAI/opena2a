@@ -1251,6 +1251,61 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
   - 实跑记录写到私有区 `report.md`。真实数值、命令原文和终端元数据只留在必要的本机证据里。
 - [ ] **步骤 7：提交** `feat: expose local recommend and report commands and shared skill`。推送和 PR 由 rootorc 处理。
 
+### 任务 21：审查后的修复（2026-11-20，rootorc 决定）
+
+起因：只读审查（agy Opus 5.5 high，报告在私有区 `p3-recommend/review.md`）认为修完 I1、I2 才能合并。编号沿用审查报告。本任务的规则覆盖任务 16–20 里与之冲突的原文。
+
+**必须修**
+- **I1**：`expires` 早于今天的账号，不论哪个 Agent，一律硬排除，规则改名为 `R-subscription-expiry`。缺日期的警告和到期前 30 天的提醒，仍只针对 Grok。
+- **I2**：
+  - Skill 写明：写了 `report --phase start` 之后，启动失败或放弃时，必须写 `report --phase finish --status cancelled`。
+  - 代码兜底：开始超过 `max_open_outcome_hours`（放进 `recommend.toml`，初值 24）还没收尾的记录，按"已放弃"处理，不再参与重叠比较，并警告 `open_outcome_stale:<placeholder>`。
+  - `recommend` 在候选的 quota 证据里列出这个池还没收尾的记录数。
+
+**日常档位（N6）**：日常 suborc 不再优先选档位更高的组合。在允许的档位里：先 Sol/Neon；再按 P1 的默认组合；然后按每个任务的成本从低到高；最后按稳定键。容量分组（D3、D10）仍然是第一排序键。
+
+**一并修**
+- **N1**：agy 激活证据已过期、账号又配了 `agyw_profile` 时，走 agyw 隔离启动。
+- **N2**：容量质量为 `nearly_exhausted` 时，额度态度设为 `save`。
+- **N3**：过期读数没有 `resets_at` 时，100% 不做硬排除，排序上按 `nearly_exhausted` 处理。
+- **N4**：套餐在窗口表里找不到时，警告 `capacity_windows_unconfigured:<placeholder>`。
+- **N7**：文本输出里，agyw 两步分行显示，`--command` 的内容单独一行。
+- **N8**：Skill 把 agyw 路径拆成编号步骤：
+  1. 不带 `--terminal` 运行脚本，拿到句柄；
+  2. 写 `report --phase start`；
+  3. 带 `--terminal <handle>` 再运行一次脚本。
+  普通路径单独写。
+- **N9**：脚本 import `opena2a` 失败时，打印固定错误码 `launch_opena2a_missing` 并退出 2，不打印 traceback；不再 import 私有函数。Skill 写明要用装了 opena2a 的那个 Python 运行。
+- **N10**：`report` 先只读检查记录状态。已有同一阶段的记录，或者缺 start 时，不采集。
+- **N11**：刷新阶段的任何异常都按 `refresh_failed` 处理，然后用缓存继续记录。
+- **N12、N13**：Skill 和 README 写明两点：Linux 上需要 `orca-ide` 或 `ORCA_CLI_COMMAND`；激活核对只看缓存，要确认身份，就用不带 `--cached` 的 start，或者先手动刷新。
+- **N15**：重叠查询的下限，改为参与计算的已完成记录中最早的 `started_at` 减去 `max_age`。
+- **安装方式**〔rootorc 补〕：把 Skill 用符号链接装到 `~/.agents/skills/opena2a`，指向仓库里的 `skills/opena2a`，这样仓库里的修改会直接生效。现在那份复制品要先移进回收站（`trash`），再建链接。
+
+**推后**
+- N14（把预计作废量换算成任务数）归 P4 的额度态度。
+- P1（没有"已核实的认证失效"）留到来源能给出明确的认证失败码时再接。
+- P2（Orca 的终端元数据里会出现真实 profile 名）记进第十五节风险 4。长期做法是让 agyw 从文件或环境变量读取 profile。
+- N5：代码的行为是对的。在 D3 里补一句：容量分组排在角色优先级之前。
+
+**测试**
+- `test_expired_non_grok_account_is_excluded`
+- `test_open_start_older_than_limit_stops_blocking_samples`
+- `test_daily_prefers_default_and_cheaper_over_higher_tier`
+- `test_stale_agy_identity_with_profile_uses_agyw`
+- `test_nearly_exhausted_sets_save_posture`
+- `test_stale_full_without_reset_ranks_nearly_exhausted`
+- `test_unconfigured_plan_windows_warns`
+- `test_report_skips_refresh_for_duplicate_or_missing_start`
+- `test_report_any_refresh_error_still_records`
+- `test_launch_script_reports_missing_package_without_traceback`
+
+**验收**
+- 全部测试、`check_package`、`privacy_scan --all` 通过。
+- 在真实缓存上用 `--json` 查一次日常 suborc，主荐不再是 max 或 xhigh 档。
+- Skill 已改为符号链接安装。
+- 结果补进 `report.md`。
+
 ## 十八、P3 的取舍
 
 - 独立保存激活身份。P2 来源最新时间、池观测时间和账号激活时间各有自己的状态。仅从 `quota_observations` 推断激活，可能错选批量观测到的非激活账号。
@@ -1267,7 +1322,7 @@ D1–D7 采用方案 A。D8 是新增决定。角色、用途限制、worker 顺
 |---|---|---|---|
 | D1 冷启动和容量估计（已定，rootorc 2026-11-20） | A。缺样本时显示未知。按账号、池和周期取最近 30 天的样本。满 3 个有效样本后取中位数。 | B。为各账号池配置单次任务用量的先验值，标 `configured_estimate`。有实测后再覆盖。 | 避免把缺证据但剩余百分比高的小池当成大池。 |
 | D2 P7 前处理并发（已定，rootorc 2026-11-20） | A。排除已知重叠。其余有效样本标 `shared_pool_unattributed`。 | B。按任务数平摊重叠增量，标低置信度。C。只采 Human 明确确认池独占的结果。 | 池读数无法支持平摊。逐次确认独占会使日常采样困难。 |
-| D3 陈旧或未知证据的排序（已定，rootorc 2026-11-20） | A。同一角色优先级内，已知够做一次的候选按任务数降序。其次是容量未知，最后是已知不够一次。全未知时按角色偏好和稳定键。激活身份已旧时由调用方核对后派活。 | B。把容量未知和已知吃紧的候选并列展示，由调用方选择。 | 默认有可执行的顺序，调用方也看得到证据缺口。新鲜额度撞限和缺激活证据的 Codex/Grok 仍硬过滤。 |
+| D3 陈旧或未知证据的排序（已定，rootorc 2026-11-20） | A。容量分组排在角色优先级之前（任务 21 补注）。同一角色优先级内，已知够做一次的候选按任务数降序。其次是容量未知，最后是已知不够一次。全未知时按角色偏好和稳定键。激活身份已旧时由调用方核对后派活。 | B。把容量未知和已知吃紧的候选并列展示，由调用方选择。 | 默认有可执行的顺序，调用方也看得到证据缺口。新鲜额度撞限和缺激活证据的 Codex/Grok 仍硬过滤。 |
 | D4 额度态度与弱模型提示（已定，rootorc 2026-11-20） | A。批准可调阈值初值。容量小于 1 时省着用。猛蹬要求容量至少为 3，还须满足任一条件：限制窗口在 2 小时内重置，或有至少两张有效重置卡。容量足够的弱模型列入提示。 | B。P3 只判已知的紧张事实。猛蹬和弱模型提前由调用方看证据决定。 | `lasts_to_reset` 的预计作废量可除以同窗口的每任务增量，换算成任务数。预测只作提示。猛蹬依赖独立的容量、窗口或卡的证据。 |
 | D5 到期日期和提醒（已定，rootorc 2026-11-20） | A。`expires` 是最后可用日。本地次日零点起排除。到期前 30 天开始提醒。缺日期时给警告，仍允许推荐。 | B。`expires` 是第一天不可用，当日零点起排除。提前 7 天提醒。 | 与 P2 的 30 天提醒一致，符合「到期后」的日历语义。约在 2026-12-20 到期的账号由 Human 确认。 |
 | D6 启动模板与未验证方式（已定，rootorc 2026-11-20） | A。同一 Skill 按占位符读取私有配置，调用本机 `launch_argv`。执行前确认启动路径已验证。未验证时给人工核对条目。 | B。增加独立的本机 `opena2a launch` 入口，由调用方显式运行。 | P3 保持两个新增 CLI 命令。隔离 agy 可按模板启动。Grok/DSH 的 Orca 启动形式由验收主机验证后再确认可用。 |
