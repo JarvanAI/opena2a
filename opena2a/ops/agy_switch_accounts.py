@@ -21,6 +21,7 @@ from .playbooks import load_playbooks
 _BOOK = 'P-agy-global-switch'
 _SELECTOR = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{2,127}')
 _TOKEN = Path('.gemini/antigravity-cli/antigravity-oauth-token')
+_PATH_OVERRIDES = ('AGY_AUTH_AGY_TOKEN_FILE', 'AGY_AUTH_AGY_SETTINGS_FILE', 'AGY_AUTH_HOME')
 
 
 def _live_identity(entry):
@@ -123,7 +124,11 @@ class AgyAccounts:
 
     def tool(self, argv, *, timeout=30, env=None):
         if env is None:
-            env = dict(os.environ, HOME=str(self.home), AGY_CLI_DISABLE_AUTO_UPDATE='true')
+            token = self.home / _TOKEN
+            if any(os.environ.get(key) for key in _PATH_OVERRIDES) or token.resolve() != token:
+                raise SwitchError('switch_scope_unverified')
+            env = dict(os.environ, HOME=str(self.home), AGY_CLI_DISABLE_AUTO_UPDATE='true',
+                       AGY_AUTH_NO_UPDATE_CHECK='1')
         return self.runner(argv, timeout=timeout, max_bytes=512 * 1024, env=env, cwd=env['HOME'])
 
     def _json(self, command, *args, env=None):

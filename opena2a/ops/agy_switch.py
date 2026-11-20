@@ -1,9 +1,11 @@
 """Plan and guard an operator-approved agy account transition."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 import time
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
+from ..daemon.orca import _identifier
 from ..runner import CommandError
 
 
@@ -24,11 +26,12 @@ class Pane:
     argv: tuple[str, ...]
     cwd: str
     conversation: str | None = None
+    dispatch: tuple[str, str, str] | None = None
 
     @property
     def binding(self):
         return (self.handle, self.incarnation, self.shell, self.process, self.home,
-                self.dispatched, self.argv, self.cwd, self.conversation)
+                self.dispatched, self.argv, self.cwd, self.conversation, self.dispatch)
 
 
 @dataclass(frozen=True)
@@ -41,8 +44,33 @@ class Census:
 
 ACCOUNT_ACTIONS = ('import', 'switch', 'refresh', 'routes', 'rollback')
 STEPS = ('status', 'check-idle', 'approve', 'revoke', 'exit', 'check-exit',
-         'prepare', 'import', 'switch', 'verify', 'verify-original', 'rollback')
+         'prepare', 'import', 'switch', 'verify', 'verify-original', 'rollback',
+         'restore', 'check-restore', 'continue', 'check-continue', 'exit-restored', 'finish')
+RESTORE_EVIDENCE = ('history-ready', 'history-unfinished', 'history-timer', 'draft-restored')
 IDLE_TIMEOUT = 1800
+
+
+def conversation_arg(argv):
+    values = []
+    for i, arg in enumerate(argv[1:], 1):
+        if arg == '--conversation':
+            values.append(argv[i + 1] if i + 1 < len(argv) else '')
+        elif arg.startswith('--conversation='):
+            values.append(arg.partition('=')[2])
+    return values[0] if len(values) == 1 and _identifier(values[0]) else None
+
+
+def restore_argv(pane):
+    if not pane.argv or Path(pane.argv[0]).name != 'agy' or not Path(pane.cwd).is_absolute():
+        raise SwitchError('restore_command_unverified')
+    if any(arg.partition('=')[0] in ('-p', '--print', '--prompt', '--') for arg in pane.argv[1:]):
+        raise SwitchError('restore_command_unverified')
+    conversation = conversation_arg(pane.argv)
+    if conversation is not None:
+        return pane.argv
+    if any(arg.startswith('--conversation') for arg in pane.argv[1:]) or not _identifier(pane.conversation):
+        raise SwitchError('conversation_unknown')
+    return (*pane.argv, '--conversation', pane.conversation)
 
 
 class Plan:
@@ -65,6 +93,15 @@ class Plan:
         self.needs_import = False
         self.account_steps = {}
         self.verified_account = None
+        self.restores = {}
+        self.restored = {}
+        self.history = {}
+        self.reexits = {}
+        self.continuations = {}
+        self.progress_from = {}
+        self.terminal_claim = None
+        self.finished = False
+        self.drafts = set()
 
     def _selected(self, census):
         return tuple(pane for pane in census.panes if self.scope == 'all-agy' or pane.home == 'default')
@@ -78,11 +115,22 @@ class Plan:
         current = {pane.handle: pane for pane in self._selected(observed)}
         originals = {pane.handle: (tab, pane) for tab, pane in self.tabs.items()}
         if (current.keys() - originals.keys()
-                or any(current[handle].binding != originals[handle][1].binding
-                       or self.exits.get(originals[handle][0]) == 'exited' for handle in current)
-                or any(originals[handle][0] not in self.exits for handle in originals.keys() - current.keys())):
+                or any(not self._current_matches(*originals[handle], pane) for handle, pane in current.items())
+                or any(tab not in self.exits or tab in self.restored and tab not in self.reexits
+                       for handle, (tab, _) in originals.items() if handle not in current)):
             raise SwitchError('inventory_changed')
         self.current = current
+
+    def _current_matches(self, tab, original, current):
+        if self.exits.get(tab) != 'exited':
+            return original.binding == current.binding
+        if tab not in self.restores or self.reexits.get(tab) == 'exited' or current.process == original.process:
+            return False
+        if tab in self.restored and current.process != self.restored[tab].process:
+            return False
+        return ((current.incarnation, current.shell, current.home, current.cwd)
+                == (original.incarnation, original.shell, original.home, original.cwd)
+                and current.argv == restore_argv(original))
 
     def _idle(self, tab, pane):
         return pane.state == 'idle' or (pane.state == 'observe'
@@ -92,8 +140,9 @@ class Plan:
         tabs = []
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
+            state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
             tabs.append({'tab': tab, 'home': pane.home,
-                         'state': self.exits.get(tab, 'idle' if self._idle(tab, pane) else pane.state),
+                         'state': state or ('idle' if self._idle(tab, pane) else pane.state),
                          'operator_required': not pane.dispatched})
         ready = not self.census.codes and all(row['state'] == 'idle' for row in tabs)
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
@@ -102,6 +151,8 @@ class Plan:
                 'approved': sorted(self.approved), 'steps': list(STEPS),
                 'original': self.original, 'account_steps': dict(self.account_steps),
                 'verified_account': self.verified_account,
+                'continuations': dict(self.continuations), 'terminal_claim': self.terminal_claim,
+                'finished': self.finished,
                 'seconds_left': max(0, int(self.deadline - self.clock()))}
 
     def _operator(self, pid):
@@ -165,13 +216,24 @@ class Plan:
         if step == 'exit':
             return self._exit(tab)
         if step == 'check-exit':
-            pane = self._tab(tab)
-            if tab not in self.exits or pane.handle in self.current or not self.host.exited(pane):
-                return 'exit_unverified'
-            self._record_exit(tab, 'exited')
-            return 'exited'
+            return self._check_exit(tab)
         if step in ('prepare', 'import', 'switch', 'verify', 'verify-original', 'rollback'):
             return self._account_step(step, evidence)
+        if step in ('restore', 'check-restore'):
+            return self._restore(step, tab, evidence)
+        if step in ('continue', 'check-continue'):
+            return self._continue(step, tab, operator, evidence)
+        if step == 'exit-restored':
+            return self._exit_restored(tab)
+        if step == 'finish':
+            if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
+                    or self.reexits or any(self.restores.get(key) != 'restored'
+                                          and (self.exits[key] == 'exited' or self.tabs[key].handle not in self.current)
+                                          for key in self.exits)):
+                return 'recovery_incomplete'
+            self.finished = True
+            self.host.record(self)
+            return 'finished'
         raise SwitchError('step_unavailable')
 
     def _tab(self, tab):
@@ -184,7 +246,21 @@ class Plan:
 
     def _record_exit(self, tab, code):
         self.exits[tab] = code
+        if code in ('draft', 'folded_paste'):
+            self.drafts.add(tab)
         self.host.record(self)
+
+    def _check_exit(self, tab):
+        original = self._tab(tab)
+        pane = self.restored.get(tab, original) if tab in self.reexits else original
+        if tab not in self.exits or pane.handle in self.current or not self.host.exited(pane):
+            return 'exit_unverified'
+        if tab in self.reexits:
+            self.reexits[tab] = 'exited'
+            self.host.record(self)
+        else:
+            self._record_exit(tab, 'exited')
+        return 'exited'
 
     def _exit(self, tab):
         pane = self._tab(tab)
@@ -194,6 +270,10 @@ class Plan:
         if current is None or not self._idle(tab, current):
             raise SwitchError('waiting_idle')
         self._prepare()
+        self._refresh()
+        current = self.current.get(pane.handle)
+        if current is None or not self._idle(tab, current):
+            raise SwitchError('waiting_idle')
         if not current.dispatched:
             self._record_exit(tab, 'operator_exit')
             return 'operator_exit'
@@ -229,7 +309,9 @@ class Plan:
 
     def _all_exited(self):
         if (self.current or any(self.exits.get(key) != 'exited' or not self.host.exited(pane)
-                                for key, pane in self.tabs.items())):
+                                for key, pane in self.tabs.items())
+                or any(self.reexits.get(key) != 'exited' or not self.host.exited(pane)
+                       for key, pane in self.restored.items())):
             raise SwitchError('sessions_remaining')
 
     def _verify_account(self, account, evidence, *, require_available):
@@ -280,6 +362,11 @@ class Plan:
                 except CommandError:
                     return 'rollback_unknown'
         result = self._verify_account(self.original, evidence, require_available=False)
+        if result == 'verified':
+            self.restores.clear()
+            self.restored.clear()
+            self.history.clear()
+            self.reexits.clear()
         return self._record_account('rollback', 'rolled_back' if result == 'verified' else result)
 
     def _write_account(self, step):
@@ -307,3 +394,97 @@ class Plan:
         except CommandError:
             return step + '_unknown'
         return self._record_account(step, result)
+
+    def _restore(self, step, tab, evidence):
+        pane = self._tab(tab)
+        if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
+                or self.exits.get(tab) != 'exited' or self.reexits):
+            return 'restore_unverified'
+        if step == 'check-restore':
+            current = self.current.get(pane.handle)
+            if (tab not in self.restores or current is None or current.state not in ('idle', 'observe')
+                    or evidence not in RESTORE_EVIDENCE or tab in self.drafts and evidence != 'draft-restored'):
+                return 'restore_review'
+            self.restores[tab] = 'restored'
+            self.restored[tab] = current
+            self.history[tab] = evidence
+            self.host.record(self)
+            return 'restored'
+        self._require_approvals('exit')
+        if tab in self.restores:
+            return self.restores[tab]
+        if pane.handle in self.current or not self.host.exited(pane):
+            return 'restore_unverified'
+        argv = restore_argv(pane)
+        result = 'operator_restore'
+        if pane.dispatched:
+            self.restores[tab] = 'restore_unknown'
+            self.host.record(self)
+            try:
+                result = self.host.restore(pane, argv, self._nonce('restore:' + self.verified_account, tab))
+            except CommandError:
+                return 'restore_unknown'
+        self.restores[tab] = result
+        self.host.record(self)
+        return result
+
+    def _exit_restored(self, tab):
+        self._require_approvals('rollback', 'exit')
+        original = self._tab(tab)
+        if tab in self.reexits:
+            return self.reexits[tab]
+        current = self.current.get(original.handle)
+        if (self.verified_account != self.target or self.host.accounts.active_account() != self.target
+                or current is None or tab not in self.restores or not self._idle(tab, current)):
+            return 'exit_unverified'
+        self.restored[tab] = current
+        self.reexits[tab] = 'exit_unknown' if current.dispatched else 'operator_exit'
+        self.host.record(self)
+        if current.dispatched:
+            self.reexits[tab] = self.host.exit(current, self._nonce('exit-restored', tab))
+            self.host.record(self)
+        return self.reexits[tab]
+
+    def _continue(self, step, tab, operator, evidence):
+        original = self._tab(tab)
+        current = self.current.get(original.handle)
+        if (self.verified_account != self.target or self.host.accounts.active_account() != self.target
+                or current is None or tab not in self.restored or self.reexits):
+            return 'continue_unverified'
+        if (not original.dispatched or not current.dispatched
+                or self.history.get(tab) not in ('history-unfinished', 'history-timer')):
+            return 'notify_only'
+        before = self.continuations.get(tab)
+        if step == 'check-continue':
+            if (before not in ('mail_accepted', 'mail_unknown', 'terminal_sent', 'terminal_unknown', 'terminal_operator')
+                    or evidence != 'progress-observed' or self.progress_from.get(tab) == current.observation):
+                return 'progress_unverified'
+            return self._record_continue(tab, 'resumed')
+        if before == 'mail_input_review' and evidence != 'composer-empty':
+            return before
+        if before not in (None, 'mail_failed', 'mail_input_review'):
+            return before
+        text = '请重新设定退出前的后台定时器，然后继续' if self.history[tab] == 'history-timer' else '继续'
+        self.progress_from[tab] = current.observation
+        if before != 'mail_failed':
+            self._record_continue(tab, 'mail_unknown')
+            return self._record_continue(tab, self.host.continue_mail(
+                original, current, operator, text, self._nonce('mail', tab),
+                attested=evidence == 'composer-empty'))
+        if self.terminal_claim is not None:
+            return 'terminal_claimed'
+        state = self.host.continuation_input(original, current)
+        if state != 'empty' and not (state == 'input_unknown' and evidence == 'composer-empty'):
+            return 'terminal_review'
+        self.terminal_claim = tab
+        result = 'terminal_unknown' if state == 'empty' else 'terminal_operator'
+        self._record_continue(tab, result)
+        if state == 'empty':
+            result = self.host.continue_terminal(original, current, text, self._nonce('terminal', tab))
+            self._record_continue(tab, result)
+        return result
+
+    def _record_continue(self, tab, result):
+        self.continuations[tab] = result
+        self.host.record(self)
+        return result

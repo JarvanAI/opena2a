@@ -233,6 +233,75 @@ class AgySwitchTests(unittest.TestCase):
                 self.assertEqual(accounts.import_target('<agy-free>', '<agy-pro>'), 'import_set_changed')
             self.assertEqual(calls, [['agy-auth', 'import', str(path), '--json']])
 
+    def ready_to_restore(self, *, protected=False):
+        plan = self.approved_plan(protected=protected)
+        self.complete_exit(plan)
+        plan.request('switch', pid=8)
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        return plan
+
+    def bring_back(self, plan, *, evidence='history-unfinished'):
+        code = 'restore_sent' if plan.tabs['tab-1'].dispatched else 'operator_restore'
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], code)
+        replacement = replace(plan.tabs['tab-1'], process=(144, 889))
+        self.host.census = replace(self.host.census, panes=(replacement, plan.census.panes[1]))
+        self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1')['code'], 'restore_review')
+        self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1', evidence=evidence)['code'],
+                         'restored')
+
+    def test_restore_keeps_arguments_and_only_resumes_verified_unfinished_worker(self):
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_accepted')
+        self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_accepted')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'restore', 'mail'])
+        self.assertIn(('--conversation', 'fixture-private-conversation'), self.host.restored_args)
+
+    def test_draft_or_protected_tab_never_receives_automated_continue(self):
+        for protected, evidence in ((True, 'history-unfinished'), (False, 'draft-restored')):
+            with self.subTest(protected=protected):
+                plan = self.ready_to_restore(protected=protected)
+                self.bring_back(plan, evidence=evidence)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'notify_only')
+                self.assertNotIn('mail', [item[0] for item in self.host.writes])
+
+    def test_terminal_continue_requires_definitive_mail_failure_and_claims_once(self):
+        for mail, next_code in (('mail_unknown', 'mail_unknown'), ('mail_failed', 'terminal_sent')):
+            with self.subTest(mail=mail):
+                plan = self.ready_to_restore()
+                self.bring_back(plan)
+                self.host.mail_result = mail
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], mail)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], next_code)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], next_code)
+                expected = int(mail == 'mail_failed')
+                self.assertEqual([item[0] for item in self.host.writes].count('terminal_continue'), expected)
+
+    def test_rollback_after_partial_restore_requires_reattached_process_to_exit(self):
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'exit_sent')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
+
+    def test_account_tool_refuses_an_overridden_credential_path(self):
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+        import os
+        from unittest.mock import Mock, patch
+
+        with TemporaryDirectory() as root:
+            home = Path(root)
+            runner = Mock()
+            accounts = AgyAccounts(home, home / 'accounts.toml', runner)
+            with patch.dict(os.environ, {'AGY_AUTH_AGY_TOKEN_FILE': str(home / 'elsewhere')}):
+                with self.assertRaisesRegex(SwitchError, '^switch_scope_unverified$'):
+                    accounts.tool(['agy-auth', 'current', '--json'])
+            runner.assert_not_called()
+
 
 class FakeHost:
     def __init__(self, census):
@@ -246,6 +315,8 @@ class FakeHost:
         self.stale = False
         self.ambiguous = False
         self.verification = 'verified'
+        self.mail_result = 'mail_accepted'
+        self.restored_args = []
 
     def scan(self):
         return self.census
@@ -283,3 +354,19 @@ class FakeHost:
 
     def verify_account(self, account, panes, attested, *, require_available):
         return self.verification
+
+    def restore(self, pane, argv, nonce):
+        self.restored_args.append(tuple(argv[1:]))
+        self.writes.append(('restore', pane, nonce))
+        return 'restore_sent'
+
+    def continue_mail(self, original, current, operator, text, nonce, *, attested=False):
+        self.writes.append(('mail', text, nonce))
+        return self.mail_result
+
+    def continuation_input(self, original, current):
+        return 'empty'
+
+    def continue_terminal(self, original, current, text, nonce):
+        self.writes.append(('terminal_continue', text, nonce))
+        return 'terminal_sent'

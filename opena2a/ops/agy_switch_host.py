@@ -6,19 +6,20 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 from uuid import UUID
 
 from ..daemon.delivery import atomic_private_text
 from ..daemon.orca import (
     RegistryConfig, RuntimeReader, _activity, _endpoint, _identifier, _object,
-    _paged_workers, _registry_owners, _rows, _runs, _same_endpoint, match_screen,
+    _paged_workers, _registry_owners, _rows, _runs, _same_endpoint, _wait, match_screen,
 )
 from ..daemon.service import load_daemon_config, private_lock
 from ..directory import read_directory
 from ..paths import config_dir, data_dir
 from ..quota.accounts import load_accounts
-from ..runner import CommandError, run_command
-from .agy_switch import Census, Pane, SwitchError
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
+from .agy_switch import Census, Pane, SwitchError, conversation_arg
 from .agy_switch_accounts import AgyAccounts
 
 
@@ -58,16 +59,6 @@ def process_chain(process, processes):
     return ()
 
 
-def _conversation(argv):
-    values = []
-    for i, arg in enumerate(argv[1:], 1):
-        if arg == '--conversation':
-            values.append(argv[i + 1] if i + 1 < len(argv) else '')
-        elif arg.startswith('--conversation='):
-            values.append(arg.partition('=')[2])
-    return values[0] if len(values) == 1 and _identifier(values[0]) else None
-
-
 def _locked_conversation(process_path, home, pid):
     # Accept a single UUID-named agy lock actually held by this process.
     root = home / '.gemini' / 'antigravity-cli'
@@ -88,8 +79,14 @@ def _locked_conversation(process_path, home, pid):
 
 def launch_fence(home=None):
     # One lock for the default HOME, even when clients override the data directory.
-    return private_lock((home or Path.home()).resolve() / '.local/share/opena2a/agy-switch.lock',
+    return private_lock((home or default_home()).resolve() / '.local/share/opena2a/agy-switch.lock',
                         blocking=False)
+
+
+def default_home():
+    from pwd import getpwuid
+
+    return Path(getpwuid(os.getuid()).pw_dir).resolve()
 
 
 def composer_state(screen, handle):
@@ -113,7 +110,9 @@ class LocalHost:
     def __init__(self, *, proc=Path('/proc'), runner=run_command, home=None, account_path=None, root=None):
         self.proc = proc
         self.runner = runner
-        self.home = (home or Path.home()).resolve()
+        self.home = (home or default_home()).resolve()
+        if home is None and self.home != Path.home().resolve():
+            raise SwitchError('default_home_required')
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
         self.root = root or data_dir() / 'agy-switch'
@@ -208,7 +207,9 @@ class LocalHost:
                 handle = resource.get('terminalHandle')
                 if handle in dispatched:
                     codes.add('orca_worker_incomplete')
-                dispatched[handle] = resource.get('endpointIncarnation')
+                dispatch = tuple(worker.get(key) for key in ('dispatchId', 'taskId', 'runId'))
+                if all(_identifier(key) for key in dispatch):
+                    dispatched[handle] = resource.get('endpointIncarnation'), dispatch
         processes = self.processes()
         panes = []
         for process in sorted(processes.values(), key=lambda value: value.pid):
@@ -242,17 +243,17 @@ class LocalHost:
                     state = 'blocked'
                 if activity == 'running':
                     state = 'busy'
-                conversation = _conversation(argv)
+                conversation = conversation_arg(argv)
                 if conversation is None and not any(arg.startswith('--conversation') for arg in argv[1:]):
                     conversation = _locked_conversation(path, actual_home, process.pid)
                 if conversation is None:
                     state = 'conversation_unknown'
                 observation = (activity, endpoint.waiting, endpoint.last_output_at)
+                worker_incarnation, dispatch = dispatched.get(endpoint.handle, (None, None))
+                permitted = endpoint.handle not in coordinators and worker_incarnation == endpoint.incarnation
                 panes.append(Pane(endpoint.handle, endpoint.incarnation, chain[-1].key, process.key, home,
-                                  state, repr(observation),
-                                  endpoint.handle not in coordinators
-                                  and dispatched.get(endpoint.handle) == endpoint.incarnation,
-                                  argv, cwd, conversation))
+                                  state, repr(observation), permitted, argv, cwd, conversation,
+                                  dispatch if permitted else None))
             except (FileNotFoundError, ProcessLookupError):
                 codes.add('orca_process_changed')
         if len({pane.handle for pane in panes}) != len(panes):
@@ -311,6 +312,11 @@ class LocalHost:
         _, shell, processes = self._bound_terminal(self.reader(), pane)
         return pane.process[0] not in processes and shell.foreground == shell.group
 
+    @staticmethod
+    def _read_screen(reader, pane):
+        return _object(reader.query('terminal', 'read', '--terminal', pane.handle,
+                                    '--screen', '--limit', '80').get('terminal'))
+
     def exit(self, pane, nonce):
         reader = self.reader()
         endpoint, shell, processes = self._bound_terminal(reader, pane)
@@ -320,8 +326,7 @@ class LocalHost:
             return 'exit_unverified'
         if endpoint.waiting is not False or 'terminal.prompt-delivery.v1' not in reader.capabilities:
             return 'operator_exit'
-        screen = _object(reader.query('terminal', 'read', '--terminal', pane.handle,
-                                      '--screen', '--limit', '80').get('terminal'))
+        screen = self._read_screen(reader, pane)
         input_status = composer_state(screen, pane.handle)
         if input_status != 'empty':
             return input_status
@@ -342,7 +347,112 @@ class LocalHost:
             return 'exit_sent'
         return 'exit_unknown'
 
+    def restore(self, pane, argv, nonce):
+        reader = self.reader()
+        endpoint, shell, processes = self._bound_terminal(reader, pane)
+        if pane.process[0] in processes or shell.foreground != shell.group or not endpoint.writable:
+            return 'restore_unverified'
+        screen = self._read_screen(reader, pane)
+        # A registered shell prompt with an explicitly empty input is needed for
+        # unattended input. Older Orca renderers leave this for the operator.
+        if (screen.get('handle') != pane.handle or screen.get('source') != 'screen'
+                or screen.get('truncated') is not False or screen.get('draft') != ''
+                or screen.get('status') != 'running' or screen.get('limited') is True
+                or endpoint.waiting is not False):
+            return 'operator_restore'
+        current, fresh_shell, current_processes = self._bound_terminal(reader, pane)
+        if (current.last_output_at != endpoint.last_output_at or current.waiting is not False
+                or fresh_shell.foreground != shell.group or pane.process[0] in current_processes):
+            return 'restore_unverified'
+        command = 'cd -- ' + shlex.quote(pane.cwd) + ' && ' + shlex.join(argv)
+        try:
+            sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle, '--text', command,
+                                        '--enter', '--retry-request', nonce).get('send'))
+        except CommandError:
+            return 'restore_unknown'
+        return 'restore_sent' if sent.get('accepted') is True else 'restore_unknown'
+
+    def _continuation_target(self, reader, original, current):
+        if original.dispatch is None or original.dispatch != current.dispatch or current.state not in ('idle', 'observe'):
+            raise SwitchError('continuation_target_unverified')
+        dispatch_id, task_id, run_id = original.dispatch
+        run = _object(reader.query('orchestration', 'run-show', '--id', run_id, '--full').get('run'))
+        endpoint, shell, processes = self._bound_terminal(reader, current)
+        process = processes.get(current.process[0])
+        proof = reader.query('orchestration', 'worker-show', '--dispatch', dispatch_id, '--full')
+        dispatch = _object(proof.get('dispatch'))
+        observed = _object(proof.get('observation'))
+        worker = _object(proof.get('worker', {}))
+        handle = run.get('coordinator_handle')
+        if (run.get('id') != run_id or not _identifier(handle) or handle == endpoint.handle
+                or not endpoint.writable or endpoint.agent != 'antigravity'
+                or not _same_endpoint(endpoint, _endpoint(_object(proof.get('terminal'))))
+                or process is None or process.key != current.process or shell.foreground != process.group
+                or tuple(dispatch.get(key) for key in ('id', 'taskId', 'runId', 'assigneeHandle', 'processIncarnation'))
+                != (dispatch_id, task_id, run_id, endpoint.handle, endpoint.incarnation)
+                or dispatch.get('status') in ('completed', 'failed') or worker.get('done') is True
+                or _activity(worker.get('stage')) not in ('idle', 'stalled')
+                or observed.get('exactWorker') is not True or _wait(observed) is not False
+                or endpoint.waiting is not False):
+            raise SwitchError('continuation_target_unverified')
+        return endpoint
+
+    def continue_mail(self, original, current, operator, text, nonce, *, attested=False):
+        reader = self.reader()
+        try:
+            self._continuation_target(reader, original, current)
+            screen = self._read_screen(reader, current)
+            state = composer_state(screen, current.handle)
+            if state != 'empty' and not (attested and state == 'input_unknown' and 'draft' not in screen):
+                return 'mail_input_review'
+            self._continuation_target(reader, original, current)
+        except (CommandError, SwitchError):
+            return 'mail_input_review'
+        try:
+            mail = reader.query('orchestration', 'send', '--type', 'status', '--from', operator[1],
+                                '--to', 'dispatch:' + original.dispatch[0],
+                                '--subject', 'OpenA2A agy continuation', '--body', text,
+                                '--retry-request', nonce, '--full')
+            message = mail.get('message')
+            if isinstance(message, dict) and _identifier(message.get('id')):
+                return 'mail_accepted'
+        except CommandError as error:
+            if error.code in ORCA_MAIL_REJECTIONS:
+                return 'mail_failed'
+        return 'mail_unknown'
+
+    def continuation_input(self, original, current):
+        reader = self.reader()
+        try:
+            self._continuation_target(reader, original, current)
+            screen = self._read_screen(reader, current)
+            state = composer_state(screen, current.handle)
+            return 'input_blocked' if state == 'input_unknown' and 'draft' in screen else state
+        except (CommandError, SwitchError):
+            return 'continuation_target_unverified'
+
+    def continue_terminal(self, original, current, text, nonce):
+        reader = self.reader()
+        try:
+            first = self._continuation_target(reader, original, current)
+            if ('terminal.prompt-delivery.v1' not in reader.capabilities
+                    or composer_state(self._read_screen(reader, current), current.handle) != 'empty'):
+                return 'terminal_unverified'
+            later = self._continuation_target(reader, original, current)
+            if later.last_output_at != first.last_output_at:
+                return 'terminal_unverified'
+            send = _object(reader.query('terminal', 'send', '--terminal', current.handle, '--text', text,
+                                        '--enter', '--retry-request', nonce).get('send'))
+            prompt = send.get('prompt')
+            if (send.get('accepted') is True and isinstance(prompt, dict)
+                    and prompt.get('provider') != 'old-host' and prompt.get('processIncarnation') == current.incarnation):
+                return 'terminal_sent'
+        except (CommandError, SwitchError):
+            pass
+        return 'terminal_unknown'
+
     def record(self, plan):
         record = {'view': plan.view(), 'runtime': plan.census.runtime, 'revision': plan.census.revision,
-                  'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()}}
+                  'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()},
+                  'restored': {key: pane.process for key, pane in plan.restored.items()}}
         atomic_private_text(self.root / (plan.id + '.json'), json.dumps(record))

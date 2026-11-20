@@ -11,7 +11,7 @@ import struct
 import sys
 
 from .daemon.service import LockBusy
-from .ops.agy_switch import ACCOUNT_ACTIONS, STEPS, Plan, SwitchError
+from .ops.agy_switch import ACCOUNT_ACTIONS, RESTORE_EVIDENCE, STEPS, Plan, SwitchError
 from .ops.agy_switch_host import LocalHost, launch_fence
 from .paths import data_dir
 from .quota.accounts import AccountError, is_account_id
@@ -22,8 +22,10 @@ _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
 _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
 _OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
-                 'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back'})
-_EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches')
+                 'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back',
+                 'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived'})
+_EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches', *RESTORE_EVIDENCE,
+             'composer-empty', 'progress-observed')
 
 
 class _Parser(argparse.ArgumentParser):
@@ -109,13 +111,26 @@ def _serve(host, plan, *, machine):
     with control_socket(endpoint) as listener:
         host.record(plan)
         _emit(plan.view(), machine)
-        while plan.clock() < plan.deadline:
+        while not plan.finished and plan.clock() < plan.deadline:
             try:
                 receive_request(listener, plan)
             except TimeoutError:
                 pass
-    _emit(plan.view('plan_expired'), machine)
-    return 1
+    _emit(plan.view('finished' if plan.finished else 'plan_expired'), machine)
+    return 0 if plan.finished else 1
+
+
+def _archived_status(root, plan_id):
+    path = root / (plan_id + '.json')
+    metadata = path.lstat()
+    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+            or metadata.st_mode & 0o077 or metadata.st_size > 4 * 1024 * 1024):
+        raise SwitchError('control_permissions')
+    record = json.loads(path.read_text(encoding='utf-8'))
+    view = record['view']
+    if view.get('plan_id') != plan_id:
+        raise SwitchError('control_failed')
+    return dict(view, code='archived')
 
 
 def main(argv=None):
@@ -158,14 +173,20 @@ def main(argv=None):
                    'action': args.action, 'evidence': args.evidence}
         if not _request_valid(request):
             raise SwitchError('invalid_arguments')
-        view = send_request(data_dir() / 'agy-switch' / (plan_id + '.sock'), request)
+        root = data_dir() / 'agy-switch'
+        try:
+            view = send_request(root / (plan_id + '.sock'), request)
+        except (FileNotFoundError, ConnectionRefusedError):
+            if request['step'] != 'status':
+                raise SwitchError('plan_not_running') from None
+            view = _archived_status(root, plan_id)
         if not isinstance(view, dict) or view.get('plan_id') != plan_id:
             raise SwitchError('control_failed')
         _emit(view, machine)
         return 0 if view.get('code') in _OK else 1
     except (SwitchError, LockBusy) as error:
         code = str(error)
-    except (OSError, ValueError, CommandError, AccountError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, CommandError, AccountError, RecursionError):
         code = 'switch_unavailable'
     _emit({'code': code}, machine)
     return 2
