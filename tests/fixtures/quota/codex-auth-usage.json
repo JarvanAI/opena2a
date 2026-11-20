@@ -1,0 +1,12 @@
+{
+  "fetchedAt": "2026-09-09T10:00:00+08:00",
+  "email": "codex-fixture@example.com",
+  "derived": {"five_hour_used_percent": 80},
+  "rate_limit": {
+    "primary_window": {
+      "limit_window_seconds": 604800, "used_percent": 80, "reset_at": 3600
+    },
+    "secondary_window": null
+  },
+  "rate_limit_reset_credits": {"available_count": 2}
+}

@@ -1,0 +1,51 @@
+{
+  "ok": true,
+  "result": {
+    "systemDefault": {"email": "someone@example.com"},
+    "rateLimits": {
+      "claude": {
+        "status": "ok", "updatedAt": 0,
+        "session": {"usedPercent": 10, "resetsAt": 3600000},
+        "weekly": {"usedPercent": 20, "resetsAt": null},
+        "fableWeekly": {"usedPercent": 42}
+      },
+      "codex": {
+        "status": "ok", "updatedAt": 0, "providerAccountId": "fixture-private-identifier",
+        "session": {"windowMinutes": 10080, "usedPercent": 28, "resetsAt": 3600000},
+        "weekly": null, "monthly": null,
+        "rateLimitResetCredits": {
+          "availableCount": 3,
+          "credits": [
+            {"status": "available", "expiresAt": 10800000},
+            {"status": "used", "expiresAt": 7200000},
+            {"status": "available", "expiresAt": 3600000},
+            {"status": "available", "expiresAt": 14400000}
+          ]
+        }
+      },
+      "antigravity": {
+        "status": "ok", "updatedAt": 0,
+        "session": {"windowMinutes": 300, "usedPercent": 30},
+        "weekly": {"windowMinutes": 10080, "usedPercent": 40},
+        "buckets": [
+          {"group": "Gemini Models", "windowMinutes": 300, "usedPercent": 30},
+          {"group": "Gemini Models", "windowMinutes": 10080, "usedPercent": 40},
+          {"group": "Claude and GPT models", "windowMinutes": 300, "usedPercent": 15},
+          {"group": "Claude and GPT models", "windowMinutes": 10080, "usedPercent": 25},
+          {"group": "Gemini 4 Argon", "windowMinutes": 10080, "usedPercent": 5}
+        ]
+      },
+      "grok": {
+        "status": "ok", "updatedAt": 0,
+        "weekly": {"windowMinutes": 10080, "usedPercent": 16}
+      },
+      "cursor": {
+        "status": "ok", "updatedAt": 0,
+        "buckets": [
+          {"name": "Cursor Models", "windowMinutes": 40320, "usedPercent": 12},
+          {"name": "Other Models", "windowMinutes": 44640, "usedPercent": 22}
+        ]
+      }
+    }
+  }
+}

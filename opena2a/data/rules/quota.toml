@@ -1,0 +1,9 @@
+max_age_minutes = 10
+
+[forecast]
+lookback_hours = 3
+min_span_minutes = 15
+reset_drop_points = 1.0
+min_delta_points = 2
+min_window_minutes = 360
+reset_match_minutes = 5

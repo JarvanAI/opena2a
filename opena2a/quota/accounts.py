@@ -1,0 +1,108 @@
+"""Load and validate the private per-account quota configuration (accounts.toml)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+import re
+import tomllib
+from typing import Any
+
+from ..catalog.inventory import AGENTS
+from ..paths import config_dir
+
+SOURCE_KEYS = {'codex': 'codex_profile', 'antigravity': 'agy_account', 'grok': 'grok_account'}
+SINGLE_ACCOUNT_AGENTS = frozenset({'claude', 'cursor'})
+_ID_RE = re.compile(r'^<[a-z0-9][a-z0-9-]*>$')
+_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked'})
+_ALL_SOURCE_KEYS = frozenset(SOURCE_KEYS.values())
+
+
+class AccountError(Exception):
+    def __init__(self, code: str, path: Path | None = None, index: int | None = None):
+        parts = [code]
+        if path is not None:
+            parts.append(str(path))
+        if index is not None:
+            parts.append(f'index={index}')
+        super().__init__(': '.join(parts))
+        self.code = code
+        self.path = path
+        self.index = index
+
+
+@dataclass(frozen=True)
+class Account:
+    id: str
+    agent: str
+    plan: str | None
+    source_key: str | None
+    expires: date | None
+    tracked: bool
+
+
+def _parse_account(item: Any, path: Path, idx: int) -> Account:
+    if not isinstance(item, dict):
+        raise AccountError('field', path, idx)
+    keys = set(item)
+    if keys - _BASE_KEYS - _ALL_SOURCE_KEYS:
+        raise AccountError('unknown_key', path, idx)
+    account_id = item.get('id')
+    if not isinstance(account_id, str) or not _ID_RE.fullmatch(account_id):
+        raise AccountError('id', path, idx)
+    agent = item.get('agent')
+    if agent not in AGENTS:
+        raise AccountError('agent', path, idx)
+    present_sources = keys & _ALL_SOURCE_KEYS
+    allowed = SOURCE_KEYS.get(agent)
+    if present_sources - {allowed}:
+        raise AccountError('source_key', path, idx)
+    source_key = item.get(allowed) if allowed else None
+    if source_key is not None and (not isinstance(source_key, str) or not source_key.strip()):
+        raise AccountError('source_key', path, idx)
+    plan = item.get('plan')
+    if plan is not None and (not isinstance(plan, str) or not plan.strip()):
+        raise AccountError('field', path, idx)
+    expires = item.get('expires')
+    if expires is not None and (not isinstance(expires, date) or isinstance(expires, datetime)):
+        raise AccountError('expires', path, idx)
+    tracked = item.get('tracked', True)
+    if not isinstance(tracked, bool):
+        raise AccountError('field', path, idx)
+    return Account(account_id, agent, plan, source_key, expires, tracked)
+
+
+def load_accounts(path: Path | None = None) -> list[Account]:
+    """Read accounts.toml (default config_dir()/accounts.toml); errors name the file and entry index only."""
+    target = config_dir() / 'accounts.toml' if path is None else Path(path)
+    if not target.is_file():
+        raise AccountError('missing', target)
+    try:
+        with target.open('rb') as fp:
+            data = tomllib.load(fp)
+    except (OSError, tomllib.TOMLDecodeError):
+        raise AccountError('toml', target) from None
+    raw = data.get('account', [])
+    if not isinstance(raw, list):
+        raise AccountError('field', target)
+    accounts: list[Account] = []
+    seen: set[str] = set()
+    seen_sources: set[tuple[str, str]] = set()
+    single_tracked: set[str] = set()
+    for idx, item in enumerate(raw):
+        account = _parse_account(item, target, idx)
+        if account.id in seen:
+            raise AccountError('duplicate', target, idx)
+        seen.add(account.id)
+        if account.source_key is not None:
+            source = (account.agent, account.source_key)
+            if source in seen_sources:
+                raise AccountError('duplicate_source', target, idx)
+            seen_sources.add(source)
+        if account.agent in SINGLE_ACCOUNT_AGENTS and account.tracked:
+            if account.agent in single_tracked:
+                raise AccountError('single_account', target, idx)
+            single_tracked.add(account.agent)
+        accounts.append(account)
+    return accounts

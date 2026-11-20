@@ -1,0 +1,1 @@
+{"timestamp":"2026-09-09T08:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"pro","primary":{"used_percent":53,"window_minutes":300,"resets_at":null}}}}

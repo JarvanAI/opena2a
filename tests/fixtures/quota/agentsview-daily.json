@@ -1,0 +1,21 @@
+{
+  "machine_labels": {"fixture-machine-id": "secret-machine"},
+  "daily": [
+    {
+      "date": "2026-09-09",
+      "modelBreakdowns": [
+        {"modelName": "fixture-alpha", "inputTokens": 10, "cacheReadTokens": 85, "cacheCreationTokens": 5},
+        {"modelName": "fixture-beta", "inputTokens": 20, "cacheReadTokens": 0, "cacheCreationTokens": 0}
+      ],
+      "projects": ["secret-project"],
+      "projectBreakdowns": [{"project": "secret-project"}],
+      "machineBreakdowns": [{"name": "secret-machine"}]
+    },
+    {
+      "date": "2026-09-10",
+      "modelBreakdowns": [
+        {"modelName": "fixture-alpha", "inputTokens": 4, "cacheReadTokens": 45, "cacheCreationTokens": 1}
+      ]
+    }
+  ]
+}

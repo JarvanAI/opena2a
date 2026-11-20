@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import http.client
 import json
 import math
@@ -10,6 +10,8 @@ import sqlite3
 from typing import Any
 import urllib.error
 import urllib.request
+
+from ..timeutil import format_utc, utc_now
 
 AA_URL = 'https://artificialanalysis.ai/api/v2/language/models/free'
 DAILY_BUDGET = 90
@@ -21,22 +23,6 @@ class AAError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
-
-
-def utc_now(now: datetime | str | None = None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if isinstance(now, str):
-        dt = datetime.fromisoformat(now.replace('Z', '+00:00'))
-    else:
-        dt = now
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def format_utc(now: datetime | str | None = None) -> str:
-    return utc_now(now).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def _recent_request_count(conn: sqlite3.Connection, now_dt: datetime) -> int:

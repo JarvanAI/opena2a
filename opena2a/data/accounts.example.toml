@@ -1,0 +1,28 @@
+# Copy to ~/.config/opena2a/accounts.toml (chmod 600) and replace every value.
+# `id` is the only name OpenA2A stores or prints: keep it a placeholder like <codex-plus>.
+# The source key (codex_profile / agy_account / grok_account) links an account to its
+# switch tool and is never printed. claude and cursor have no switch tool, so each can
+# have at most one tracked account (attributed through Orca's active account).
+
+[[account]]
+id = "<codex-plus>"
+agent = "codex"
+plan = "plus"
+codex_profile = "<profile directory under ~/.codex/accounts/profiles>"
+
+[[account]]
+id = "<agy-ultra>"
+agent = "antigravity"
+plan = "ultra"
+agy_account = "<agy-auth alias or id>"
+
+[[account]]
+id = "<grok-main>"
+agent = "grok"
+grok_account = "<grok-switch account id>"
+expires = 2026-12-20
+
+[[account]]
+id = "<dsh>"
+agent = "dsh"
+tracked = false

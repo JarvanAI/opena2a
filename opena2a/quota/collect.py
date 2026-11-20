@@ -1,0 +1,264 @@
+"""Collect read-only quota facts and query the latest stored observations."""
+
+from dataclasses import astuple, dataclass
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+from ..runner import CommandError, run_command
+from ..timeutil import format_utc, utc_now
+from .accounts import Account
+from .codex_log import latest_codex_log_limits
+from .model import Observation, ParseResult, QuotaSourceError, ResetCredits
+from .orca import parse_orca
+from .switch_tools import parse_agy_auth, parse_codex_auth, parse_grok_switch, read_codex_auth
+
+SOURCES = ('agy-auth', 'grok-switch', 'codex-auth', 'orca', 'codex-log')
+SOURCE_PRIORITY = {'orca': 0, 'codex-log': 1, 'codex-auth': 2, 'agy-auth': 2, 'grok-switch': 2}
+_LATEST_ORDER = (
+    'observed_at DESC, CASE source '
+    + ' '.join(f"WHEN '{source}' THEN {priority}" for source, priority in SOURCE_PRIORITY.items())
+    + ' ELSE 99 END, run_id DESC'
+)
+OBSERVATION_ORDER = f'{_LATEST_ORDER}, quota_observations.rowid DESC'
+_COMMAND_TIMEOUT = 120
+
+
+@dataclass
+class CollectResult:
+    statuses: dict[str, str]
+    counts: dict[str, int]
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class QuotaRow:
+    account: str
+    agent: str
+    pool: str | None
+    period: str | None
+    used_percent: float | None
+    resets_at: str | None
+    observed_at: str | None
+    source: str | None
+    age_minutes: float | None
+    flags: tuple[str, ...]
+    status: str
+
+
+def orca_command() -> list[str] | None:
+    override = os.environ.get('ORCA_CLI_COMMAND')
+    if override:
+        if override == 'orca' and sys.platform.startswith('linux'):
+            return None
+        executable = shutil.which(override)
+    else:
+        executable = shutil.which('orca-ide')
+        if executable is None and sys.platform in ('darwin', 'win32'):
+            executable = shutil.which('orca')
+    if executable is None:
+        return None
+    return [executable, 'account', 'list', '--json']
+
+
+def _age_minutes(observed_at: str, now: str) -> float:
+    return (utc_now(now) - utc_now(observed_at)).total_seconds() / 60
+
+
+def _latest_configured_cache(usages: dict[str, dict], accounts: list[Account]) -> str | None:
+    dates = []
+    for account in accounts:
+        if account.tracked and account.agent == 'codex' and account.source_key in usages:
+            value = usages[account.source_key].get('fetchedAt')
+            try:
+                if isinstance(value, str):
+                    dates.append(format_utc(value))
+            except (ValueError, OverflowError):
+                continue
+    return max(dates, default=None)
+
+
+def _collect_codex_auth(home, accounts, runner, now, max_age_minutes):
+    usages, current, warnings = read_codex_auth(home)
+    latest = _latest_configured_cache(usages, accounts)
+    if any(account.tracked and account.agent == 'codex' and account.source_key for account in accounts):
+        if latest is None or _age_minutes(latest, now) > max_age_minutes:
+            try:
+                runner(['codex-auth', 'refresh-usage', '--all'], timeout=_COMMAND_TIMEOUT)
+            except CommandError as err:
+                warnings.append(f'codex_auth_refresh_{err.code}')
+            else:
+                usages, current, warnings = read_codex_auth(home)
+    result = parse_codex_auth(usages, current, accounts)
+    result.warnings[:0] = warnings
+    return result
+
+
+def _collect_codex_log(home, accounts, now, active):
+    result = ParseResult()
+    account = next(
+        (a for a in accounts if a.tracked and a.agent == 'codex' and a.id == active.get('codex')),
+        None,
+    )
+    if account is None:
+        result.warnings.append('codex_log_unattributed')
+        return result
+
+    limits = latest_codex_log_limits(home / 'sessions', now)
+    if limits is None:
+        return result
+    if account.plan and account.plan != limits.plan_type:
+        result.warnings.append('codex_log_plan_mismatch')
+        return result
+    result.warnings.extend(limits.warnings)
+    result.observations = [
+        Observation(account.id, 'codex', 'default', period, used, resets_at, limits.observed_at)
+        for period, used, resets_at in limits.windows
+    ]
+    return result
+
+
+def _collect_source(source, accounts, runner, now, home, active, max_age_minutes):
+    if source == 'codex-auth':
+        return _collect_codex_auth(home, accounts, runner, now, max_age_minutes)
+    if source == 'codex-log':
+        return _collect_codex_log(home, accounts, now, active)
+    if source == 'agy-auth':
+        payload = json.loads(runner(['agy-auth', 'usage', '--all', '--json'], timeout=_COMMAND_TIMEOUT))
+        return parse_agy_auth(payload, accounts)
+    if source == 'grok-switch':
+        payload = json.loads(runner(['grok-switch', 'list', '--json', '--offline'], timeout=_COMMAND_TIMEOUT))
+        if not isinstance(payload, dict):
+            raise QuotaSourceError('schema')
+        result = parse_grok_switch({'activeAccountId': payload.get('activeAccountId'), 'quotas': {}}, accounts, now)
+        active_grok = result.active.get('grok')
+        result.warnings.extend(
+            f'grok_inactive_untracked:{account.id}' for account in accounts
+            if account.tracked and account.agent == 'grok' and account.id != active_grok
+        )
+        return result
+
+    command = orca_command()
+    if command is None:
+        raise QuotaSourceError('orca_cli_missing')
+    return parse_orca(json.loads(runner(command, timeout=_COMMAND_TIMEOUT)), accounts, active)
+
+
+def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> None:
+    with conn:
+        run = conn.execute(
+            'INSERT INTO quota_runs(source, started_at, ok, error, observation_count, warnings) VALUES (?, ?, ?, ?, ?, ?)',
+            (source, now, error is None, error, len(parsed.observations), json.dumps(parsed.warnings)),
+        ).lastrowid
+        conn.executemany(
+            'INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            ((run, *astuple(observation)) for observation in parsed.observations),
+        )
+        conn.executemany(
+            'INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
+            ((run, item.account, item.observed_at, item.available, json.dumps(item.expiries))
+             for item in parsed.credits),
+        )
+
+
+def collect_quota(
+    conn, *, accounts: list[Account], runner=run_command, now: str | None = None,
+    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10,
+) -> CollectResult:
+    now = format_utc(now)
+    home = codex_home if codex_home is not None else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    result = CollectResult({}, {}, [])
+    active = {}
+    for source in SOURCES:
+        if sources is not None and source not in sources:
+            continue
+        parsed = ParseResult()
+        error = None
+        try:
+            parsed = _collect_source(source, accounts, runner, now, home, active, max_age_minutes)
+        except (CommandError, QuotaSourceError) as err:
+            error = err.code
+        except json.JSONDecodeError:
+            error = 'bad_json'
+        if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits):
+            error = 'no_data'
+        active.update(parsed.active)
+        _save_run(conn, source, now, parsed, error)
+        result.statuses[source] = error or 'ok'
+        result.counts[source] = len(parsed.observations)
+        result.warnings.extend(parsed.warnings)
+    return result
+
+
+def latest_quota(
+    conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10,
+) -> list[QuotaRow]:
+    now = format_utc(now)
+    rows = conn.execute(f"""
+        WITH ranked AS (
+            SELECT account, pool, period, used_percent, resets_at, observed_at, source,
+                   row_number() OVER (PARTITION BY account, pool, period ORDER BY {OBSERVATION_ORDER}) AS rank
+            FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
+            WHERE quota_runs.ok = 1
+        )
+        SELECT * FROM ranked WHERE rank = 1 ORDER BY pool, period
+    """)
+    by_account = {}
+    for row in rows:
+        by_account.setdefault(row['account'], []).append(row)
+
+    result = []
+    for account in accounts:
+        observations = by_account.get(account.id) if account.tracked else None
+        if not observations:
+            status = 'no_data' if account.tracked else 'untracked'
+            result.append(QuotaRow(account.id, account.agent, None, None, None, None, None, None, None, (), status))
+            continue
+        for row in observations:
+            age = _age_minutes(row['observed_at'], now)
+            flags = []
+            if age > max_age_minutes:
+                flags.append('stale')
+            if row['resets_at'] is not None and row['resets_at'] < now:
+                flags.append('reset_passed')
+            result.append(QuotaRow(
+                account.id, account.agent, row['pool'], row['period'], row['used_percent'],
+                row['resets_at'], row['observed_at'], row['source'], age, tuple(flags), 'ok',
+            ))
+    return result
+
+
+def latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]:
+    order = f'{_LATEST_ORDER}, reset_credits.rowid DESC'
+    rows = conn.execute(f"""
+        WITH ranked AS (
+            SELECT account, observed_at, available,
+                   first_value(observed_at) OVER expiry_order AS expiry_observed_at,
+                   first_value(expiries) OVER expiry_order AS expiries,
+                   row_number() OVER (PARTITION BY account ORDER BY {order}) AS rank
+            FROM reset_credits JOIN quota_runs ON quota_runs.id = run_id
+            WHERE quota_runs.ok = 1
+            WINDOW expiry_order AS (PARTITION BY account ORDER BY (expiries = '[]'), {order})
+        )
+        SELECT * FROM ranked WHERE rank = 1 ORDER BY account
+    """)
+    credits = []
+    for row in rows:
+        expiries = ()
+        if _age_minutes(row['expiry_observed_at'], row['observed_at']) <= max_age_minutes:
+            expiries = tuple(json.loads(row['expiries']))
+        credits.append(ResetCredits(row['account'], row['observed_at'], row['available'], expiries))
+    return credits
+
+
+def needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool:
+    now = format_utc(now)
+    newest = dict(conn.execute("""
+        SELECT source, max(started_at) FROM quota_runs GROUP BY source
+    """))
+    return any(
+        source not in newest or _age_minutes(newest[source], now) > max_age_minutes
+        for source in SOURCES
+    )

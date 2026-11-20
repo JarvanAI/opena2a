@@ -83,6 +83,54 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        """
+        CREATE TABLE quota_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            error TEXT,
+            observation_count INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        """
+        CREATE TABLE quota_observations (
+            run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+            account TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            pool TEXT NOT NULL,
+            period TEXT NOT NULL CHECK (period IN ('5h', 'weekly', 'monthly')),
+            used_percent REAL NOT NULL,
+            resets_at TEXT,
+            observed_at TEXT NOT NULL
+        )
+        """,
+        'CREATE INDEX quota_obs_key ON quota_observations(account, pool, period, observed_at)',
+        """
+        CREATE TABLE reset_credits (
+            run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+            account TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            available INTEGER NOT NULL,
+            expiries TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE cache_stats (
+            date TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cache_write_tokens INTEGER NOT NULL,
+            collected_at TEXT NOT NULL,
+            PRIMARY KEY (date, model)
+        )
+        """,
+    ),
+    (
+        "ALTER TABLE quota_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'",
+    ),
 )
 
 
