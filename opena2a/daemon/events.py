@@ -251,11 +251,7 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
 def prune_closed_events(conn, *, now, retention_days=45) -> int:
     cutoff = format_utc(utc_now(now) - timedelta(days=retention_days))
     with conn:
-        count = conn.execute("""
-            DELETE FROM daemon_events WHERE closed_at < ? AND NOT EXISTS (
-                SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND ack_at IS NULL AND human_at IS NULL
-            )
-        """, (cutoff,)).rowcount
+        count = conn.execute('DELETE FROM daemon_events WHERE closed_at < ?', (cutoff,)).rowcount
         conn.execute("""
             DELETE FROM daemon_session_health WHERE last_at < ? AND NOT EXISTS (
                 SELECT 1 FROM daemon_events WHERE scope = 'session' AND daemon_events.scope_key = daemon_session_health.scope_key

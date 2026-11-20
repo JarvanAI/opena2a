@@ -147,15 +147,16 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) 
             codes.append(state if state in _SENDER_STATES else 'mail_' + state)
             if state in ('unreachable', 'orca_sender_rejected'):
                 codes.append(_human(conn, event, transport, now, key))
-            continue
+            if state != 'orca_sender_missing':
+                continue
 
         row = _delivery(conn, event, key)
-        if row['ack_at'] is not None or row['human_at'] is not None:
+        if row is None or row['ack_at'] is not None or row['human_at'] is not None:
             continue
         if row['mail_status'] in ('unreachable', 'orca_sender_rejected'):
             codes.append(_human(conn, event, transport, now, key))
             continue
-        if not _elapsed(now, row['mail_at'], wait_minutes):
+        if row['mail_status'] != 'orca_sender_missing' and not _elapsed(now, row['mail_at'], wait_minutes):
             continue
         if row['mail_status'] in (None, 'unknown') and transport.status(recipient, event, receipt) == 'accepted':
             _record(conn, event, key, 'mail', 'accepted')
@@ -202,12 +203,19 @@ class HumanChannel:
         if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code):
             return 'write_failed'
         try:
-            if self.path.exists():
+            try:
                 content = self.path.read_text(encoding='utf-8')
-                if any(json.loads(line).get('event_id') == event.id for line in content.splitlines()):
-                    return 'recorded'
-            else:
+            except FileNotFoundError:
                 content = ''
+            for line in content.splitlines():
+                try:
+                    existing = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(existing, dict) and existing.get('event_id') == event.id:
+                    return 'recorded'
+            if content and not content.endswith('\n'):
+                content += '\n'
             record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
                       'scope': event.scope if event.scope in ('account', 'session', 'local') else 'local'}
             if is_account_id(event.account):

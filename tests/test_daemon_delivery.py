@@ -122,6 +122,33 @@ class DeliveryTests(unittest.TestCase):
         with patch('os.replace', side_effect=OSError('invented private path')):
             self.assertEqual(channel.notify(replace(self.event, id='evt_' + 'b' * 32), AFTER_15), 'write_failed')
 
+    def test_human_alert_file_is_written_atomically(self):
+        from opena2a.daemon.delivery import HumanChannel
+        channel = HumanChannel(self.root, mode='file')
+        self.assertEqual(channel.notify(self.event, START), 'recorded')
+        good = channel.path.read_text()
+        combined = good + 'null\n{"partial"'
+        channel.path.write_text(combined)
+        next_event = replace(self.event, id='evt_' + 'b' * 32)
+
+        def fail_rename(staging, target):
+            self.assertEqual(target, channel.path)
+            self.assertEqual(target.read_text(), combined)
+            self.assertEqual(staging.parent, target.parent)
+            self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o600)
+            record = json.loads(staging.read_text().splitlines()[-1])
+            self.assertEqual(record['event_id'], next_event.id)
+            raise OSError
+
+        with patch('opena2a.daemon.delivery.os.replace', side_effect=fail_rename) as rename:
+            self.assertEqual(channel.notify(next_event, AFTER_15), 'write_failed')
+            rename.assert_called_once()
+        self.assertEqual(channel.path.read_text(), combined)
+        self.assertFalse(rename.call_args.args[0].exists())
+        self.assertEqual(channel.notify(next_event, AFTER_15), 'recorded')
+        self.assertEqual(channel.notify(next_event, AFTER_30), 'recorded')
+        self.assertEqual(channel.path.read_text().count(next_event.id), 1)
+
     def test_account_recipients_advance_independently_and_human_notice_is_coalesced(self):
         self.advance(START, (RECIPIENT, SECOND))
         self.ack(self.row()['receipt_id'], AT_15)
@@ -268,3 +295,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('orca_sender_rejected', result.codes)
         self.assertEqual(self.row()['human_at'], START)
         self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'human'])
+
+    def test_sender_missing_escalates_without_waiting(self):
+        self.transport.mail = 'orca_sender_missing'
+        self.assertEqual(self.advance(START).codes, ('orca_sender_missing', 'nudge_accepted'))
+        self.assertEqual(self.row()['nudge_at'], START)
+        self.advance(AT_15)
+        self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'nudge'])
+        self.advance(AFTER_15)
+        self.assertEqual(self.row()['human_at'], AFTER_15)

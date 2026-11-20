@@ -117,17 +117,18 @@ class EventsTests(unittest.TestCase):
         self.assertNotEqual(first.id, self.poll(waiting, at='2031-05-01T12:18:00Z')[0].id)
         self.assertNotIn('fixture@example.com', '\n'.join(self.conn.iterdump()))
 
-    def test_closed_event_retention_keeps_active_delivery(self):
+    def test_closed_events_are_pruned_after_retention(self):
         from opena2a.daemon.events import prune_closed_events
         first = self.poll(session(waiting=True), at=BEGAN)[0]
         self.poll(session(waiting=False), at=LATEST)
         with self.conn:
             self.conn.execute('INSERT INTO daemon_deliveries(event_id, recipient_key, receipt_id) VALUES (?,?,?)',
                               (first.id, KEY, 'receipt_fixture'))
-        self.assertEqual(prune_closed_events(self.conn, now='2031-07-01T12:00:00Z', retention_days=45), 0)
-        with self.conn:
-            self.conn.execute('UPDATE daemon_deliveries SET ack_at=?', (LATEST,))
+        still_open = self.poll(session(waiting=True), at='2031-05-01T12:17:00Z')[0]
+        self.assertEqual(prune_closed_events(self.conn, now='2031-06-01T12:00:00Z', retention_days=45), 0)
         self.assertEqual(prune_closed_events(self.conn, now='2031-07-01T12:00:00Z', retention_days=45), 1)
+        self.assertEqual([row['id'] for row in self.conn.execute('SELECT id FROM daemon_events')], [still_open.id])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM daemon_deliveries').fetchone()[0], 0)
 
     def test_severity_distinguishes_reset_recovery_rootorc_and_human(self):
         account = '<agy-test>'
