@@ -88,12 +88,18 @@ def load_accounts(path: Path | None = None) -> list[Account]:
         raise AccountError('field', target)
     accounts: list[Account] = []
     seen: set[str] = set()
+    seen_sources: set[tuple[str, str]] = set()
     single_tracked: set[str] = set()
     for idx, item in enumerate(raw):
         account = _parse_account(item, target, idx)
         if account.id in seen:
             raise AccountError('duplicate', target, idx)
         seen.add(account.id)
+        if account.source_key is not None:
+            source = (account.agent, account.source_key)
+            if source in seen_sources:
+                raise AccountError('duplicate_source', target, idx)
+            seen_sources.add(source)
         if account.agent in SINGLE_ACCOUNT_AGENTS and account.tracked:
             if account.agent in single_tracked:
                 raise AccountError('single_account', target, idx)

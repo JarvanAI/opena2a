@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from opena2a.quota.accounts import Account
+from opena2a.quota.accounts import SOURCE_KEYS, Account
 from opena2a.quota.model import QuotaSourceError
 from opena2a.quota.orca import parse_orca
 
@@ -18,12 +18,13 @@ class QuotaOrcaTests(unittest.TestCase):
             Account(f'<{agent}>', agent, None, None, None, True)
             for agent in self.limits
         ]
+        self.active = {account.agent: account.id for account in self.accounts if account.agent in SOURCE_KEYS}
 
     def parse(self, active=None):
-        return parse_orca(self.payload, self.accounts, active or {})
+        return parse_orca(self.payload, self.accounts, self.active if active is None else active)
 
-    def observations(self, agent):
-        return [item for item in self.parse().observations if item.agent == agent]
+    def observations(self, agent, active=None):
+        return [item for item in self.parse(active).observations if item.agent == agent]
 
     def test_claude_two_windows(self):
         rows = self.observations('claude')
@@ -62,10 +63,26 @@ class QuotaOrcaTests(unittest.TestCase):
 
     def test_unattributed_with_two_accounts(self):
         self.accounts.append(Account('<codex-b>', 'codex', None, None, None, True))
-        self.assertIn('orca_codex_unattributed', self.parse().warnings)
-        self.assertFalse(self.observations('codex'))
+        self.assertIn('orca_codex_unattributed', self.parse({}).warnings)
+        self.assertFalse(self.observations('codex', {}))
         result = self.parse({'codex': '<codex-b>'})
         self.assertEqual([row.account for row in result.observations if row.agent == 'codex'], ['<codex-b>'])
+
+    def test_orca_single_candidate_needs_active_for_switch_agents(self):
+        result = self.parse({})
+        self.assertEqual({row.agent for row in result.observations}, {'claude', 'cursor'})
+        for agent in SOURCE_KEYS:
+            with self.subTest(agent=agent):
+                self.assertIn(f'orca_{agent}_unattributed', result.warnings)
+                wrong_active = self.parse({agent: '<unconfigured>'})
+                self.assertIn(f'orca_{agent}_unattributed', wrong_active.warnings)
+                self.assertFalse(any(row.agent == agent for row in wrong_active.observations))
+                self.assertTrue(self.observations(agent))
+
+        self.accounts.append(Account('<untracked>', 'codex', None, None, None, False))
+        result = self.parse({'codex': '<untracked>'})
+        self.assertIn('orca_codex_unattributed', result.warnings)
+        self.assertFalse(any(row.agent == 'codex' for row in result.observations))
 
     def test_unknown_window_skipped(self):
         self.limits['codex']['session']['windowMinutes'] = 1440

@@ -158,6 +158,14 @@ class CliQuotaTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('grok-switch: timeout', out)
 
+    def test_refresh_help_explains_orca_only_attribution(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            main(['quota', 'refresh', '--help'])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn('--source orca alone cannot attribute quotas for agents with multiple accounts',
+                      ' '.join(out.getvalue().split()))
+
     def test_cache_table_footer(self):
         sample = (FIXTURES / 'agentsview-daily.json').read_text()
         with patch('opena2a.cli_quota.run_command', return_value=sample):

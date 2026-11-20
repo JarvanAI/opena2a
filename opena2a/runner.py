@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 
 
@@ -14,22 +16,31 @@ class CommandError(Exception):
 def run_command(argv: list[str], *, timeout: int = 30) -> str:
     """Run a read-only CLI command with DEVNULL stdin; error codes never include stdout."""
     try:
-        result = subprocess.run(
+        with subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding='utf-8',
             errors='replace',
-            timeout=timeout,
-            check=False,
-        )
+            start_new_session=True,
+        ) as process:
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == 'posix':
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+                process.communicate()
+                raise CommandError('timeout') from None
     except FileNotFoundError:
         raise CommandError('not_installed') from None
-    except subprocess.TimeoutExpired:
-        raise CommandError('timeout') from None
     except OSError:
         raise CommandError('os_error') from None
-    if result.returncode != 0:
-        raise CommandError(f'exit_{result.returncode}')
-    return result.stdout
+    if process.returncode != 0:
+        raise CommandError(f'exit_{process.returncode}')
+    return stdout

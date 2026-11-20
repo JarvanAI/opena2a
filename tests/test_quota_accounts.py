@@ -68,6 +68,19 @@ class QuotaAccountsTests(unittest.TestCase):
         err = self._code('[[account]]\nid = "<a>"\nagent = "codex"\nagy_account = "x"\n')
         self.assertEqual(err.code, 'source_key')
 
+    def test_duplicate_source_key_rejected(self):
+        distinct = (
+            '[[account]]\nid = "<grok>"\nagent = "grok"\ngrok_account = "fixture-key"\n'
+            '[[account]]\nid = "<codex-a>"\nagent = "codex"\ncodex_profile = "fixture-key"\n'
+        )
+        self.assertEqual(len(load_accounts(self._write(distinct))), 2)
+        err = self._code(
+            distinct + '[[account]]\nid = "<codex-b>"\nagent = "codex"\n'
+            'codex_profile = "fixture-key"\ntracked = false\n',
+        )
+        self.assertEqual((err.code, err.index), ('duplicate_source', 2))
+        self.assertNotIn('fixture-key', str(err))
+
     def test_rejects_second_claude_account(self):
         err = self._code(
             '[[account]]\nid = "<claude-a>"\nagent = "claude"\n'

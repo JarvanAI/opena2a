@@ -17,11 +17,12 @@ from .switch_tools import parse_agy_auth, parse_codex_auth, parse_grok_switch, r
 
 SOURCES = ('agy-auth', 'grok-switch', 'codex-auth', 'orca', 'codex-log')
 SOURCE_PRIORITY = {'orca': 0, 'codex-log': 1, 'codex-auth': 2, 'agy-auth': 2, 'grok-switch': 2}
-OBSERVATION_ORDER = (
+_LATEST_ORDER = (
     'observed_at DESC, CASE source '
     + ' '.join(f"WHEN '{source}' THEN {priority}" for source, priority in SOURCE_PRIORITY.items())
-    + ' ELSE 99 END, run_id DESC, quota_observations.rowid DESC'
+    + ' ELSE 99 END, run_id DESC'
 )
+OBSERVATION_ORDER = f'{_LATEST_ORDER}, quota_observations.rowid DESC'
 _COMMAND_TIMEOUT = 120
 
 
@@ -229,20 +230,27 @@ def latest_quota(
     return result
 
 
-def latest_credits(conn) -> list[ResetCredits]:
-    rows = conn.execute("""
+def latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]:
+    order = f'{_LATEST_ORDER}, reset_credits.rowid DESC'
+    rows = conn.execute(f"""
         WITH ranked AS (
-            SELECT account, observed_at, available, expiries,
-                   row_number() OVER (PARTITION BY account ORDER BY observed_at DESC, run_id DESC) AS rank
+            SELECT account, observed_at, available,
+                   first_value(observed_at) OVER expiry_order AS expiry_observed_at,
+                   first_value(expiries) OVER expiry_order AS expiries,
+                   row_number() OVER (PARTITION BY account ORDER BY {order}) AS rank
             FROM reset_credits JOIN quota_runs ON quota_runs.id = run_id
             WHERE quota_runs.ok = 1
+            WINDOW expiry_order AS (PARTITION BY account ORDER BY (expiries = '[]'), {order})
         )
         SELECT * FROM ranked WHERE rank = 1 ORDER BY account
     """)
-    return [
-        ResetCredits(row['account'], row['observed_at'], row['available'], tuple(json.loads(row['expiries'])))
-        for row in rows
-    ]
+    credits = []
+    for row in rows:
+        expiries = ()
+        if _age_minutes(row['expiry_observed_at'], row['observed_at']) <= max_age_minutes:
+            expiries = tuple(json.loads(row['expiries']))
+        credits.append(ResetCredits(row['account'], row['observed_at'], row['available'], expiries))
+    return credits
 
 
 def needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool:

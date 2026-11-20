@@ -100,7 +100,7 @@ def _show(conn, accounts, args, rules) -> int:
         forecasts.append(forecast(samples, row.resets_at, now, rules, period=row.period))
 
     tracked_ids = {account.id for account in accounts if account.tracked}
-    credits = [item for item in latest_credits(conn) if item.account in tracked_ids]
+    credits = [item for item in latest_credits(conn, rules.max_age_minutes) if item.account in tracked_ids]
     today = current.astimezone().date()
     notes = [
         f'{account.id} subscription ends {account.expires.isoformat()}'
@@ -177,7 +177,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog='opena2a quota', description='Show local account quota and cache use')
     commands = parser.add_subparsers(dest='command', required=True)
     refresh = commands.add_parser('refresh', help='Collect and store fresh quota facts')
-    refresh.add_argument('--source', action='append', choices=SOURCES)
+    refresh.add_argument(
+        '--source', action='append', choices=SOURCES,
+        help='--source orca alone cannot attribute quotas for agents with multiple accounts. '
+             'Codex, Antigravity, and Grok require their matching switch-tool sources.',
+    )
     show = commands.add_parser('show', help='Display current quota and forecasts')
     show.add_argument('--json', action='store_true')
     show.add_argument('--agent', action='append', choices=AGENTS)

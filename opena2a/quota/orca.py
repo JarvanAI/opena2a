@@ -1,7 +1,7 @@
 """Normalize the active providers' Orca rate limits."""
 
 from ..timeutil import from_epoch
-from .accounts import Account
+from .accounts import SINGLE_ACCOUNT_AGENTS, Account
 from .model import (
     AGY_GROUP_POOLS,
     CURSOR_BUCKET_POOLS,
@@ -87,7 +87,9 @@ def parse_orca(payload: dict, accounts: list[Account], active: dict[str, str]) -
             result.warnings.append(f'orca_{agent}_unavailable')
             continue
         candidates = [account.id for account in accounts if account.agent == agent and account.tracked]
-        account = candidates[0] if len(candidates) == 1 else active.get(agent)
+        account = active.get(agent)
+        if agent in SINGLE_ACCOUNT_AGENTS and len(candidates) == 1:
+            account = candidates[0]
         if account not in candidates:
             result.warnings.append(f'orca_{agent}_unattributed')
             continue

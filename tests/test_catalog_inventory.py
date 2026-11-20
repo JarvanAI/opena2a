@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from opena2a.catalog.inventory import (
     run_command,
     static_models,
 )
+from opena2a.runner import CommandError, run_command as run_read_only_command
 from opena2a.store import open_db
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'cli'
@@ -105,25 +107,61 @@ class CatalogInventoryTests(unittest.TestCase):
         self.assertEqual({m.model for m in dsh}, {'deepseek-flash', 'deepseek-v4-pro'})
 
     def test_run_command_error_mapping_and_no_stdout_leak(self):
-        with patch('opena2a.runner.subprocess.run', side_effect=FileNotFoundError):
+        with patch('opena2a.runner.subprocess.Popen', side_effect=FileNotFoundError):
             with self.assertRaises(InventoryError) as ctx:
                 run_command(['missing-cli'])
             self.assertEqual(ctx.exception.code, 'not_installed')
 
-        with patch(
-            'opena2a.runner.subprocess.run',
-            side_effect=subprocess.TimeoutExpired(['slow'], 30),
+        with (
+            patch('opena2a.runner.subprocess.Popen') as popen,
+            patch('opena2a.runner.os.killpg', create=True),
         ):
+            process = popen.return_value.__enter__.return_value
+            process.communicate.side_effect = [subprocess.TimeoutExpired(['slow'], 30), ('', '')]
             with self.assertRaises(InventoryError) as ctx:
                 run_command(['slow'])
             self.assertEqual(ctx.exception.code, 'timeout')
 
-        completed = subprocess.CompletedProcess(['bad'], 7, stdout='SECRET_STDOUT', stderr='err')
-        with patch('opena2a.runner.subprocess.run', return_value=completed):
-            with self.assertRaises(InventoryError) as ctx:
-                run_command(['bad'])
-            self.assertEqual(ctx.exception.code, 'exit_7')
-            self.assertNotIn('SECRET_STDOUT', str(ctx.exception))
+        with self.assertRaises(InventoryError) as ctx:
+            run_command([sys.executable, '-c', 'print("SECRET_STDOUT"); raise SystemExit(7)'])
+        self.assertEqual(ctx.exception.code, 'exit_7')
+        self.assertNotIn('SECRET_STDOUT', str(ctx.exception))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_timeout_kills_process_group(self):
+        import fcntl
+
+        script = """
+import subprocess
+import sys
+
+child = '''
+import fcntl
+import sys
+import time
+
+with open(sys.argv[1], 'w') as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    handle.write('ready')
+    handle.flush()
+    time.sleep(5)
+'''
+subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])
+"""
+        lock = self.root / 'child.lock'
+        with self.assertRaises(CommandError) as ctx:
+            run_read_only_command([sys.executable, '-c', script, str(lock)], timeout=1)
+        self.assertEqual(ctx.exception.code, 'timeout')
+        with lock.open() as handle:
+            self.assertEqual(handle.read(), 'ready')
+            for _ in range(20):
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(0.01)
+                else:
+                    return
+            self.fail('descendant kept its file lock after timeout')
 
     def test_collect_isolates_failures(self):
         agy_out = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')

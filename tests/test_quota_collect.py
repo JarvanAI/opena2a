@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import shutil
@@ -186,3 +187,29 @@ class CollectTests(unittest.TestCase):
         self.run_collect([CODEX], ['orca', 'codex-auth'])
         credits, = collect.latest_credits(self.conn)
         self.assertEqual((credits.account, credits.available, credits.expiries), (CODEX.id, 2, ()))
+
+    def test_reset_credits_prefer_priority_and_recent_expiries(self):
+        expiries = ('2026-09-19T11:50:00Z',)
+
+        def record(source, at, available, expiries=()):
+            with self.conn:
+                run = self.conn.execute(
+                    'INSERT INTO quota_runs(source, started_at, ok) VALUES (?, ?, 1)', (source, at),
+                ).lastrowid
+                self.conn.execute(
+                    'INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
+                    (run, CODEX.id, at, available, json.dumps(expiries)),
+                )
+
+        record('orca', '2026-09-09T11:50:00Z', 3, expiries)
+        record('codex-auth', '2026-09-09T11:50:00Z', 2)
+        item, = collect.latest_credits(self.conn)
+        self.assertEqual((item.available, item.expiries), (3, expiries))
+        record('codex-auth', '2026-09-09T12:00:00Z', 1)
+        item, = collect.latest_credits(self.conn)
+        self.assertEqual((item.available, item.expiries), (1, expiries))
+        record('codex-auth', '2026-09-09T12:01:00Z', 4)
+        item, = collect.latest_credits(self.conn)
+        self.assertEqual((item.available, item.expiries), (4, ()))
+        item, = collect.latest_credits(self.conn, max_age_minutes=11)
+        self.assertEqual((item.available, item.expiries), (4, expiries))
