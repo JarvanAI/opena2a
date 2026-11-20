@@ -62,6 +62,23 @@ class DaemonCliTests(unittest.TestCase):
         self.assertIsNotNone(values[first])
         self.assertIsNone(values[second])
 
+    def test_summary_accepts_explicit_config_and_uses_its_human_channel(self):
+        from opena2a.daemon.delivery import HumanChannel
+
+        config = self.root / 'summary.toml'
+        config.write_text('human_channel = "auto"\n')
+        config.chmod(0o600)
+        summary = {'type': 'daily_summary', 'day': '2031-05-01', 'at': NOW,
+                   'automatic_completed': 1, 'ongoing_failures': 2, 'human_required': 3}
+        channel = HumanChannel(self.data, mode='file')
+        self.assertEqual(channel.summary(summary), 'recorded')
+
+        with patch('opena2a.cli_daemon.HumanChannel', wraps=HumanChannel) as make_channel:
+            code, output, err = self.invoke('--summary', '--json', '--config', str(config))
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(output), summary)
+        make_channel.assert_called_once_with(self.data, mode='auto')
+
     def test_once_smoke_with_synthetic_runtime_and_external_sources(self):
         from opena2a.daemon import orca, service
         from opena2a.quota.collect import SOURCES
