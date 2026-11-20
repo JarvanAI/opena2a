@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**目标：** 按 [0010 设计](0010-agent-os-runtime-design.md) 分九期把 AR、AC、AH 并进 OpenA2A。本文先给九期路线，再把每一期展开到可以直接动手的程度：第二至七节是 P1"模型目录"（已于 2026-11-20 合并），第八至十三节是 P2"额度事实"。P1 做完后，`opena2a models list` 能用 AA 数据、本机模型清单和标签现算出每个组合的智能档；P2 做完后，`opena2a quota show` 能列出每个账号、每个池的用量、重置时间和消耗预测。
+**目标：** 按 [0010 设计](0010-agent-os-runtime-design.md) 分九期把 AR、AC、AH 并进 OpenA2A。本文先给九期路线，再把每一期展开到可以直接动手的程度：第二至七节是 P1"模型目录"（已于 2026-11-20 合并），第八至十三节是 P2"额度事实"（已于 2026-11-20 合并，`a361824`）。P1 做完后，`opena2a models list` 能用 AA 数据、本机模型清单和标签现算出每个组合的智能档；P2 做完后，`opena2a quota show` 能列出每个账号、每个池的用量、重置时间和消耗预测。
 
 **架构：** 继续用 OpenA2A 现有的标准库 Python，不加运行时依赖。私有数据放一个 SQLite 文件和几个 TOML 配置文件，都在仓库外；公有的映射表和规则放在包内的 `opena2a/data/`。
 
