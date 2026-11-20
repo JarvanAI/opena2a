@@ -858,6 +858,7 @@ reset_drop_points = 1.0
 - **不改 P1 的映射表**：`aa-map.toml` 里 agy 的 Argon 记在 `gemini` 池，但 agy-auth 和 Orca 给 Argon 单独的 `argon` 池（<agy-pro> 上实测有）。P2 只按来源如实存池；两边怎么对应，到 P3 做 `recommend` 时再定。
 - **Reset Radar 不做**：它只有网页，JAR-50 里这一项留到 P9 跟 AA Coding Agent 网页解析一起做。DSH 按花费计费，本期标为 `untracked`。
 - **Codex 日志只作兜底**：日志里没有账号身份，只能靠"激活账号 + `plan_type` 一致"来归属，所以排在 Orca 后面。
+- **Orca 的 agy 读数不带账号**〔2026-11-20 核实〕：Orca 在默认 HOME 里跑 `agy -p /usage`，读到的是 `~/.gemini/antigravity-cli/` 里当前登录的账号，它自己不保存 agy 账号。agy-auth 的全局切换改的就是这个文件，所以任务 9 用 `active` 参数把 Orca 的 agy 读数归给 agy-auth 的激活账号。核对时按各窗口的重置时间对，不按百分比：同一时刻不同账号的重置时间不一样。agyw 给每个 profile 单独一个 HOME，从 agyw 启动的 tab 可能用的是另一个账号，Orca 和 agy-auth 都看不到。P2 不跟踪 agyw，记作已知缺口，留到 P7 的"会话所属账号"。
 - **分工**：
   - 实现：agy `claude-opus-5-5` high。它在 P1 目录里算出来是中档，所在的 claude-gpt 池几乎没用；同时 Codex 激活账号的周额度快用完了（当天晚些时候重置），Gemini 池的周额度也偏紧。按 R-daily-medium，哪家额度松就派给哪家。
   - 审查：Codex `gpt-6.2-sol` high。到审查时 Codex 已经重置，而且和实现者不是同一家。
