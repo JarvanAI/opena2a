@@ -607,6 +607,24 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                            registry_config, reader.runtime_id, routing_ready)
 
 
+def resume_action(*, original, current, switch_verified, interactive, git_checked, composer_ready, mail):
+    """Return the next recovery step from structured Orca and mail evidence."""
+    if current is None or original.key != current.key or original.scope != current.scope:
+        return 'manual_review'
+    if not original.dispatched or not current.dispatched:
+        return 'notify_only'
+    if interactive is False and current.live is False:
+        return 'redispatch_review'
+    if (interactive is not True or switch_verified is not True or git_checked is not True
+            or current.done or current.live is not True or current.waiting is not False):
+        return 'manual_review'
+    if mail == 'failed':
+        return 'terminal_once' if composer_ready is True else 'manual_review'
+    return {'unattempted': 'mail_continue', 'accepted': 'check_progress', 'progressing': 'resumed'}.get(
+        mail, 'manual_review',
+    )
+
+
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:
     if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
         return ()
