@@ -207,6 +207,10 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/web/app.js',
         'opena2a/web/graph-model.js',
         'opena2a/web/graph-view.js',
+        'opena2a/data/aa-map.toml',
+        'opena2a/data/labels.toml',
+        'opena2a/data/static-models.toml',
+        'opena2a/data/rules/tiers.toml',
     ]
     missing = [name for name in required if name not in members]
     if missing:

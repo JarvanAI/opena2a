@@ -1,0 +1,24 @@
+{
+  "fetched_at": "2026-11-19T10:00:00Z",
+  "identity": {
+    "email": "fake-user@example.com",
+    "account_id": "fake-account-secret-123"
+  },
+  "models": [
+    {
+      "slug": "gpt-6.2-sol",
+      "visibility": "list",
+      "supported_reasoning_levels": [
+        {"effort": "low", "description": "Light"},
+        {"effort": "high", "description": "Deep"}
+      ]
+    },
+    {
+      "slug": "gpt-reserve",
+      "visibility": "hide",
+      "supported_reasoning_levels": [
+        {"effort": "high", "description": "Hidden"}
+      ]
+    }
+  ]
+}

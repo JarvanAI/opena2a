@@ -1,0 +1,180 @@
+import contextlib
+import io
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from opena2a.paths import config_dir, data_dir, db_path, read_secret
+import opena2a.store as store_mod
+from opena2a.store import BackupError, MIGRATIONS, StoreError, copy_database, open_db
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.data = self.root / 'data'
+        self.config = self.root / 'config'
+        env_patch = patch.dict(
+            os.environ,
+            {
+                'OPENA2A_DATA_DIR': str(self.data),
+                'OPENA2A_CONFIG_DIR': str(self.config),
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+    def test_creates_private_files(self):
+        self.assertEqual(data_dir(), self.data)
+        self.assertEqual(config_dir(), self.config)
+        self.assertEqual(db_path(), self.data / 'opena2a.sqlite')
+        conn = open_db()
+        self.addCleanup(conn.close)
+        dir_mode = stat.S_IMODE(self.data.stat().st_mode)
+        file_mode = stat.S_IMODE(db_path().stat().st_mode)
+        self.assertEqual(dir_mode, 0o700)
+        self.assertEqual(file_mode, 0o600)
+        journal = conn.execute('PRAGMA journal_mode').fetchone()[0]
+        fk = conn.execute('PRAGMA foreign_keys').fetchone()[0]
+        self.assertEqual(journal.lower(), 'wal')
+        self.assertEqual(fk, 1)
+
+    def test_migrations_idempotent(self):
+        conn1 = open_db()
+        conn1.close()
+        conn2 = open_db()
+        self.addCleanup(conn2.close)
+        version = conn2.execute('PRAGMA user_version').fetchone()[0]
+        self.assertEqual(version, len(MIGRATIONS))
+        tables = {
+            row['name']
+            for row in conn2.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        self.assertTrue({
+            'aa_snapshots',
+            'aa_models',
+            'aa_requests',
+            'inventory_runs',
+            'inventory_models',
+            'label_history',
+        }.issubset(tables))
+
+    def test_newer_schema_refused(self):
+        conn = open_db()
+        conn.execute('PRAGMA user_version = 99')
+        conn.commit()
+        conn.close()
+        with self.assertRaises(StoreError) as ctx:
+            open_db()
+        self.assertEqual(ctx.exception.code, 'schema_newer')
+
+    def test_copy_refuses_existing_target(self):
+        conn = open_db()
+        conn.close()
+        target = self.root / 'backup.sqlite'
+        target.write_text('existing', encoding='utf-8')
+        with self.assertRaises(BackupError) as ctx:
+            copy_database(db_path(), target)
+        self.assertEqual(ctx.exception.code, 'target_exists')
+
+    def test_copy_database_succeeds_and_checks_errors(self):
+        conn = open_db()
+        conn.execute(
+            'INSERT INTO aa_requests (at, status) VALUES (?, ?)',
+            ('2026-11-19T00:00:00Z', 200),
+        )
+        conn.commit()
+        conn.close()
+
+        target = self.root / 'copied.sqlite'
+        copy_database(db_path(), target)
+        copied = sqlite3.connect(target)
+        self.addCleanup(copied.close)
+        rows = copied.execute('SELECT at, status FROM aa_requests').fetchall()
+        self.assertEqual(rows, [('2026-11-19T00:00:00Z', 200)])
+
+        with self.assertRaises(BackupError) as ctx:
+            copy_database(db_path(), db_path())
+        self.assertEqual(ctx.exception.code, 'same_file')
+
+        with self.assertRaises(BackupError) as ctx:
+            copy_database(self.root / 'missing.sqlite', self.root / 'out.sqlite')
+        self.assertEqual(ctx.exception.code, 'not_found')
+
+    def test_read_secret(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('AA_API_KEY', None)
+            self.assertIsNone(read_secret('AA_API_KEY'))
+
+            self.config.mkdir(parents=True, exist_ok=True)
+            (self.config / 'secrets.env').write_text(
+                '# c\n\nAA_API_KEY="x"\nOTHER=\'y\'\n',
+                encoding='utf-8',
+            )
+            self.assertEqual(read_secret('AA_API_KEY'), 'x')
+            self.assertEqual(read_secret('OTHER'), 'y')
+            self.assertIsNone(read_secret('MISSING'))
+
+            with patch.dict(os.environ, {'AA_API_KEY': 'from-env'}):
+                self.assertEqual(read_secret('AA_API_KEY'), 'from-env')
+
+    def test_open_db_warns_on_wide_existing_data_dir_without_chmod(self):
+        self.data.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.data, 0o755)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertIn('warning:', stderr.getvalue().lower())
+        self.assertIn('0o700', stderr.getvalue())
+        self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o755)
+
+    def test_copy_database_creates_partial_with_0600_before_backup(self):
+        conn = open_db()
+        conn.close()
+        target = self.root / 'safe_copy.sqlite'
+        seen_modes = []
+        real_backup = store_mod._sqlite_backup
+
+        def spy_backup(src, dst):
+            self.assertTrue(dst.exists())
+            seen_modes.append(stat.S_IMODE(dst.stat().st_mode))
+            return real_backup(src, dst)
+
+        with patch('opena2a.store._sqlite_backup', side_effect=spy_backup):
+            copy_database(db_path(), target)
+
+        self.assertEqual(seen_modes, [0o600])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertIn('0600', copy_database.__doc__ or '')
+
+    def test_read_secret_supports_export_and_inline_comments(self):
+        with patch.dict(os.environ, {}, clear=False):
+            for key in ('K_EXPORT', 'K_INLINE', 'K_QUOTED_HASH', 'K_SINGLE_HASH', 'K_EMPTY'):
+                os.environ.pop(key, None)
+            self.config.mkdir(parents=True, exist_ok=True)
+            (self.config / 'secrets.env').write_text(
+                '\n'.join([
+                    'export K_EXPORT=val1 # trailing comment',
+                    'K_INLINE=val2 # another comment',
+                    'export K_QUOTED_HASH="val#3" # keep hash inside quotes',
+                    "K_SINGLE_HASH='val#4' # single quotes too",
+                    'K_EMPTY= # only comment',
+                ]) + '\n',
+                encoding='utf-8',
+            )
+            self.assertEqual(read_secret('K_EXPORT'), 'val1')
+            self.assertEqual(read_secret('K_INLINE'), 'val2')
+            self.assertEqual(read_secret('K_QUOTED_HASH'), 'val#3')
+            self.assertEqual(read_secret('K_SINGLE_HASH'), 'val#4')
+            self.assertIsNone(read_secret('K_EMPTY'))
+
+
+if __name__ == '__main__':
+    unittest.main()
