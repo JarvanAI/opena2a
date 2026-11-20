@@ -336,6 +336,26 @@ def _checked_actor(record, host, pid):
     raise RelocateError('operator_required')
 
 
+def create_plan(store, spec):
+    from ..daemon.service import private_lock
+    from ..timeutil import utc_now
+    from .operation_plan import PlanError
+
+    store._private_root()
+    with private_lock(store.root / 'allocation.lock', blocking=False):
+        for record in store.records():
+            if record['phase'] in ('relocated', 'rolled_back'):
+                continue
+            if record['phase'] == 'planned' and (
+                record['revoked'] or utc_now(store.clock()) >= utc_now(record['expires_at'])
+            ):
+                continue
+            prior = record['spec']
+            if {spec['files'], spec['destination']} & {prior['files'], prior['destination']}:
+                raise PlanError('relocation_plan_exists')
+        return store.create(spec)
+
+
 def _fsync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -362,6 +382,13 @@ def _copy(source, destination):
 def _inode(path):
     metadata = path.lstat()
     return [metadata.st_dev, metadata.st_ino]
+
+
+def _file_digest(path):
+    from hashlib import file_digest
+
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+        return file_digest(source, 'sha256').hexdigest()
 
 
 def _backup(source, destination):
@@ -420,7 +447,7 @@ def _memory(store, record, source, destination):
         except FileExistsError:
             conflicts.append(str(relative))
             continue
-        created[str(relative)] = _inode(target)
+        created[str(relative)] = [*_inode(target), _file_digest(target)]
         store.save(record)
     store.save(record)
 
@@ -503,12 +530,14 @@ def rollback(store, plan_id, host, *, pid):
             source, destination = Path(spec['files']), Path(spec['destination'])
             if destination.exists():
                 _move(destination, source, record['moved_inode'])
-            for relative, inode in record.get('memory', {}).items():
+            for relative, receipt in record.get('memory', {}).items():
                 path = destination.parent / 'memory' / relative
                 if path.exists() and not path.is_symlink():
-                    if _inode(path) == inode:
+                    if [*_inode(path), _file_digest(path)] == receipt:
                         path.unlink()
                         _fsync(path.parent)
+                    else:
+                        record.setdefault('memory_conflicts', []).append(relative)
         record['phase'] = 'rolled_back'
         store.save(record)
         return 'rolled_back'

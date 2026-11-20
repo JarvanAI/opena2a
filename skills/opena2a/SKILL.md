@@ -112,3 +112,13 @@ before continuing a later slice. Preserve public replies and inherited
 compaction summaries. Verify later instructions and completion against
 current evidence. Keep session IDs, transcripts, indexes and generated
 handoff artifacts outside the checkout.
+
+For worktree relocation, start with `opena2a playbook show P-session-relocate`
+and the read-only `opena2a session relocate --terminal <handle> --to
+<worktree> --dry-run`. Use the same plan ID for approval, execution,
+verification and any rollback.
+
+For quota-triggered rootorc succession, read `opena2a playbook show
+P-rootorc-handoff`. Use `opena2a rootorc backup --list` to find the plan,
+`opena2a rootorc handoff` to register the predecessor's envelope, and
+`opena2a rootorc takeover` from the verified backup to read and take over.

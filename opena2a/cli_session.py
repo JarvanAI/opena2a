@@ -8,7 +8,7 @@ from .daemon.service import LockBusy
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
-from .ops.session_relocate import RelocationHost, RelocateError, execute, resume, rollback
+from .ops.session_relocate import RelocationHost, RelocateError, create_plan, execute, resume, rollback
 from .paths import data_dir
 from .runner import CommandError
 from .sessions.relocation import RelocationError
@@ -57,7 +57,7 @@ def main(argv=None):
                         steps=['backup', 'exit', 'move', 'resume', 'verify', 'rebind', 'close'],
                         rollback=['restore_files', 'restore_binding', 'preserve_original_tab'])
             if not args.dry_run:
-                view.update(code='awaiting_approval', plan_id=store.create(spec))
+                view.update(code='awaiting_approval', plan_id=create_plan(store, spec))
         else:
             if args.to or args.dry_run or args.asked_at and not args.approved_by or args.revoke and args.approved_by:
                 raise PlanError('invalid_arguments')

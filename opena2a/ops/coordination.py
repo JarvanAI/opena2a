@@ -1,12 +1,12 @@
 """Compare and verify Orca Run and A-O Registry coordinator changes."""
 
+from datetime import datetime, timezone
 import json
 import os
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_OID, uuid5
 
 from ..daemon.orca import _object
-from ..timeutil import format_utc
 
 
 class CoordinationError(ValueError):
@@ -70,6 +70,7 @@ def registry_binding(reader, row, endpoint):
 
 def bind_registry(directory, identity, reader, original, replacement, brand):
     argv, name = registry_args(directory, identity)
+    observed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds')
     current = registry_record(directory, identity, reader)
     if registry_matches(current, replacement) and current.get('brand') == brand:
         return
@@ -78,7 +79,7 @@ def bind_registry(directory, identity, reader, original, replacement, brand):
     binding_ref = str(uuid5(NAMESPACE_OID, json.dumps(replacement, sort_keys=True)))
     payload = {k: current[k] for k in ('description', 'role', 'task_ref', 'task_title',
                                        'context_refs', 'knowledge_refs', 'aliases') if current.get(k) is not None}
-    payload.update(agent_name=name, brand=brand, binding_ref=binding_ref, observed_at=format_utc(),
+    payload.update(agent_name=name, brand=brand, binding_ref=binding_ref, observed_at=observed_at,
                    binding_diagnostics=replacement)
     with NamedTemporaryFile(mode='w', encoding='utf-8') as source:
         os.fchmod(source.fileno(), 0o600)

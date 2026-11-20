@@ -22,12 +22,15 @@ _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_li
 _EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
 _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota_at_reset',
                           'catalog_unmapped', 'catalog_slug_missing', 'claude_quota_stale',
-                          'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review'))
+                          'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review',
+                          'rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review',
+                          'rootorc_takeover_complete'))
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
     'cached_catalog_delta', 'claude_quota_unusable', 'claude_threshold',
-    'backup_handoff_ready', 'backup_needs_review'))
+    'backup_handoff_ready', 'backup_needs_review', 'handoff_missing',
+    'takeover_mail_unverified', 'takeover_unconfirmed', 'takeover_verified'))
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
@@ -88,7 +91,7 @@ def valid_event_id(value):
 
 
 def playbook_for(code, agent):
-    if code.startswith('rootorc_backup_') or code == 'claude_quota_stale':
+    if code.startswith(('rootorc_backup_', 'rootorc_takeover_')) or code in ('claude_quota_stale', 'rootorc_handoff_missing'):
         return 'P-rootorc-handoff'
     if code == 'quota_limit':
         return {'codex': 'P-codex-switch', 'grok': 'P-grok-switch',

@@ -103,3 +103,21 @@ class RelocateExecutionTests(unittest.TestCase):
         self.assertFalse((self.destination.parent / 'memory' / 'unique.md').exists())
         self.assertTrue((self.destination.parent / 'memory' / 'collision.md').is_file())
         self.host.close_source.assert_not_called()
+
+    def test_duplicate_plan_for_same_transcript_is_rejected(self):
+        from opena2a.ops.operation_plan import PlanError
+        from opena2a.ops.session_relocate import create_plan
+
+        with self.assertRaisesRegex(PlanError, 'relocation_plan_exists'):
+            create_plan(self.store, {**self.plan, 'destination': str(self.root / 'other')})
+
+    def test_rollback_preserves_memory_edited_in_the_replacement(self):
+        from opena2a.ops.session_relocate import execute, rollback
+
+        self.host.replacement_ready.return_value = False
+        execute(self.store, self.plan_id, self.host, pid=10)
+        changed = self.destination.parent / 'memory' / 'unique.md'
+        changed.write_text('synthetic new work')
+        self.host.rollback_target.return_value = True
+        self.assertEqual(rollback(self.store, self.plan_id, self.host, pid=10), 'rolled_back')
+        self.assertEqual(changed.read_text(), 'synthetic new work')

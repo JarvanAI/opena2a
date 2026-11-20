@@ -727,6 +727,8 @@ def resume_action(*, original, current, switch_verified, interactive, git_checke
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:
     if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
         return ()
+    if getattr(event, 'code', None) in ('rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review'):
+        return ()
     if event.scope == 'session':
         keys = {session.owner for session in snapshot.sessions if session.key == event.scope_key}
         keys.add(getattr(event, 'owner', None))

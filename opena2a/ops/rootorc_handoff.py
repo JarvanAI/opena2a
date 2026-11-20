@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import timedelta
+from uuid import NAMESPACE_OID, UUID, uuid5
 import json
 from pathlib import Path
 import shlex
@@ -21,14 +22,18 @@ from ..router.launch import LaunchSpec, launch_argv, valid_model_id
 from ..router.recommend import _pool, _quota_evidence
 from ..router.rules import load_route_rules
 from ..runner import CommandError
-from ..timeutil import utc_now
+from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
-from .coordination import CoordinationError, run_record
+from .coordination import CoordinationError, registry_record, run_record
 from .operation_plan import OperationPlans, PlanError
+from .agy_switch_host import process_chain
 from .session_relocate import RelocationHost, RelocateError
 
 _DATA = Path(__file__).resolve().parents[1] / 'data'
 _WINDOWS = {'5h': 90, 'weekly': 95}
+_CLAUDE_AUTH_OVERRIDES = frozenset({
+    b'ANTHROPIC_API_KEY', b'ANTHROPIC_AUTH_TOKEN', b'ANTHROPIC_BASE_URL', b'CLAUDE_CODE_OAUTH_TOKEN',
+})
 _MODELS = (
     ('antigravity', ('claude-opus-5-5',), None),
     ('antigravity', ('gemini-4-carbon',), 'high'),
@@ -146,18 +151,28 @@ def _system_quota(host, accounts, reader, now, max_age_minutes):
     rows = [QuotaRow(item.account, item.agent, item.pool, item.period, item.used_percent,
                      item.resets_at, item.observed_at, 'orca', None, (), 'ok')
             for item in observations if item.agent == 'claude']
-    return quota_threshold(rows, accounts[0].id, now, max_age_minutes)
+    checked_at = format_utc(max(utc_now(now), utc_now()))
+    return quota_threshold(rows, accounts[0].id, checked_at, max_age_minutes)
 
 
 class RootorcHost(RelocationHost):
+    def system_claude(self, process, config):
+        if config != self.home / '.claude':
+            return False
+        for entry in (self.proc / str(process.pid) / 'environ').read_bytes().split(b'\0'):
+            key, _, value = entry.partition(b'=')
+            if key in _CLAUDE_AUTH_OVERRIDES and value:
+                return False
+        return True
+
     def prepare_backup(self, handle, account, routes):
         reader = self.reader()
         row, endpoint = self.endpoint(reader, handle)
         process, _, config, sid, _ = self.claude(row, endpoint, require_idle=False)
-        if config != self.home / '.claude':
+        if not self.system_claude(process, config):
             raise PlanError('claude_account_unverified')
         identity = self.registry_identity(reader, endpoint)
-        if identity is None:
+        if identity is None or registry_record(self.config.directory, identity, reader).get('role') != 'rootorc':
             raise PlanError('registry_unverified')
         run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
         if not isinstance(run, dict) or run.get('coordinator_handle') != handle or not _identifier(run.get('id')):
@@ -171,7 +186,7 @@ class RootorcHost(RelocationHost):
         row, endpoint = self.endpoint(reader, spec['handle'])
         process, _, config, sid, _ = self.claude(row, endpoint, require_idle=False)
         if (endpoint.incarnation != spec['incarnation'] or list(process.key) != spec['process']
-                or sid != spec['session'] or str(config) != spec['config'] or config != self.home / '.claude'
+                or sid != spec['session'] or str(config) != spec['config'] or not self.system_claude(process, config)
                 or run_record(reader, spec['run']).get('coordinator_handle') != spec['handle']):
             raise PlanError('plan_changed')
         return _system_quota(self, accounts, reader, now, max_age)
@@ -213,28 +228,149 @@ class RootorcHost(RelocationHost):
         return found[0]['handle'] if len(found) == 1 else None
 
     def ready_backup(self, spec, plan_id, handle, route):
+        from ..quota.accounts import load_accounts
+
         reader = self.reader(spec['runtime'])
         row, endpoint = self.endpoint(reader, handle)
         if (row.get('title') != backup_title(plan_id) or endpoint.workspace != spec['workspace']
                 or endpoint.agent != route['agent'] or endpoint.waiting is not False or not endpoint.writable):
-            return False
+            return None
+        processes = self.processes()
+        name = 'agy' if route['agent'] == 'antigravity' else 'codex'
+        foreground = []
+        for process in processes.values():
+            if process.name != name or process.group != process.foreground:
+                continue
+            chain = process_chain(process, processes)
+            if chain and self._shell_matches(chain[-1], row) and chain[-1].foreground == process.group:
+                foreground.append(process)
+        if len(foreground) != 1:
+            return None
+        process = foreground[0]
+        proc = self.proc / str(process.pid)
+        argv = (proc / 'cmdline').read_bytes().strip(b'\0').split(b'\0')
+        model = route['cli_model'].encode()
+        if b'--model=' + model not in argv and (b'--model', model) not in zip(argv, argv[1:]):
+            return None
+        if name == 'agy':
+            account = next((item for item in load_accounts(self.account_path) if item.id == route['account']), None)
+            actual_home = self.environment(process).get('HOME')
+            if (not account or not is_agyw_profile(account.agyw_profile) or not actual_home
+                    or Path(actual_home).resolve() != self.home / '.agyw' / 'homes' / account.agyw_profile):
+                return None
         errs = set()
         workers = _paged_workers(reader, None, errs)
-        return not errs and not any(worker.get('terminalState') != 'released'
-                                   and (worker.get('resource') or {}).get('terminalHandle') == handle
-                                   for worker in workers)
+        if errs or any(worker.get('terminalState') != 'released'
+                       and (worker.get('resource') or {}).get('terminalHandle') == handle
+                       for worker in workers):
+            return None
+        return endpoint
+
+
+    def backup_caller(self, record, pid):
+        spec, route = record['spec'], record['route']
+        caller = self.terminal(pid, spec['runtime'])
+        if not caller or caller[0] != record['replacement']:
+            raise PlanError('replacement_required')
+        endpoint = self.ready_backup(spec, record['id'], caller[0], route)
+        if endpoint is None or endpoint.incarnation != caller[1]:
+            raise PlanError('replacement_unverified')
+        if record.get('backup_incarnation') != endpoint.incarnation:
+            raise PlanError('plan_changed')
+        return endpoint
+
+    def takeover_source(self, record):
+        from ..quota.accounts import load_accounts
+        from ..quota.forecast import load_quota_rules
+
+        spec = record['spec']
+        reader = self.reader(spec['runtime'])
+        run = run_record(reader, spec['run'])
+        handle = run.get('coordinator_handle')
+        if handle == record['replacement']:
+            return 'replacement'
+        if handle != spec['handle']:
+            raise PlanError('run_binding_conflict')
+        accounts = [account for account in load_accounts(self.account_path)
+                    if account.agent == 'claude' and account.tracked]
+        if len(accounts) != 1 or accounts[0].id != spec['account'] or Path(spec['config']) != self.home / '.claude':
+            raise PlanError('claude_account_unverified')
+        return _system_quota(self, accounts, reader, format_utc(), load_quota_rules().max_age_minutes)
+
+    def read_predecessor(self, spec, *, after, strict):
+        from ..handoff.cli import format_continue
+        from ..handoff.engine import DistillationEngine
+        from ..sessions.relocation import project_dir
+
+        root = Path(spec['config'])
+        project = project_dir(root, Path(spec['worktree']))
+        transcript = project / (str(UUID(spec['session'])) + '.jsonl')
+        if not transcript.is_file() or any(p.is_symlink() for p in (root, root / 'projects', project, transcript)):
+            raise PlanError('predecessor_history_unavailable')
+        if after is None:
+            try:
+                return self._read_ao(transcript)
+            except (CommandError, OSError, PlanError, ValueError, KeyError, TypeError):
+                pass
+        result = DistillationEngine().read_dialogue(transcript, provider='claude', after=after)
+        if strict and after is None:
+            raise PlanError('handoff_anchor_unverified')
+        return format_continue(result), 'adapter_after_anchor' if after is not None else 'adapter_current_segment'
+
+    def _read_ao(self, transcript):
+        import sys
+
+        program = self.home / '.agents/skills/orca-a2a-comm/scripts/ao-session-read.py'
+        if not program.is_file():
+            raise PlanError('ao_reader_unavailable')
+        command = [sys.executable, str(program)]
+        args = ['--transcript', str(transcript), '--view', 'full']
+        meta = _object(json.loads(self.runner([*command, 'inspect', *args], timeout=8)))
+        total = meta.get('selected_characters')
+        if meta.get('result') != 'SELECTED' or type(total) is not int or not 0 <= total <= 2_000_000:
+            raise PlanError('ao_reader_unavailable')
+        text, start = [], 0
+        while start < total:
+            page = _object(json.loads(self.runner([
+                *command, 'read', *args, '--sha256', meta['sha256'], '--leaf', meta['leaf_uuid'],
+                '--selection-id', meta['selection_id'], '--cursor', str(start), '--chars', '12000',
+            ], timeout=8)))
+            end = page.get('end')
+            value = page.get('text')
+            if (page.get('result') != 'PAGE' or page.get('selection_id') != meta['selection_id']
+                    or page.get('sha256') != meta['sha256'] or page.get('start') != start
+                    or page.get('total') != total or type(end) is not int or not start < end <= total
+                    or not isinstance(value, str) or len(value) != end - start):
+                raise PlanError('ao_reader_unavailable')
+            text.append(value)
+            start = end
+        coverage = 'ao_branch_reader' if meta.get('selection_complete') is True else 'ao_branch_reader_partial'
+        return ''.join(text), coverage
+
+    def transfer_run(self, record):
+        from .coordination import bind_registry, bind_run, registry_binding, registry_matches, registry_record
+
+        spec, handle = record['spec'], record['replacement']
+        reader = self.reader(spec['runtime'])
+        row, endpoint = self.endpoint(reader, handle)
+        if endpoint.incarnation != record['backup_incarnation'] or endpoint.agent != record['route']['agent']:
+            raise PlanError('replacement_unverified')
+        old = {'runtimeId': spec['runtime'], 'terminalHandle': spec['handle'],
+               'incarnationId': spec['incarnation'], 'worktreeId': spec['workspace'],
+               'worktreePath': spec['worktree']}
+        new = registry_binding(reader, row, endpoint)
+        current = registry_record(self.config.directory, spec['registry'], reader)
+        if current.get('role') != 'rootorc' or not (registry_matches(current, old) or registry_matches(current, new)):
+            raise CoordinationError('registry_binding_conflict')
+        bind_run(reader, spec['run'], spec['handle'], handle,
+                 str(uuid5(NAMESPACE_OID, 'opena2a:takeover:' + record['id'])))
+        bind_registry(self.config.directory, spec['registry'], reader, old, new, endpoint.agent)
+        if run_record(reader, spec['run']).get('coordinator_handle') != handle:
+            raise CoordinationError('run_binding_unverified')
 
 
 def backup_title(plan_id):
     return 'opena2a-backup-' + plan_id[:16]
-
-
-def existing_plans(store):
-    for file in sorted(store.root.glob('*.json')):
-        try:
-            yield store.read(file.stem)
-        except (PlanError, OSError, ValueError):
-            continue
 
 
 def start_backup(store, plan_id, host, route):
@@ -260,9 +396,14 @@ def start_backup(store, plan_id, host, route):
 
 
 def poll_backups(conn, *, root, snapshot, accounts, rows, quota_rules, now, runner):
-    store = OperationPlans(Path(root) / 'rootorc-backup', clock=lambda: now)
-    records = tuple(existing_plans(store))
-    if not records or not snapshot.routing_ready or not snapshot.registry_config or not snapshot.scope:
+    from ..daemon.service import LockBusy, private_lock
+
+    store = OperationPlans(Path(root) / 'rootorc-backup')
+    records = tuple(store.records())
+    if not records or not snapshot.registry_config:
+        return
+    emit_takeover_events(conn, records, snapshot, now)
+    if not snapshot.routing_ready or not snapshot.scope:
         return
     claude_accounts = [account for account in accounts if account.agent == 'claude' and account.tracked]
     configured = snapshot.registry_config
@@ -295,7 +436,6 @@ def poll_backups(conn, *, root, snapshot, accounts, rows, quota_rules, now, runn
             continue
         try:
             if record['phase'] == 'planned' and state in ('threshold', 'exhausted'):
-                from ..daemon.service import private_lock
                 with private_lock(store.root / 'allocation.lock', blocking=False):
                     host = RootorcHost(runner=runner)
                     host.runtime = snapshot.runtime_id
@@ -305,7 +445,7 @@ def poll_backups(conn, *, root, snapshot, accounts, rows, quota_rules, now, runn
                         event(STALE, 'claude_quota_unusable', True)
                     if live not in ('threshold', 'exhausted'):
                         continue
-                    route = select_route(conn, record, tuple(existing_plans(store)), rows, accounts, quota_rules, now)
+                    route = select_route(conn, record, tuple(store.records()), rows, accounts, quota_rules, now)
                     if route is None:
                         event(REVIEW, 'backup_needs_review', True)
                     else:
@@ -323,11 +463,187 @@ def poll_backups(conn, *, root, snapshot, accounts, rows, quota_rules, now, runn
                             updated.update(phase='launched', replacement=replacement)
                             store.save(updated)
                             record = updated
-                if record.get('replacement') and host.ready_backup(spec, record['id'], record['replacement'], record['route']):
+                endpoint = (host.ready_backup(spec, record['id'], record['replacement'], record['route'])
+                            if record.get('replacement') else None)
+                if endpoint is not None:
                     with store.locked(record['id']) as updated:
                         if updated['phase'] == 'launched':
-                            updated['phase'] = 'handoff_ready'
+                            updated.update(phase='handoff_ready', backup_incarnation=endpoint.incarnation)
                             store.save(updated)
                     event(READY, 'backup_handoff_ready', True)
+                    if state == 'exhausted' and not record.get('activation_notice'):
+                        from ..daemon.delivery import OrcaTransport
+                        notify_backup(store, record['id'], host, OrcaTransport(snapshot, None, runner=runner))
+        except LockBusy:
+            continue
         except (PlanError, RelocateError, CoordinationError, CommandError, SwitchError, OSError, QuotaSourceError):
             event(REVIEW, 'backup_needs_review', True)
+
+
+def notify_backup(store, plan_id, host, transport):
+    with store.locked(plan_id) as record:
+        store.require(record)
+        if record['phase'] != 'handoff_ready' or record.get('activation_notice'):
+            return
+        endpoint = host.ready_backup(record['spec'], plan_id, record['replacement'], record['route'])
+        if endpoint is None or endpoint.incarnation != record['backup_incarnation']:
+            return
+        if host.takeover_source(record) != 'exhausted':
+            return
+        request_id = str(uuid5(NAMESPACE_OID, 'opena2a:backup-notice:' + plan_id))
+        try:
+            sender = transport._sender()
+            sent = transport.reader.query(
+                'orchestration', 'send', '--type', 'status', '--to', endpoint.handle,
+                '--from', sender, '--subject', 'OpenA2A rootorc backup ready to take over',
+                '--body', f'Use opena2a rootorc takeover --plan-id {plan_id} --prepare in this terminal.',
+                '--retry-request', request_id, '--full',
+            )
+            message = sent.get('message')
+            accepted = isinstance(message, dict) and _identifier(message.get('id'))
+        except CommandError:
+            accepted = False
+        record['activation_notice'] = 'accepted' if accepted else 'human'
+        store.save(record)
+
+
+def _private_text(path, *, limit=16 * 1024 * 1024):
+    import os
+    import stat
+
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as source:
+        meta = os.fstat(source.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077 or meta.st_size > limit:
+            raise PlanError('handoff_file_unverified')
+        return source.read()
+
+
+def record_handoff(store, plan_id, host, *, pid, envelope=None, anchor=None):
+    if envelope is None and not anchor:
+        raise PlanError('handoff_input_required')
+    with store.locked(plan_id) as record:
+        store.require(record)
+        if record['phase'] not in ('planned', 'launched', 'handoff_ready') or 'packet' in record:
+            raise PlanError('handoff_already_prepared')
+        spec = record['spec']
+        caller = host.terminal(pid, spec['runtime'])
+        if not caller or list(caller[:2]) != [spec['handle'], spec['incarnation']]:
+            raise PlanError('predecessor_required')
+        if envelope is not None:
+            data = json.loads(_private_text(envelope, limit=1024 * 1024))
+            if (not isinstance(data, dict) or data.get('protocol') != 'A2A-Handoff-v1'
+                    or not isinstance(data.get('summary'), str) or not data['summary'].strip()):
+                raise PlanError('handoff_envelope_invalid')
+            record['handoff'] = data
+        if anchor:
+            host.read_predecessor(spec, after=anchor, strict=True)
+            record['checkpoint'] = anchor
+        store.save(record)
+        return 'handoff_recorded'
+
+
+def prepare_takeover(store, plan_id, host, *, pid):
+    from hashlib import sha256
+    from ..daemon.delivery import atomic_private_text
+
+    with store.locked(plan_id) as record:
+        store.require(record)
+        if record['phase'] not in ('handoff_ready', 'transfer_pending'):
+            raise PlanError('backup_not_ready')
+        host.backup_caller(record, pid)
+        if 'packet' in record:
+            return dict(record['packet'], code='handoff_prepared')
+        if host.takeover_source(record) != 'exhausted':
+            raise PlanError('claude_limit_unverified')
+        spec = record['spec']
+        checkpoint = record.get('checkpoint')
+        missing = not record.get('handoff') or not checkpoint
+        try:
+            dialogue, coverage = host.read_predecessor(spec, after=checkpoint, strict=bool(checkpoint))
+        except (PlanError, OSError, ValueError):
+            missing = True
+            try:
+                dialogue, coverage = host.read_predecessor(spec, after=None, strict=False)
+            except (PlanError, OSError, ValueError):
+                dialogue, coverage = '', 'history_unavailable'
+        handoff = json.dumps(record['handoff'], ensure_ascii=False) if record.get('handoff') else ''
+        packet = '\n\n'.join(item for item in (handoff, dialogue) if item)
+        target = store.root / (plan_id + '.dialogue')
+        atomic_private_text(target, packet)
+        record.update(handoff_missing=missing, packet={'digest': sha256(packet.encode()).hexdigest(),
+                                                       'characters': len(packet), 'coverage': coverage,
+                                                       'handoff_missing': missing}, delivered=0)
+        store.save(record)
+        return dict(record['packet'], code='handoff_prepared')
+
+
+def read_takeover(store, plan_id, host, *, pid, digest, offset, limit):
+    from hashlib import sha256
+
+    if not 1 <= limit <= 12000 or offset < 0:
+        raise PlanError('handoff_cursor_invalid')
+    with store.locked(plan_id) as record:
+        store.require(record)
+        host.backup_caller(record, pid)
+        packet = record.get('packet')
+        if packet is None or packet['digest'] != digest:
+            raise PlanError('handoff_digest_changed')
+        body = _private_text(store.root / (plan_id + '.dialogue'))
+        if sha256(body.encode()).hexdigest() != digest or packet['characters'] != len(body):
+            raise PlanError('handoff_digest_changed')
+        if offset > record['delivered'] or offset > len(body):
+            raise PlanError('handoff_cursor_invalid')
+        end = min(offset + limit, len(body))
+        record['delivered'] = max(record['delivered'], end)
+        store.save(record)
+        return {'text': body[offset:end], 'next_offset': end, 'characters': len(body), 'digest': digest}
+
+
+def take_over(store, plan_id, host, *, pid):
+    with store.locked(plan_id) as record:
+        if record['phase'] == 'taken_over':
+            return 'taken_over'
+        store.require(record)
+        if record['phase'] not in ('handoff_ready', 'transfer_pending'):
+            raise PlanError('backup_not_ready')
+        host.backup_caller(record, pid)
+        packet = record.get('packet')
+        if packet is None or record['delivered'] != packet['characters']:
+            raise PlanError('handoff_read_required')
+        source = host.takeover_source(record)
+        if source != 'exhausted' and not (source == 'replacement' and record['phase'] == 'transfer_pending'):
+            raise PlanError('claude_limit_unverified')
+        record['phase'] = 'transfer_pending'
+        store.save(record)
+        host.transfer_run(record)
+        record['phase'] = 'taken_over'
+        store.save(record)
+        return 'taken_over'
+
+
+def emit_takeover_events(conn, records, snapshot, now):
+    for record in records:
+        scope_key = _key(snapshot.registry_config.secret, 'rootorc-takeover', record['id'])
+        with conn:
+            if record.get('handoff_missing'):
+                _open(conn, 'rootorc_handoff_missing', 'local', scope_key, 'handoff_missing',
+                      now, severity='human')
+            if record.get('activation_notice') == 'human' and record['phase'] == 'handoff_ready':
+                _open(conn, 'rootorc_takeover_due', 'local', scope_key, 'takeover_mail_unverified',
+                      now, severity='human')
+            else:
+                _close(conn, 'local', scope_key, 'rootorc_takeover_due', now, 'backup_state_changed')
+            if record['phase'] == 'transfer_pending':
+                _open(conn, 'rootorc_takeover_review', 'local', scope_key, 'takeover_unconfirmed',
+                      now, severity='human')
+            else:
+                _close(conn, 'local', scope_key, 'rootorc_takeover_review', now, 'backup_state_changed')
+        if record['phase'] != 'taken_over' or not snapshot.scope:
+            continue
+        owner = _key(snapshot.registry_config.secret, 'recipient', *record['spec']['registry'])
+        session = next((item for item in snapshot.sessions if item.owner == owner
+                        and item.session_ref.get('terminal_handle') == record['replacement']), None)
+        if session:
+            with conn:
+                _open(conn, 'rootorc_takeover_complete', 'session', session.key, 'takeover_verified',
+                      now, runtime=snapshot.scope)

@@ -10,7 +10,9 @@ from .daemon.service import LockBusy, private_lock
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
-from .ops.rootorc_handoff import RootorcHost, catalog_routes, existing_plans
+from .ops.rootorc_handoff import (
+    RootorcHost, catalog_routes, prepare_takeover, read_takeover, record_handoff, take_over,
+)
 from .ops.session_relocate import RelocateError
 from .paths import data_dir
 from .quota.accounts import AccountError, load_accounts
@@ -31,14 +33,43 @@ def main(argv=None):
     action.add_argument('--list', action='store_true')
     backup.add_argument('--approved-by', choices=('human',))
     backup.add_argument('--asked-at')
+    handoff = commands.add_parser('handoff')
+    handoff.add_argument('--plan-id', required=True)
+    handoff.add_argument('--file')
+    handoff.add_argument('--after')
+    takeover = commands.add_parser('takeover')
+    takeover.add_argument('--plan-id', required=True)
+    take_action = takeover.add_mutually_exclusive_group(required=True)
+    take_action.add_argument('--prepare', action='store_true')
+    take_action.add_argument('--read', action='store_true')
+    take_action.add_argument('--commit', action='store_true')
+    takeover.add_argument('--digest')
+    takeover.add_argument('--offset', type=int, default=0)
+    takeover.add_argument('--limit', type=int, default=6000)
     args = parser.parse_args(argv)
     store = OperationPlans(data_dir() / 'rootorc-backup')
     try:
+        if args.command == 'handoff':
+            code = record_handoff(store, args.plan_id, RootorcHost(), pid=os.getpid(),
+                                  envelope=args.file, anchor=args.after)
+            print(json.dumps(dict(code=code, plan_id=args.plan_id)))
+            return 0
+        if args.command == 'takeover':
+            host, pid = RootorcHost(), os.getpid()
+            if args.read:
+                view = read_takeover(store, args.plan_id, host, pid=pid, digest=args.digest,
+                                     offset=args.offset, limit=args.limit)
+            elif args.prepare:
+                view = prepare_takeover(store, args.plan_id, host, pid=pid)
+            else:
+                view = dict(code=take_over(store, args.plan_id, host, pid=pid))
+            print(json.dumps(view, ensure_ascii=False))
+            return 0
         if args.approved_by and not args.confirm or args.asked_at and not args.approved_by:
             raise PlanError('invalid_arguments')
         if args.list:
             view = {'plans': [dict(plan_id=item['id'], code=item['phase'], revoked=item['revoked'])
-                              for item in existing_plans(store)]}
+                              for item in store.records()]}
         elif args.status:
             record = store.read(args.status)
             view = dict(code=record['phase'], plan_id=args.status, revoked=record['revoked'])
@@ -61,7 +92,7 @@ def main(argv=None):
                         record['phase'] == 'planned' and not record['revoked']
                         and utc_now(now) < utc_now(record['expires_at'])
                     )
-                ) for record in existing_plans(store)):
+                ) for record in store.records()):
                     raise PlanError('backup_plan_exists')
                 plan_id = store.create(spec, ttl=timedelta(days=7))
             view = dict(code='awaiting_approval', plan_id=plan_id, routes=[

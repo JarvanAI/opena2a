@@ -57,6 +57,13 @@ class OperationPlans:
             raise PlanError('invalid_plan')
         return record
 
+    def records(self):
+        for file in sorted(self.root.glob('*.json')):
+            try:
+                yield self.read(file.stem)
+            except (OSError, ValueError):
+                continue
+
     def save(self, record):
         atomic_private_text(self._path(record['id']), json.dumps(record, ensure_ascii=True))
 

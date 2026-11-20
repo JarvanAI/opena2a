@@ -18,3 +18,24 @@ excluded from candidate selection and the launcher rechecks the pause.
 
 Use `opena2a rootorc backup --list` to find local plan receipts and
 `opena2a rootorc backup --status <plan-id>` to inspect a specific plan.
+
+At `rootorc_backup_ready`, the original rootorc writes a private envelope
+with `opena2a handoff handoff --summary '<summary>' --output <private-file>`.
+From the original terminal register it with `opena2a rootorc handoff --plan-id
+<plan-id> --file <private-file> --after <public-turn-id>`. A verified checkpoint
+can be recorded on its own with `--after`.
+
+When Claude is confirmed exhausted, run `opena2a rootorc takeover --plan-id
+<plan-id> --prepare` from the independent backup. Read the packet with
+`--read --digest <digest> --offset <offset> --limit 6000` until the receipts
+cover the advertised character count. If the envelope or checkpoint is
+missing, read the available public dialogue. The daemon sends a Human alert
+for that case, and the existing approval covers the takeover.
+
+From the backup run `opena2a rootorc takeover --plan-id <plan-id> --commit`.
+The CLI checks the Run, moves its coordinator, updates the canonical Registry
+binding and reads both back. Following an uncertain reply, inspect
+`opena2a rootorc backup --status <plan-id>` and the two current bindings.
+Use the same commit from the backup for an approved partial recovery. A
+conflicting third-party binding needs review. The acting backup remains in
+place when Claude quota resets.
