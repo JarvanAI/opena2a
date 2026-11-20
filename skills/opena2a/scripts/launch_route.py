@@ -22,6 +22,8 @@ try:
             raise
         sys.path.insert(0, str(parents[3]))
     from opena2a.cli_recommend import FixedErrorParser, print_route_error
+    from opena2a.daemon.service import LockBusy
+    from opena2a.ops.agy_switch_host import launch_fence
     from opena2a.quota.accounts import AccountError, load_accounts
     from opena2a.quota.collect import latest_active, orca_command
     from opena2a.quota.forecast import load_quota_rules
@@ -107,7 +109,11 @@ def main(argv=None):
             caller = os.environ.get('ORCA_TERMINAL_HANDLE')
             if _handle(caller, 'term_'):
                 command.extend(['--from', caller])
-            result = _run_orca([*command, '--json'])
+            if spec.method == 'orca' and spec.agent == 'antigravity' and sys.platform == 'linux':
+                with launch_fence():
+                    result = _run_orca([*command, '--json'])
+            else:
+                result = _run_orca([*command, '--json'])
             dispatch_id, task_id = result.get('dispatchId'), result.get('taskId')
             if not _handle(dispatch_id, 'ctx_') or not _handle(task_id, 'task_'):
                 raise LaunchError('launch_receipt_invalid')
@@ -115,6 +121,9 @@ def main(argv=None):
             output.update(phase='dispatched', dispatch_id=dispatch_id, task_id=task_id, status=status)
         print(json.dumps(output))
         return 0
+    except LockBusy:
+        print('launch_agy_switch_in_progress', file=sys.stderr)
+        return 2
     except LaunchError as error:
         print(error.code, file=sys.stderr)
         return 2

@@ -43,6 +43,9 @@ def main(argv=None):
     if args_list and args_list[0] == 'agy-launch':
         from .router.launch import agy_launch_main
         return agy_launch_main(args_list[1:])
+    if args_list and args_list[0] == 'agy':
+        from . import cli_agy
+        return cli_agy.main(args_list[1:])
     if args_list and args_list[0] in ('recommend', 'report'):
         from . import cli_recommend
         if args_list[0] == 'recommend':

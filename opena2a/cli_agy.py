@@ -1,0 +1,168 @@
+"""Preview or coordinate an approved local agy switch."""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+import re
+import socket
+import stat
+import struct
+import sys
+
+from .daemon.service import LockBusy
+from .ops.agy_switch import ACCOUNT_ACTIONS, STEPS, Plan, SwitchError
+from .ops.agy_switch_host import LocalHost, launch_fence
+from .paths import data_dir
+from .quota.accounts import AccountError, is_account_id
+from .runner import CommandError
+
+_PLAN = re.compile(r'[0-9a-f]{32}')
+_TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
+_REQUEST_LIMIT = 4096
+_REPLY_LIMIT = 192 * 1024
+_OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked'})
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise SwitchError('invalid_arguments')
+
+
+@contextmanager
+def control_socket(path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    meta = path.parent.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+        raise SwitchError('control_permissions')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind(os.fspath(path))
+        try:
+            os.chmod(path, 0o600)
+            listener.listen(4)
+            listener.settimeout(1)
+            yield listener
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def _credentials(connection):
+    size = struct.calcsize('3i')
+    return struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
+
+
+def _request_valid(request):
+    if not isinstance(request, dict) or request.keys() - {'step', 'tab', 'evidence', 'action'}:
+        return False
+    step, tab, evidence, action = (request.get(key) for key in ('step', 'tab', 'evidence', 'action'))
+    return (step in (*STEPS, 'confirm')
+            and (tab is None or isinstance(tab, str) and _TAB.fullmatch(tab))
+            and (action is None or action in (*ACCOUNT_ACTIONS, 'exit'))
+            and (evidence is None or evidence in ('idle', 'timer', 'stalled')))
+
+
+def receive_request(listener, plan):
+    connection, _ = listener.accept()
+    with connection:
+        connection.settimeout(3)
+        try:
+            peer, uid, _ = _credentials(connection)
+            if uid != os.getuid() or peer <= 1:
+                return
+            raw, _, flags, _ = connection.recvmsg(_REQUEST_LIMIT)
+            request = json.loads(raw)
+            if flags & socket.MSG_TRUNC or not _request_valid(request):
+                view = plan.view('invalid_arguments')
+            else:
+                view = plan.request(pid=peer, **request)
+        except (ValueError, OSError, CommandError, AccountError, RecursionError):
+            view = plan.view('control_failed')
+        try:
+            connection.sendall(json.dumps(view).encode())
+        except OSError:
+            # The committed step receipt remains available if the client disconnected.
+            pass
+
+
+def send_request(endpoint, request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as connection:
+        connection.settimeout(180)
+        connection.connect(os.fspath(endpoint))
+        _, uid, _ = _credentials(connection)
+        if uid != os.getuid():
+            raise SwitchError('control_permissions')
+        connection.sendall(json.dumps(request).encode())
+        reply, _, flags, _ = connection.recvmsg(_REPLY_LIMIT)
+        if flags & socket.MSG_TRUNC:
+            raise SwitchError('control_failed')
+        return json.loads(reply)
+
+
+def _emit(view, machine):
+    print(json.dumps(view, ensure_ascii=True, indent=None if machine else 2), flush=True)
+
+
+def _serve(host, plan, *, machine):
+    endpoint = host.root / (plan.id + '.sock')
+    with control_socket(endpoint) as listener:
+        _emit(plan.view(), machine)
+        while plan.clock() < plan.deadline:
+            try:
+                receive_request(listener, plan)
+            except TimeoutError:
+                pass
+    _emit(plan.view('plan_expired'), machine)
+    return 1
+
+
+def main(argv=None):
+    parser = _Parser(prog='opena2a agy', description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest='command', required=True)
+    switch = sub.add_parser('switch', allow_abbrev=False)
+    mode = switch.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--to')
+    mode.add_argument('--confirm', metavar='PLAN_ID')
+    mode.add_argument('--plan-id')
+    switch.add_argument('--plan', action='store_true', help='read-only preview')
+    switch.add_argument('--scope', choices=('default-home', 'all-agy'))
+    switch.add_argument('--step', choices=STEPS)
+    switch.add_argument('--tab')
+    switch.add_argument('--action', choices=(*ACCOUNT_ACTIONS, 'exit'))
+    switch.add_argument('--evidence', choices=('idle', 'timer', 'stalled'))
+    switch.add_argument('--json', action='store_true')
+    machine = False
+    try:
+        args = parser.parse_args(argv)
+        machine = args.json
+        if sys.platform != 'linux':
+            raise SwitchError('linux_required')
+        if args.to:
+            if (not is_account_id(args.to) or args.step or args.tab or args.action or args.evidence):
+                raise SwitchError('invalid_arguments')
+            host = LocalHost()
+            host.require_target(args.to)
+            scope = args.scope or 'default-home'
+            if args.plan:
+                _emit(Plan(host, args.to, scope).view(preview=True), machine)
+                return 0
+            with launch_fence(host.home):
+                return _serve(host, Plan(host, args.to, scope), machine=machine)
+        plan_id = args.confirm or args.plan_id
+        if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope
+                or not (bool(args.confirm) ^ bool(args.step))):
+            raise SwitchError('invalid_arguments')
+        request = {'step': 'confirm' if args.confirm else args.step, 'tab': args.tab,
+                   'action': args.action, 'evidence': args.evidence}
+        if not _request_valid(request):
+            raise SwitchError('invalid_arguments')
+        view = send_request(data_dir() / 'agy-switch' / (plan_id + '.sock'), request)
+        if not isinstance(view, dict) or view.get('plan_id') != plan_id:
+            raise SwitchError('control_failed')
+        _emit(view, machine)
+        return 0 if view.get('code') in _OK else 1
+    except (SwitchError, LockBusy) as error:
+        code = str(error)
+    except (OSError, ValueError, CommandError, AccountError, RecursionError):
+        code = 'switch_unavailable'
+    _emit({'code': code}, machine)
+    return 2
