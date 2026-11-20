@@ -37,6 +37,7 @@ class TakeoverTests(unittest.TestCase):
         self.proc.mkdir()
         self.store = OperationPlans(self.root / 'rootorc-backup', clock=lambda: NOW)
         config = self.root / '.claude'
+        config.mkdir(mode=0o700)
         project = project_dir(config, self.worktree)
         project.mkdir(parents=True)
         self.source = project / (SID + '.jsonl')

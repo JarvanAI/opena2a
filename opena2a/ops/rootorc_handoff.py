@@ -26,6 +26,7 @@ from ..router.launch import LaunchError, LaunchSpec, launch_argv, valid_model_id
 from ..router.recommend import _pool, _quota_evidence
 from ..router.rules import load_route_rules
 from ..runner import CommandError
+from ..sessions.relocation import RelocationError, claude_config_root
 from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
 from .coordination import (CoordinationError, bind_registry, bind_run, registry_binding,
@@ -173,8 +174,14 @@ def _system_quota(accounts, reader, now, max_age_minutes):
 
 
 class RootorcHost(RelocationHost):
+    def _matches_system_claude_config(self, config):
+        try:
+            return config == claude_config_root(self.home / '.claude')
+        except RelocationError:
+            return False
+
     def system_claude(self, process, config):
-        if config != (self.home / '.claude').resolve():
+        if not self._matches_system_claude_config(config):
             return False
         for entry in (self.proc / str(process.pid) / 'environ').read_bytes().split(b'\0'):
             key, _, value = entry.partition(b'=')
@@ -420,7 +427,8 @@ class RootorcHost(RelocationHost):
             raise CoordinationError('registry_binding_conflict')
         accounts = [account for account in load_accounts(self.account_path)
                     if account.agent == 'claude' and account.tracked]
-        if len(accounts) != 1 or accounts[0].id != spec['account'] or Path(spec['config']) != self.home / '.claude':
+        if (len(accounts) != 1 or accounts[0].id != spec['account']
+                or not self._matches_system_claude_config(Path(spec['config']))):
             raise PlanError('claude_account_unverified')
         return _system_quota(accounts, reader, format_utc(), load_quota_rules().max_age_minutes)
 
