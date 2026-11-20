@@ -6,6 +6,7 @@ as well as exported JSON/JSONL conversation formats.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -65,10 +66,10 @@ class CursorAdapter(BaseSessionAdapter):
         if isinstance(content_obj, list):
             texts: List[str] = []
             for item in content_obj:
-                if isinstance(item, dict):
-                    t = item.get("text") or item.get("content") or ""
-                    if t:
-                        texts.append(str(t))
+                if isinstance(item, dict) and item.get("type") in (None, "", "text", "input_text", "output_text"):
+                    text = item.get("text") or item.get("content")
+                    if isinstance(text, str) and text:
+                        texts.append(text)
                 elif isinstance(item, str):
                     texts.append(item)
             return "\n".join(texts)
@@ -105,15 +106,13 @@ class CursorAdapter(BaseSessionAdapter):
         created_at_ms = meta.get("createdAtMs")
         base_ts = self.normalize_timestamp(created_at_ms)
 
+        failure = None
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, data FROM blobs ORDER BY rowid ASC")
-            rows = cursor.fetchall()
-            conn.close()
-        except Exception as e:
-            # If SQLite locked or unreadable, fall back to prompt_history
+            with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                rows = conn.execute("SELECT id, data FROM blobs ORDER BY rowid ASC").fetchall()
+        except (sqlite3.Error, OSError) as error:
             rows = []
+            failure = error
 
         turn_counter = 0
         for blob_id, blob_data in rows:
@@ -164,19 +163,26 @@ class CursorAdapter(BaseSessionAdapter):
             try:
                 prompts = json.loads(history_path.read_text(encoding="utf-8"))
                 if isinstance(prompts, list):
-                    for idx, p in enumerate(prompts):
+                    for idx, prompt in enumerate(prompts):
+                        if isinstance(prompt, dict):
+                            prompt = prompt.get("prompt") or prompt.get("text") or prompt.get("content")
+                        text = self._extract_content_text(prompt)
+                        if not text.strip():
+                            continue
                         turn = UnifiedTurn(
                             turn_id=f"cursor_prompt_{idx+1}",
                             session_id=session_id,
                             timestamp=base_ts,
                             role=TurnRole.USER,
-                            content=str(p),
+                            content=text,
                             metadata={"source": "prompt_history"},
                         )
                         turns.append(turn)
-            except Exception:
+            except (OSError, ValueError, RecursionError):
                 pass
 
+        if failure is not None and not turns:
+            raise ValueError("corrupted_cursor_store") from None
         return turns
 
     def _parse_json_export(

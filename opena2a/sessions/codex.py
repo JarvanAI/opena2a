@@ -91,7 +91,7 @@ class CodexAdapter(BaseSessionAdapter):
                 payload_type = payload.get("type")
                 if payload_type == "message":
                     raw_role = payload.get("role", "assistant")
-                    if raw_role == "developer":
+                    if raw_role in ("developer", "system"):
                         role = TurnRole.SYSTEM
                     elif raw_role == "user":
                         role = TurnRole.USER

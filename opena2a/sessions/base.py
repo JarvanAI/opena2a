@@ -74,15 +74,19 @@ class BaseSessionAdapter(ABC):
             return []
 
         rows: List[Dict[str, Any]] = []
+        has_input = False
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line_no, line in enumerate(f, 1):
+            for line in f:
                 line = line.strip()
                 if not line:
                     continue
+                has_input = True
                 try:
                     data = json.loads(line)
                     if isinstance(data, dict):
                         rows.append(data)
-                except Exception:
+                except (ValueError, RecursionError):
                     continue
+        if has_input and not rows:
+            raise ValueError("corrupted_jsonl")
         return rows

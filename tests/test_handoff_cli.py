@@ -70,3 +70,34 @@ class HandoffCliTests(unittest.TestCase):
         explicit = self.root / 'explicit.sqlite'
         search_sessions('Synthetic checkpoint', paths=[self.log], db_path=explicit, engine='embedded')
         self.assertTrue(explicit.exists())
+
+    def test_continue_filters_cursor_internal_blocks_and_codex_system(self):
+        cursor = self.root / 'cursor-export.json'
+        cursor.write_text(json.dumps([{'role': 'assistant', 'content': [
+            {'type': 'reasoning', 'text': 'private reasoning'},
+            {'type': 'tool_result', 'content': 'private output'},
+            {'type': 'text', 'text': 'public reply'},
+        ]}]))
+        codex = self.root / 'rollout-fixture.jsonl'
+        rows = [{'type': 'response_item', 'payload': {'type': 'message', 'role': role,
+                 'content': [{'type': 'output_text', 'text': message}]}}
+                for role, message in [('system', 'private system'), ('assistant', 'public reply')]]
+        codex.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        for provider, path in [('cursor', cursor), ('codex', codex)]:
+            code, out, err = self.invoke(main, 'handoff', 'continue', '--from', provider, '--file', str(path))
+            self.assertEqual((code, err), (0, ''))
+            self.assertIn('public reply', out)
+            self.assertNotIn('private', out)
+
+    def test_continue_reports_corruption_and_recovers_cursor_prompt_history(self):
+        malformed = self.root / 'corrupted.jsonl'
+        malformed.write_text('{invalid\n')
+        cursor = self.root / 'store.db'
+        cursor.write_text('invalid sqlite')
+        for provider, path in [('claude', malformed), ('cursor', cursor)]:
+            code, out, err = self.invoke(main, 'handoff', 'continue', '--from', provider, '--file', str(path))
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('corrupted_', err)
+        (self.root / 'prompt_history.json').write_text(json.dumps(['Synthetic prompt']))
+        self.assertIn('Synthetic prompt', self.invoke(main, 'handoff', 'continue',
+                      '--from', 'cursor', '--file', str(cursor))[1])

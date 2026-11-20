@@ -28,9 +28,20 @@ class TestAdapters(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def parse_read_only(self, adapter, target):
+        def snapshot():
+            return {path.relative_to(self.tmp_dir): (path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in self.tmp_dir.rglob('*') if path.is_file()}
+
+        before = snapshot()
+        turns = adapter.parse_trajectory(target)
+        self.assertEqual(snapshot(), before)
+        return turns
+
     def test_adapter_factory(self) -> None:
         self.assertIsInstance(get_adapter("antigravity"), AntigravityAdapter)
-        self.assertIsInstance(get_adapter("claude-code"), ClaudeCodeAdapter)
+        for alias in ("claude-code", "claude", "claudecode", "claude_code"):
+            self.assertIsInstance(get_adapter(alias), ClaudeCodeAdapter)
         self.assertIsInstance(get_adapter("codex"), CodexAdapter)
         self.assertIsInstance(get_adapter("cursor"), CursorAdapter)
         self.assertIsInstance(get_adapter("grok"), GrokAdapter)
@@ -62,7 +73,7 @@ class TestAdapters(unittest.TestCase):
                 f.write(json.dumps(r) + "\n")
 
         adapter = AntigravityAdapter()
-        turns = adapter.parse_trajectory(session_dir)
+        turns = self.parse_read_only(adapter, session_dir)
         self.assertEqual(len(turns), 3)
         self.assertEqual(turns[0].role, TurnRole.USER)
         self.assertEqual(turns[1].role, TurnRole.ASSISTANT)
@@ -82,7 +93,7 @@ class TestAdapters(unittest.TestCase):
                 f.write(json.dumps(r) + "\n")
 
         adapter = ClaudeCodeAdapter()
-        turns = adapter.parse_trajectory(file_path)
+        turns = self.parse_read_only(adapter, file_path)
         self.assertEqual(len(turns), 3)
         self.assertEqual(turns[0].content, "Build tool")
         self.assertEqual(turns[1].tool_calls[0].tool_name, "Bash")
@@ -102,7 +113,7 @@ class TestAdapters(unittest.TestCase):
                 f.write(json.dumps(r) + "\n")
 
         adapter = CodexAdapter()
-        turns = adapter.parse_trajectory(file_path)
+        turns = self.parse_read_only(adapter, file_path)
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0].role, TurnRole.USER)
         self.assertEqual(turns[0].content, "Hello Codex")
@@ -127,7 +138,7 @@ class TestAdapters(unittest.TestCase):
         conn.close()
 
         adapter = CursorAdapter()
-        turns = adapter.parse_trajectory(cursor_dir)
+        turns = self.parse_read_only(adapter, cursor_dir)
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0].role, TurnRole.USER)
         self.assertIn("optimize", turns[0].content)
@@ -145,7 +156,7 @@ class TestAdapters(unittest.TestCase):
         file_path.write_text(json.dumps(grok_data), encoding="utf-8")
 
         adapter = GrokAdapter()
-        turns = adapter.parse_trajectory(file_path)
+        turns = self.parse_read_only(adapter, file_path)
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0].role, TurnRole.USER)
         self.assertEqual(turns[1].role, TurnRole.ASSISTANT)
@@ -165,7 +176,7 @@ class TestAdapters(unittest.TestCase):
             + "\n",
             encoding="utf-8",
         )
-        turns = GrokAdapter().parse_trajectory(session_dir)
+        turns = self.parse_read_only(GrokAdapter(), session_dir)
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0].session_id, "01a0fc05-live")
         self.assertIn("继续这件事", turns[0].content)
@@ -204,3 +215,50 @@ class TestRelocationAdapter(unittest.TestCase):
             plan.destination.write_text('synthetic collision')
             with self.assertRaisesRegex(RelocationError, 'destination_conflict'):
                 adapter.relocation(config, source, target, session_id, ('claude',))
+
+    def test_relocate_checks_all_records_paths_and_resume_arguments(self):
+        from opena2a.sessions.relocation import RelocationError, project_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config, source, target = (root / name for name in ('config', 'source', 'target'))
+            source.mkdir()
+            target.mkdir()
+            sid = '00000000-0000-4000-8000-000000000002'
+            project = project_dir(config, source)
+            project.mkdir(parents=True)
+            transcript = project / (sid + '.jsonl')
+            initial = json.dumps({'sessionId': sid}) + '\n'
+            transcript.write_text(initial)
+            adapter = get_adapter('claude')
+            plan = adapter.relocation(config, source, target, sid, ('claude', '-r', sid, '--effort', 'high'))
+            self.assertEqual(plan.base_argv, ('claude', '--effort', 'high'))
+            self.assertEqual(plan.argv.count(sid), 1)
+            for args in (('-r', 'fixture-wrong'), ('--continue',), ('-c',), ('-p',), ('--print',), ('line\nbreak',)):
+                with self.subTest(args=args), self.assertRaises(RelocationError):
+                    adapter.relocation(config, source, target, sid, ('claude', *args))
+            for bad_path in (Path('relative'), target / 'missing', target / '..' / source.name):
+                with self.subTest(path=bad_path), self.assertRaises(RelocationError):
+                    adapter.relocation(config, source, bad_path, sid, ('claude',))
+            for bad_sid in (sid[:-1], 'session-fixture'):
+                with self.assertRaisesRegex(RelocationError, 'session_unverified'):
+                    adapter.relocation(config, source, target, bad_sid, ('claude',))
+            linked = root / 'target-link'
+            linked.symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(RelocationError, 'session_unverified'):
+                adapter.relocation(config, source, linked, sid, ('claude',))
+            duplicate = config / 'projects' / 'other' / transcript.name
+            duplicate.parent.mkdir()
+            duplicate.write_text(initial)
+            with self.assertRaisesRegex(RelocationError, 'session_unverified'):
+                adapter.relocation(config, source, target, sid, ('claude',))
+            duplicate.unlink()
+            for path in (project / 'memory', config / 'history.jsonl', config / 'file-history'):
+                path.symlink_to(target, target_is_directory=True)
+                with self.assertRaisesRegex(RelocationError, 'session_unverified'):
+                    adapter.relocation(config, source, target, sid, ('claude',))
+                path.unlink()
+            for bad in (b'\xff', b'{"sessionId":"fixture-mismatch"}', b'{invalid'):
+                transcript.write_bytes(initial.encode() + bad + b'\n')
+                with self.assertRaisesRegex(RelocationError, 'session_unverified'):
+                    adapter.relocation(config, source, target, sid, ('claude',))
