@@ -48,7 +48,7 @@ Then open `http://127.0.0.1:8765` in your browser.
 
 - **Zero configuration**: Runs from a bundled synthetic snapshot fixture (3 Projects, 12 synthetic agents, persistent synthetic demo indicator).
 - **Mutually exclusive CLI**: `--demo` and `--config` cannot be used together. `--demo` never accesses local AO configurations or processes.
-- **Offline runtime**: Installing the package may download standard build tools (pip/wheel) if wheels are not cached, but the running service requires no external network access or backend services.
+- **Offline runtime**: Installing the package may download standard build tools (pip/wheel) if wheels are not cached, but the demo requires no external network access or backend services.
 
 ---
 
@@ -108,6 +108,44 @@ Install OpenA2A with Python 3.11 or newer. Run the launch script with the Python
 mkdir -p ~/.agents/skills
 ln -s "$PWD/skills/opena2a" ~/.agents/skills/opena2a
 ```
+
+---
+
+## Local daemon on Linux
+
+The user service refreshes the local quota cache and routes runtime alerts to rootorc. For a foreground drill, use a private configuration and an isolated data directory.
+
+```sh
+install -d -m 0700 ~/.local/share/opena2a/daemon-drill
+OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
+  opena2a daemon --once --dry-run --config "$HOME/.config/opena2a/daemon.toml"
+OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
+  opena2a daemon --health --json
+```
+
+Store the service configuration in `~/.config/opena2a/daemon.toml` with mode `0600`. Set `orca_environment` for the intended runtime and optionally pin it with `runtime_id`. Use `registry_config` to point to the AO directory configuration. For a setup without a Registry, add one `[[recipients]]` entry per rootorc with `name` and a `mailbox` of the form `run:<run-id>`.
+
+The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` with mode `0600`. Set `human_channel = "file"` to use the file alone. The default `"auto"` also tries `notify-send` when `DISPLAY` or `WAYLAND_DISPLAY` and a desktop notification session are available.
+
+Run `opena2a daemon --health --json` and acknowledge a viewed alert with `opena2a daemon --ack '<receipt-id>'` from the same HOME as the service. Both commands use the default data directory `~/.local/share/opena2a`. For an isolated HOME or drill, set `OPENA2A_DATA_DIR` to the service or drill's absolute data directory when running either command. `--config` selects the TOML file only.
+
+Screen-based checks match fixed messages in the visible terminal screen. Messages that have scrolled off or been replaced by a redraw can be missed.
+
+The wheel bundles [opena2a.service](opena2a/data/systemd/opena2a.service). Confirm that the absolute CLI path in `ExecStart` can run `opena2a daemon --help`, then validate the unit from the checkout with `systemd-analyze --user verify opena2a/data/systemd/opena2a.service`. The default entry point is `~/.local/bin/opena2a`. Use a private `~/.config/systemd/user/opena2a.service.d/override.conf` if you need a different absolute `ExecStart` or a service `PATH` for the account tools. Clear `ExecStart` with an empty assignment before overriding it. Select the Orca runtime in the private daemon configuration.
+
+After the Human approves activation, rootorc creates one plain Orca shell titled `opena2a-daemon` in the selected runtime. The daemon uses that terminal as its mail sender. If it cannot verify the sender, it records a sender warning and continues the notification ladder.
+
+Install the unit under `~/.config/systemd/user/` and run:
+
+```sh
+install -D -m 0644 opena2a/data/systemd/opena2a.service ~/.config/systemd/user/opena2a.service
+systemctl --user daemon-reload
+systemctl --user enable --now opena2a.service
+systemctl --user status opena2a.service
+opena2a daemon --health --json
+```
+
+Pause with `systemctl --user stop opena2a.service`. To stop and disable automatic startup, use `systemctl --user disable --now opena2a.service`. To uninstall the unit, disable it, remove the unit and its dedicated drop-in, then run `systemctl --user daemon-reload`. Keep the data directory to continue using the quota, recommend and report commands.
 
 ---
 

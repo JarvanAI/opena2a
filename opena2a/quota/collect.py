@@ -1,13 +1,14 @@
 """Collect read-only quota facts and query the latest stored observations."""
 
-from dataclasses import astuple, dataclass
+from __future__ import annotations
+
+from dataclasses import astuple, dataclass, field
 import json
 import os
 from pathlib import Path
-import shutil
-import sys
+import time
 
-from ..runner import CommandError, run_command
+from ..runner import CommandError, resolve_orca, run_command
 from ..timeutil import format_utc, utc_now
 from .accounts import Account, is_account_id
 from .codex_log import latest_codex_log_limits
@@ -26,12 +27,24 @@ OBSERVATION_ORDER = f'{_LATEST_ORDER}, quota_observations.rowid DESC'
 _COMMAND_TIMEOUT = 120
 _ACTIVE_AGENTS = {'codex-auth': 'codex', 'grok-switch': 'grok', 'agy-auth': 'antigravity'}
 
+ReadingKey = tuple[str, str, str, str, str, str | None, float]
+
 
 @dataclass
 class CollectResult:
     statuses: dict[str, str]
     counts: dict[str, int]
     warnings: list[str]
+    reading_keys: set[ReadingKey] = field(default_factory=set)
+    costs: dict[str, SourceCost] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceCost:
+    status: str
+    elapsed_ms: int
+    network_calls: int
+    provider_requests: str | int
 
 
 @dataclass(frozen=True)
@@ -57,15 +70,7 @@ class ActiveAccount:
 
 
 def orca_command() -> list[str] | None:
-    override = os.environ.get('ORCA_CLI_COMMAND')
-    if override:
-        if override == 'orca' and sys.platform.startswith('linux'):
-            return None
-        executable = shutil.which(override)
-    else:
-        executable = shutil.which('orca-ide')
-        if executable is None and sys.platform in ('darwin', 'win32'):
-            executable = shutil.which('orca')
+    executable = resolve_orca()
     if executable is None:
         return None
     return [executable, 'account', 'list', '--json']
@@ -154,16 +159,23 @@ def _collect_source(source, accounts, runner, now, home, active, max_age_minutes
     return parse_orca(json.loads(runner(command, timeout=_COMMAND_TIMEOUT)), accounts, active)
 
 
-def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> None:
+def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> set[ReadingKey]:
+    conn.execute('BEGIN IMMEDIATE')
     with conn:
         run = conn.execute(
             'INSERT INTO quota_runs(source, started_at, ok, error, observation_count, warnings) VALUES (?, ?, ?, ?, ?, ?)',
             (source, now, error is None, error, len(parsed.observations), json.dumps(parsed.warnings)),
         ).lastrowid
-        conn.executemany(
-            'INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            ((run, *astuple(observation)) for observation in parsed.observations),
-        )
+        conn.executemany("""
+            INSERT INTO quota_observations
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
+                WHERE source = ? AND account = ? AND pool = ? AND period = ?
+                  AND observed_at = ? AND resets_at IS ? AND used_percent = ?
+            )
+        """, ((run, *astuple(obs), source, obs.account, obs.pool, obs.period,
+                obs.observed_at, obs.resets_at, obs.used_percent) for obs in parsed.observations))
         conn.executemany(
             'INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
             ((run, item.account, item.observed_at, item.available, json.dumps(item.expiries))
@@ -173,23 +185,49 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
         account = parsed.active.get(agent)
         if is_account_id(account):
             conn.execute('INSERT INTO quota_active_accounts VALUES (?, ?, ?)', (run, agent, account))
+    if error is not None:
+        return set()
+    return {
+        (source, obs.account, obs.pool, obs.period, obs.observed_at, obs.resets_at, obs.used_percent)
+        for obs in parsed.observations
+    }
 
 
 def collect_quota(
     conn, *, accounts: list[Account], runner=run_command, now: str | None = None,
-    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10,
+    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10, stop=None,
 ) -> CollectResult:
     now = format_utc(now)
     home = codex_home if codex_home is not None else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     result = CollectResult({}, {}, [])
     active = {}
     for source in SOURCES:
+        if stop is not None and stop.is_set():
+            break
         if sources is not None and source not in sources:
             continue
         parsed = ParseResult()
         error = None
+        started = time.monotonic()
+        network_calls = 0
+
+        def measured(argv, *, timeout):
+            nonlocal network_calls
+            may_network = source in ('agy-auth', 'codex-auth')
+            discard = source == 'codex-auth'
+            if may_network:
+                network_calls += 1
+            try:
+                if discard and runner is run_command:
+                    return runner(argv, timeout=timeout, discard_stdout=True)
+                return runner(argv, timeout=timeout)
+            except CommandError as error:
+                if may_network and error.code in ('not_installed', 'os_error', 'stopped'):
+                    network_calls -= 1
+                raise
+
         try:
-            parsed = _collect_source(source, accounts, runner, now, home, active, max_age_minutes)
+            parsed = _collect_source(source, accounts, measured, now, home, active, max_age_minutes)
         except (CommandError, QuotaSourceError) as err:
             error = err.code
         except json.JSONDecodeError:
@@ -197,10 +235,13 @@ def collect_quota(
         if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits):
             error = 'no_data'
         active.update(parsed.active)
-        _save_run(conn, source, now, parsed, error)
+        result.reading_keys.update(_save_run(conn, source, now, parsed, error))
         result.statuses[source] = error or 'ok'
         result.counts[source] = len(parsed.observations)
         result.warnings.extend(parsed.warnings)
+        requests = 'unknown' if network_calls or (source == 'orca' and error != 'orca_cli_missing') else 0
+        result.costs[source] = SourceCost(error or 'ok', round(1000 * (time.monotonic() - started)),
+                                          network_calls, requests)
     return result
 
 

@@ -73,13 +73,22 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
-def _read_source(config, source):
+def _read_source(config, source, *, runner=None, private_binding=False):
     argv = [config['ao_cli'], 'agent-registry', '--authority', source['authority_id'], '--profile', source['profile_id']]
     if source['db'] is not None:
         argv.extend(('--db', source['db']))
     argv.append('list')
+    if runner is not None:
+        from .runner import CommandError
+        try:
+            data = json.loads(runner(argv, timeout=5))
+        except CommandError as error:
+            return None, 'source_timeout' if error.code == 'timeout' else 'source_unavailable'
+        except (ValueError, RecursionError):
+            return None, 'source_invalid'
+        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
     try:
-        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False)
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, shell=False)
     except OSError:
         return None, 'source_unavailable'
     output = bytearray()
@@ -109,7 +118,7 @@ def _read_source(config, source):
             data = json.loads(output.decode('utf-8'))
         except (ValueError, UnicodeError, RecursionError):
             return None, 'source_invalid'
-        return _project_source(data, source, config['current_host_id'])
+        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
     finally:
         if process.poll() is None:
             process.kill()
@@ -117,7 +126,7 @@ def _read_source(config, source):
         process.stdout.close()
 
 
-def _project_source(data, source, current_host):
+def _project_source(data, source, current_host, *, private_binding=False):
     if not isinstance(data, dict) or data.get('view') != 'current-diagnostic' or not isinstance(data.get('agents'), list):
         return None, 'source_invalid'
     agents = {}
@@ -149,9 +158,14 @@ def _project_source(data, source, current_host):
                  'description': row.get('description'), 'observed_at': row.get('last_observed_at'),
                  'worktree_path': binding.get('worktreePath'), 'host_status': host_status,
                  'source_task': {'ref': row.get('task_ref'), 'title': row.get('task_title')}, 'memberships': []}
+        if private_binding:
+            agent['orca_binding'] = {
+                name: binding[name] for name in ('runtimeId', 'terminalHandle', 'incarnationId', 'worktreeId')
+                if _text(binding.get(name))
+            }
         identity = tuple(key)
         signature = (agent['brand'], agent['role'], agent['description'], agent['observed_at'],
-                     agent['worktree_path'], host_id, agent['source_task']['ref'], agent['source_task']['title'])
+                     agent['worktree_path'], host_id, agent['source_task']['ref'], agent['source_task']['title'], agent.get('orca_binding'))
         if identity in agents and agents[identity][1] != signature:
             return None, 'source_conflict'
         agents[identity] = (agent, signature)
@@ -244,7 +258,7 @@ def _bindings(path, agents):
         return 'bindings_invalid', 0
 
 
-def read_directory(config, previous=None):
+def read_directory(config, previous=None, *, runner=None, private_binding=False):
     if not _valid_config(config):
         raise ValueError('config_invalid')
     checked_at = _now()
@@ -261,7 +275,7 @@ def read_directory(config, previous=None):
     agents = []
     for source in config['sources']:
         scope = (source['authority_id'], source['profile_id'])
-        rows, error = _read_source(config, source)
+        rows, error = _read_source(config, source, runner=runner, private_binding=private_binding)
         old = old_sources.get(scope, {})
         last_success = checked_at if error is None else old.get('last_success_at')
         retained = []

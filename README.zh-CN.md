@@ -48,7 +48,7 @@ opena2a --demo
 
 - **零配置**：直接读取包内内置的合成数据快照（包含 3 个 Project、12 个合成 Agent，页面顶部带有持续可见的双语合成数据横幅）。
 - **命令行参数互斥**：`--demo` 与 `--config` 为互斥参数，不可同时使用。Demo 模式绝不读取个人配置、绝不执行 AO 子进程，也不扫描本地目录。
-- **离线运行时**：安装包时若本地缺少 wheel 可能会通过 pip 下载构建工具，但服务运行期间完全不需要外部网络或第三方后端服务。
+- **离线运行时**：安装包时若本地缺少 wheel 可能会通过 pip 下载构建工具，但 Demo 运行期间完全不需要外部网络或第三方后端服务。
 
 ---
 
@@ -106,6 +106,44 @@ opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase f
 mkdir -p ~/.agents/skills
 cp -R skills/opena2a ~/.agents/skills/
 ```
+
+---
+
+## Linux 常驻服务
+
+用户服务更新本机额度缓存，并向 rootorc 投递运行告警。前台演练使用私有配置和隔离的数据目录。
+
+```sh
+install -d -m 0700 ~/.local/share/opena2a/daemon-drill
+OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
+  opena2a daemon --once --dry-run --config "$HOME/.config/opena2a/daemon.toml"
+OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
+  opena2a daemon --health --json
+```
+
+将服务配置保存为 `~/.config/opena2a/daemon.toml`，权限设为 `0600`。用 `orca_environment` 选择要观察的 Orca Runtime，可用 `runtime_id` 锁定。用 `registry_config` 指向 AO 目录配置。没有 Registry 时，为每位 rootorc 配置一项 `[[recipients]]`，填写 canonical `name` 和格式为 `run:<run-id>` 的 `mailbox`。
+
+Human 告警写入权限为 `0600` 的 `~/.local/share/opena2a/human-alerts.jsonl`。用 `human_channel = "file"` 只写文件。默认 `"auto"` 在有 `DISPLAY` 或 `WAYLAND_DISPLAY` 且可连接桌面通知时也会尝试 `notify-send`。
+
+请在与服务相同的 HOME 下运行 `opena2a daemon --health --json`，并在看过告警后运行 `opena2a daemon --ack '<receipt-id>'`。两条命令都使用默认数据目录 `~/.local/share/opena2a`。在隔离 HOME 或演练中执行任一命令时，用 `OPENA2A_DATA_DIR` 指定服务或演练数据目录的绝对路径。`--config` 只指定 TOML 文件。
+
+读屏检测仅匹配可见一屏中的固定提示。滚出屏幕或被重绘覆盖的提示可能漏报。
+
+wheel 包含 [opena2a.service](opena2a/data/systemd/opena2a.service)。先用 `ExecStart` 中的绝对路径验证 `opena2a daemon --help`，再从仓库运行 `systemd-analyze --user verify opena2a/data/systemd/opena2a.service`。默认入口为 `~/.local/bin/opena2a`。实际安装入口不同，或账号工具需要专用 `PATH` 时，配置私有的 `~/.config/systemd/user/opena2a.service.d/override.conf`。覆盖 `ExecStart` 前先写一个空的 `ExecStart=`。在私有 daemon 配置中选择 Orca Runtime。
+
+Human 确认启用后，rootorc 在选定的 Runtime 创建一个标题为 `opena2a-daemon` 的 Orca 普通 shell，用作发信身份。无法核验发信终端时，服务记录发信方告警并继续推进投递梯子。
+
+将单元安装到 `~/.config/systemd/user/` 并运行以下命令。
+
+```sh
+install -D -m 0644 opena2a/data/systemd/opena2a.service ~/.config/systemd/user/opena2a.service
+systemctl --user daemon-reload
+systemctl --user enable --now opena2a.service
+systemctl --user status opena2a.service
+opena2a daemon --health --json
+```
+
+用 `systemctl --user stop opena2a.service` 暂停。停止并取消自启用 `systemctl --user disable --now opena2a.service`。卸载时先停用，再移除单元和专用 drop-in，随后运行 `systemctl --user daemon-reload`。保留数据目录可继续使用 quota、recommend 和 report。
 
 ---
 

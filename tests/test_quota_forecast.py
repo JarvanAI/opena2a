@@ -145,3 +145,11 @@ class ForecastTests(unittest.TestCase):
                 )
             result = load_samples(conn, '<codex>', 'default', '5h', at(9), source='orca', resets_at=at(15))
         self.assertEqual(result, [(at(10), 0), (at(10, 30), 1), (at(11), 2)])
+
+
+class DaemonQuotaIntervalTests(unittest.TestCase):
+    def test_inactive_interval_only_changes_daemon_scheduling(self):
+        from opena2a.quota.forecast import load_quota_rules
+        rules = load_quota_rules()
+        self.assertEqual(rules.inactive_poll_minutes, 60)
+        self.assertEqual(rules.max_age_minutes, 10)

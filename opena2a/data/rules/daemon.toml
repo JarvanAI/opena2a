@@ -1,0 +1,6 @@
+poll_seconds = 60
+health_minutes = 3
+startup_minutes = 10
+idle_minutes = 15
+delivery_wait_minutes = 15
+retention_days = 45

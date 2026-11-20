@@ -15,7 +15,8 @@ import sys
 from .catalog.build import MappingError, build_catalog, load_mapping
 from .catalog.labels import LabelError, load_labels
 from .catalog.tiers import load_tier_rules
-from .paths import config_dir
+from .daemon.service import collect_scheduled
+from .paths import config_dir, data_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.collect import SOURCES, collect_quota, latest_quota, needs_refresh
 from .quota.forecast import load_quota_rules
@@ -64,6 +65,9 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
         source = window['source'] or '—'
         print(f"{indent}  {window['period']} {window['status']} {source} @ {observed} "
               f"({window['sample_count']} samples, forecast {window['forecast']['status']})")
+        if window['unused_tasks_at_reset'] is not None:
+            print(f"{indent}    about {window['unused_tasks_at_reset']:.1f} tasks unused at reset "
+                  "(shared pool estimate, workload varies)")
     for entry in candidate['reasons']:
         print(f"{indent}  {entry['rule']} {entry['fact']}")
     for step in candidate['launch']['steps']:
@@ -138,16 +142,15 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     if not cached:
         try:
             if needs_refresh(conn, now, rules.max_age_minutes):
-                before = conn.execute('SELECT coalesce(max(id), 0) FROM quota_runs').fetchone()[0]
-                result = collect_quota(conn, accounts=accounts, now=now, max_age_minutes=rules.max_age_minutes)
-                statuses = result.statuses
-                refreshed = {
-                    tuple(row) for row in conn.execute(
-                        'SELECT account, pool, period, observed_at, source FROM quota_observations '
-                        'JOIN quota_runs ON quota_runs.id = run_id WHERE run_id > ? AND quota_runs.ok = 1',
-                        (before,),
-                    )
-                }
+                result = collect_scheduled(
+                    conn, root=data_dir(), collector=collect_quota, now=now, accounts=accounts,
+                    schedule_minutes=rules.max_age_minutes, max_age_minutes=rules.max_age_minutes,
+                )
+                if result is not None:
+                    statuses = result.statuses
+                    refreshed = result.reading_keys
+                else:
+                    now, _ = _clock()
         except Exception:
             # A failed refresh must not prevent reporting with the cache.
             statuses = dict.fromkeys(SOURCES, 'failed')
@@ -156,8 +159,9 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     windows = latest_quota(conn, accounts, now, rules.max_age_minutes)
     for index, window in enumerate(windows):
         if window.source in statuses:
-            identity = (window.account, window.pool, window.period, window.observed_at, window.source)
-            if identity not in refreshed:
+            identity = (window.source, window.account, window.pool, window.period,
+                        window.observed_at, window.resets_at, window.used_percent)
+            if statuses[window.source] != 'ok' or identity not in refreshed:
                 windows[index] = replace(window, flags=(*window.flags, 'refresh_failed'))
     warnings = ('refresh_failed',) if any(status != 'ok' for status in statuses.values()) else ()
     return now, windows, warnings

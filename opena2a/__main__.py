@@ -25,6 +25,9 @@ def _host(value):
 
 def main(argv=None):
     args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == 'daemon':
+        from . import cli_daemon
+        return cli_daemon.main(args_list[1:])
     if args_list and args_list[0] == 'models':
         from . import cli_models
         return cli_models.main(args_list[1:])

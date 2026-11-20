@@ -1,4 +1,5 @@
 max_age_minutes = 10
+inactive_poll_minutes = 60
 
 [forecast]
 lookback_hours = 3

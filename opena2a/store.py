@@ -168,6 +168,78 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         'CREATE INDEX outcomes_pool_time ON outcomes(account, pool, started_at)',
     ),
+    (
+        """
+        DELETE FROM quota_observations WHERE rowid IN (
+            SELECT observation_id FROM (
+                SELECT quota_observations.rowid AS observation_id,
+                       row_number() OVER (
+                           PARTITION BY source, account, pool, period, observed_at, resets_at, used_percent
+                           ORDER BY run_id DESC, quota_observations.rowid DESC
+                       ) AS rank
+                FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
+            ) WHERE rank > 1
+        )
+        """,
+        'CREATE INDEX quota_obs_replay ON quota_observations(account, pool, period, observed_at, resets_at, used_percent)',
+        'CREATE INDEX quota_attempts_latest ON quota_runs(source, started_at DESC, id DESC)',
+        'CREATE INDEX quota_obs_run ON quota_observations(run_id)',
+        'CREATE INDEX reset_credits_run ON reset_credits(run_id)',
+    ),
+    (
+        """
+        CREATE TABLE daemon_events (
+            id TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            code TEXT NOT NULL,
+            severity TEXT NOT NULL CHECK (severity IN ('automatic', 'rootorc', 'human')),
+            scope TEXT NOT NULL CHECK (scope IN ('session', 'account', 'local')),
+            scope_key TEXT NOT NULL,
+            runtime_key TEXT,
+            account TEXT,
+            agent TEXT,
+            pool TEXT,
+            period TEXT,
+            resets_at TEXT,
+            evidence TEXT NOT NULL,
+            first_at TEXT NOT NULL,
+            last_at TEXT NOT NULL,
+            closed_at TEXT,
+            close_reason TEXT,
+            human_at TEXT,
+            unused_points REAL,
+            unused_tasks REAL
+        )
+        """,
+        'CREATE UNIQUE INDEX daemon_open_events ON daemon_events(fingerprint) WHERE closed_at IS NULL',
+        'CREATE INDEX daemon_events_closed ON daemon_events(closed_at)',
+        """
+        CREATE TABLE daemon_deliveries (
+            event_id TEXT NOT NULL REFERENCES daemon_events(id) ON DELETE CASCADE,
+            recipient_key TEXT NOT NULL,
+            receipt_id TEXT NOT NULL UNIQUE,
+            mail_at TEXT,
+            mail_status TEXT,
+            nudge_at TEXT,
+            nudge_status TEXT,
+            human_at TEXT,
+            ack_at TEXT,
+            PRIMARY KEY (event_id, recipient_key)
+        )
+        """,
+        """
+        CREATE TABLE daemon_session_health (
+            scope_key TEXT PRIMARY KEY,
+            runtime_key TEXT NOT NULL,
+            last_at TEXT NOT NULL,
+            owner_key TEXT,
+            expected INTEGER NOT NULL,
+            absent_count INTEGER NOT NULL,
+            start_count INTEGER NOT NULL,
+            idle_since TEXT
+        )
+        """,
+    ),
 )
 
 

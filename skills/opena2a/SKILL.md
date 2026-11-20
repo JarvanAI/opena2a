@@ -2,7 +2,8 @@
 name: opena2a
 description: >-
   Use when the caller asks for a local Orca role recommendation, a quota-aware
-  dispatch for a chosen candidate, or a report for that dispatch.
+  dispatch for a chosen candidate, a report for that dispatch, or rootorc
+  handling OpenA2A daemon health and alerts.
 ---
 
 # OpenA2A routing
@@ -10,6 +11,14 @@ description: >-
 - Use rootorc for Human communication and orchestration. Continue in the existing Claude rootorc session.
 - Use suborc for design, review, investigation, research, frontier work, or 3D. A suborc recommendation can include a paired worker with its own candidate ID and quota pool.
 - Use worker for execution. Match the task to its configured kind. Ordinary research of existing information is `investigation`. Scientific research is `research`.
+
+## Rootorc daemon checks
+
+At the start of each rootorc turn, run `opena2a daemon --health --json` once. If the service is enabled and the status is `heartbeat_stale`, report that status and the last heartbeat time to the Human. For a pre-enable drill, report the timestamp from a `once` result as the drill time.
+
+Read alerts in your own Orca Run mailbox or terminal reminder. Once you have seen an alert, record its receipt with `opena2a daemon --ack '<receipt-id>'`. Use the existing Orca reporting flow to communicate how you handled the event.
+
+Both `--health` and `--ack` use the default data directory `~/.local/share/opena2a` under the service's HOME. From an isolated HOME or when inspecting a drill, set `OPENA2A_DATA_DIR` to the absolute data directory used by the service or drill. `--config` selects the TOML file only. Screen-based checks use fixed messages in the visible terminal screen, so a redraw or scroll can hide a message.
 
 ## Choose
 

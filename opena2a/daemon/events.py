@@ -1,0 +1,260 @@
+"""Classify and maintain runtime alert lifecycles using sanitized evidence."""
+
+from dataclasses import dataclass
+from datetime import timedelta
+import hashlib
+import json
+import re
+from uuid import uuid4
+
+from ..quota.accounts import is_account_id
+from ..quota.model import PERIODS, POOLS, valid_percent
+from ..timeutil import format_utc, utc_now
+from .orca import Session
+
+_KEY = re.compile(r'[a-f0-9]{64}')
+_AGENTS = ('antigravity', 'claude', 'codex', 'cursor', 'grok')
+_WAIT = ('trust_wait', 'external_read_wait', 'command_wait')
+_AUTH = ('agy_unauthorized', 'authentication_failed')
+_WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
+_SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
+                  *_WORKER_CODES, 'tab_missing')
+
+
+@dataclass(frozen=True)
+class DetectionRules:
+    startup_minutes: int = 10
+    idle_minutes: int = 15
+    max_age_minutes: int = 10
+
+
+@dataclass(frozen=True)
+class Event:
+    id: str
+    code: str
+    severity: str
+    scope: str
+    scope_key: str
+    evidence: str
+    first_at: str
+    last_at: str
+    account: str | None = None
+    agent: str | None = None
+    pool: str | None = None
+    period: str | None = None
+    resets_at: str | None = None
+    owner: str | None = None
+    unused_points: float | None = None
+    unused_tasks: float | None = None
+
+
+def _digest(*parts):
+    return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()
+
+
+def _private_key(value):
+    return isinstance(value, str) and _KEY.fullmatch(value) is not None
+
+
+def _event(row):
+    return Event(row['id'], row['code'], row['severity'], row['scope'], row['scope_key'],
+                 row['evidence'], row['first_at'], row['last_at'], row['account'], row['agent'],
+                 row['pool'], row['period'], row['resets_at'], row['owner_key'],
+                 row['unused_points'], row['unused_tasks'])
+
+
+def _open(conn, code, scope, key, evidence, now, *, severity='rootorc', runtime=None,
+          account=None, agent=None, pool=None, period=None, resets_at=None, unused_points=None, unused_tasks=None):
+    signature = _digest(code, scope, key)
+    conn.execute("""
+        INSERT INTO daemon_events (
+            id, fingerprint, code, severity, scope, scope_key, runtime_key,
+            account, agent, pool, period, resets_at, evidence, first_at, last_at, unused_points, unused_tasks
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(fingerprint) WHERE closed_at IS NULL DO UPDATE SET
+            last_at = max(last_at, excluded.last_at), evidence = excluded.evidence,
+            unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks
+    """, ('evt_' + uuid4().hex, signature, code, severity, scope, key, runtime,
+          account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks))
+
+
+def _close(conn, scope, key, code, now, reason):
+    conn.execute("""
+        UPDATE daemon_events SET closed_at = ?, close_reason = ?
+        WHERE scope = ? AND scope_key = ? AND code = ? AND closed_at IS NULL AND last_at <= ?
+    """, (now, reason, scope, key, code, now))
+
+
+def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
+    state = conn.execute('SELECT * FROM daemon_session_health WHERE scope_key = ?', (item.key,)).fetchone()
+    if state and now < state['last_at']:
+        return
+    if item.done:
+        for code in _SESSION_CODES:
+            _close(conn, 'session', item.key, code, now, 'done')
+        conn.execute('DELETE FROM daemon_session_health WHERE scope_key = ?', (item.key,))
+        return
+
+    owner = item.owner if _private_key(item.owner) else state['owner_key'] if state else None
+    expected = item.expected or bool(state and state['expected'])
+    new_tick = state is None or now > state['last_at']
+    absent = (state['absent_count'] if state else 0) + int(new_tick) if item.absent and complete else 0
+    waiting = item.waiting is True or any(code in item.markers for code in _WAIT)
+    idle = item.dispatched and item.state == 'idle' and item.live is True and item.waiting is False and not waiting
+    idle_since = (state['idle_since'] or now) if state and idle else now if idle else None
+    progressing = item.last_progress_at and item.started_at and item.last_progress_at > item.started_at
+    start_unknown = (
+        item.dispatched and item.live is True and item.state in ('start_unknown', 'turn_start_unobserved')
+        and not waiting and not progressing and item.started_at is not None
+        and utc_now(now) - utc_now(item.started_at) >= timedelta(minutes=rules.startup_minutes)
+    )
+    start_count = (state['start_count'] if state else 0) + int(new_tick) if start_unknown else 0
+    conn.execute("""
+        INSERT INTO daemon_session_health VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scope_key) DO UPDATE SET last_at = excluded.last_at, owner_key = excluded.owner_key,
+            expected = excluded.expected, absent_count = excluded.absent_count,
+            start_count = excluded.start_count, idle_since = excluded.idle_since
+    """, (item.key, runtime, now, owner, expected, absent, start_count, idle_since))
+
+    def signal(code, active, proof, recovered=False):
+        if active:
+            _open(conn, code, 'session', item.key, proof if owner else 'owner_unknown', now,
+                  runtime=runtime, agent=item.agent if item.agent in _AGENTS else None)
+        elif recovered:
+            _close(conn, 'session', item.key, code, now, 'recovered')
+
+    signal('tab_missing', expected and absent >= 2, 'runtime_census', item.live is True)
+    if item.absent:
+        return
+    signal('confirmation_wait', waiting, next((code for code in _WAIT if code in item.markers), 'agent_wait'),
+           item.waiting is False and not waiting)
+    if item.dispatched:
+        signal('start_unconfirmed', start_count >= 2, 'launch_state',
+               bool(progressing or waiting or item.state == 'running'))
+        signal('idle', idle_since is not None and utc_now(now) - utc_now(idle_since) > timedelta(minutes=rules.idle_minutes),
+               'activity_state', waiting or item.state == 'running')
+        signal('stalled', item.live is True and item.state == 'stalled' and not waiting,
+               'structured_stall', waiting or (item.state == 'running' and bool(progressing)))
+    else:
+        for code in _WORKER_CODES:
+            _close(conn, 'session', item.key, code, now, 'not_dispatched')
+    for code in _AUTH:
+        matches = code in item.markers and item.screen_known
+        signal(code, matches, 'terminal_marker', item.screen_known and not matches and item.state == 'running')
+
+    stopped = item.stop_reason in ('finished', 'exited', 'lost')
+    limited = stopped and item.agent == 'antigravity' and 'agy_quota_limit' in item.markers and item.screen_known
+    signal('quota_limit', limited and not merged, 'terminal_marker',
+           bool(merged or item.live is True and item.state == 'running' and item.screen_known))
+    signal('ended_without_report', stopped and not limited, 'stop_without_worker_done',
+           limited or item.live is True and item.state == 'running')
+
+
+def _window(row, now, active, rules):
+    identity = active.get(row.agent)
+    if (row.agent not in _AGENTS or not is_account_id(row.account)
+            or row.pool not in POOLS or row.period not in PERIODS
+            or identity is None or identity.status != 'known' or identity.account != row.account
+            or row.flags or row.status not in ('ok', 'authentication_failed')
+            or row.observed_at is None or row.resets_at is None):
+        return None
+    try:
+        current, observed, resets = utc_now(now), utc_now(row.observed_at), utc_now(row.resets_at)
+        if not timedelta() <= current - observed <= timedelta(minutes=rules.max_age_minutes) or resets <= current:
+            return None
+    except (ValueError, TypeError, OverflowError):
+        return None
+    reset = format_utc(resets)
+    return _digest(row.account, row.pool, row.period, reset), reset
+
+
+def _account_signals(conn, rows, credits, active, now, rules):
+    conn.execute("""
+        UPDATE daemon_events SET closed_at = ?, close_reason = 'window_reset'
+        WHERE scope = 'account' AND resets_at <= ? AND closed_at IS NULL
+    """, (now, now))
+    limited = []
+    for row in rows:
+        window = _window(row, now, active, rules)
+        if window is None:
+            continue
+        key, reset = window
+        if row.status == 'authentication_failed':
+            _open(conn, 'authentication_failed', 'account', key, 'explicit_account_source_code', now,
+                  account=row.account, agent=row.agent, pool=row.pool, period=row.period, resets_at=reset)
+            continue
+        if not valid_percent(row.used_percent):
+            continue
+        _close(conn, 'account', key, 'authentication_failed', now, 'account_recovered')
+        if row.used_percent < 100:
+            _close(conn, 'account', key, 'quota_limit', now, 'account_recovered')
+            _close(conn, 'account', key, 'reset_card_available', now, 'account_recovered')
+            continue
+        _open(conn, 'quota_limit', 'account', key, 'fresh_quota', now, account=row.account,
+              agent=row.agent, pool=row.pool, period=row.period, resets_at=reset)
+        limited.append(row)
+        if any(credit.account == row.account and credit.available > 0
+               and utc_now(credit.observed_at) >= utc_now(now) - timedelta(minutes=rules.max_age_minutes)
+               and any(expiry > now for expiry in credit.expiries) for credit in credits):
+            _open(conn, 'reset_card_available', 'account', key, 'verified_reset_credit', now,
+                  severity='human', account=row.account, agent=row.agent, pool=row.pool,
+                  period=row.period, resets_at=reset)
+    return limited
+
+
+def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=None, credits=(),
+                  unused_windows=()) -> list[Event]:
+    now = format_utc(now)
+    runtime = snapshot.scope if _private_key(snapshot.scope) else None
+    active = active_accounts or {}
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        limited = _account_signals(conn, quota_rows, credits, active, now, rules)
+        for evidence in unused_windows:
+            row = evidence.row
+            points = evidence.prediction.unused_at_reset
+            if (row is None or evidence.status != 'ok' or evidence.prediction.status != 'lasts_to_reset'
+                    or not valid_percent(points) or points <= 0):
+                continue
+            window = _window(row, now, active, rules)
+            if window is None:
+                continue
+            key, reset = window
+            _open(conn, 'unused_quota_at_reset', 'account', key, 'limiting_reset_near', now,
+                  account=row.account, agent=row.agent, pool=row.pool, period=row.period, resets_at=reset,
+                  unused_points=points, unused_tasks=evidence.unused_tasks_at_reset)
+        if runtime is not None:
+            seen = set()
+            for session in snapshot.sessions:
+                if session.scope != runtime or not _private_key(session.key):
+                    continue
+                seen.add(session.key)
+                affected = (session.home == 'default' and len([
+                    row for row in limited if row.agent == session.agent and row.pool in session.pools
+                ]) == 1)
+                _session_signals(conn, session, now, rules, runtime, complete=snapshot.complete, merged=affected)
+            for missing in conn.execute("""
+                SELECT scope_key, expected FROM daemon_session_health WHERE runtime_key = ?
+            """, (runtime,)).fetchall():
+                if missing['scope_key'] not in seen:
+                    _session_signals(conn, Session(missing['scope_key'], None, absent=True),
+                                     now, rules, runtime, complete=snapshot.complete)
+        result = conn.execute("""
+            SELECT e.*, health.owner_key FROM daemon_events AS e
+            LEFT JOIN daemon_session_health AS health ON scope = 'session' AND health.scope_key = e.scope_key
+            WHERE closed_at IS NULL AND (scope <> 'session' OR e.runtime_key = ?)
+            ORDER BY first_at, code, id
+        """, (runtime,)).fetchall()
+    return [_event(row) for row in result]
+
+
+def prune_closed_events(conn, *, now, retention_days=45) -> int:
+    cutoff = format_utc(utc_now(now) - timedelta(days=retention_days))
+    with conn:
+        count = conn.execute('DELETE FROM daemon_events WHERE closed_at < ?', (cutoff,)).rowcount
+        conn.execute("""
+            DELETE FROM daemon_session_health WHERE last_at < ? AND NOT EXISTS (
+                SELECT 1 FROM daemon_events WHERE scope = 'session' AND daemon_events.scope_key = daemon_session_health.scope_key
+            )
+        """, (cutoff,))
+    return count
