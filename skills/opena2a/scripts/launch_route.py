@@ -4,12 +4,23 @@
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
 import sys
 
 try:
+    try:
+        import opena2a
+    except ModuleNotFoundError as error:
+        if error.name != 'opena2a':
+            raise
+        # The installed Skill can link to <repo>/skills/opena2a/scripts.
+        parents = Path(__file__).resolve().parents
+        if len(parents) < 4:
+            raise
+        sys.path.insert(0, str(parents[3]))
     from opena2a.cli_recommend import FixedErrorParser, print_route_error
     from opena2a.quota.accounts import AccountError, load_accounts
     from opena2a.quota.collect import latest_active, orca_command
@@ -19,7 +30,7 @@ try:
     from opena2a.router.rules import RouteRulesError
     from opena2a.store import StoreError, open_db
     from opena2a.timeutil import format_utc
-except ImportError:
+except (ImportError, OSError):
     print('launch_opena2a_missing', file=sys.stderr)
     raise SystemExit(2) from None
 

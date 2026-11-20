@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -362,8 +363,24 @@ class CliRecommendTests(unittest.TestCase):
             "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
         ])
 
-    def test_launch_script_reports_missing_package_without_traceback(self):
+    def test_launch_script_falls_back_to_repo_root(self):
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        skill = outside / 'opena2a'
+        skill.symlink_to(LAUNCH_SCRIPT.parents[1], target_is_directory=True)
         proc = subprocess.run(
-            [sys.executable, '-I', '-S', str(LAUNCH_SCRIPT)], capture_output=True, text=True, check=False,
+            [sys.executable, '-I', '-S', str(skill / 'scripts' / LAUNCH_SCRIPT.name), '--help'],
+            cwd=outside, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((proc.returncode, proc.stderr), (0, ''))
+        self.assertIn('--route-id', proc.stdout)
+
+    def test_launch_script_reports_missing_package_without_traceback(self):
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = outside / 'skills' / 'opena2a' / 'scripts' / LAUNCH_SCRIPT.name
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(LAUNCH_SCRIPT, script)
+        proc = subprocess.run(
+            [sys.executable, '-I', '-S', str(script), '--help'], cwd=outside,
+            capture_output=True, text=True, check=False,
         )
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, '', 'launch_opena2a_missing\n'))

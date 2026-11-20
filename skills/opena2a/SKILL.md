@@ -13,7 +13,7 @@ description: >-
 
 ## Choose
 
-Run one recommendation for the requested role and task. Use the specialty tag only when the task requires it.
+Use the globally installed `opena2a` command for `recommend` and `report`. Run one recommendation for the requested role and task. Use the specialty tag only when the task requires it.
 
 ```sh
 opena2a recommend --role suborc --task design --json
@@ -27,7 +27,7 @@ An empty primary includes exclusion reasons. For an unavailable frontier candida
 
 Use `orca orchestration run-current` to check the caller's Run binding before dispatching. If there is no binding, create a Run for the confirmed work in the same Orca runtime.
 
-Run the script from a terminal in the intended Orca runtime using the Python interpreter that has OpenA2A installed. On Linux, make `orca-ide` available on PATH or set `ORCA_CLI_COMMAND` to the intended Orca executable.
+Run the script from a terminal in the intended Orca runtime with Python 3.11 or newer. If that Python cannot import OpenA2A, the script follows the installed Skill's symlink to load it from the checkout. On Linux, make `orca-ide` available on PATH or set `ORCA_CLI_COMMAND` to the intended Orca executable.
 
 The launch script checks the cached activation for Codex and default-HOME agy. Run the start report without `--cached` so stale sources can refresh. If the account may have switched since the latest observation, run `opena2a quota refresh` first and confirm the account before dispatch.
 
@@ -36,7 +36,7 @@ The launch script checks the cached activation for Codex and default-HOME agy. R
 1. Complete startup, login, and directory trust for the isolated HOME in a temporary terminal, then close that terminal. Run the shared script to create the work terminal and confirm the returned handle and readiness in Orca. The script resolves the profile locally and starts agy with permission prompts disabled, matching Orca's native worker startup.
 
    ```sh
-   python ~/.agents/skills/opena2a/scripts/launch_route.py \
+   python3 ~/.agents/skills/opena2a/scripts/launch_route.py \
      --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
      --worktree '<worktree>' --spec-file '<task-file>'
    ```
@@ -50,7 +50,7 @@ The launch script checks the cached activation for Codex and default-HOME agy. R
 3. Run the script again with the confirmed terminal handle and check the Orca dispatch receipt. If reusing an existing isolated terminal, confirm its account and model.
 
    ```sh
-   python ~/.agents/skills/opena2a/scripts/launch_route.py \
+   python3 ~/.agents/skills/opena2a/scripts/launch_route.py \
      --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
      --worktree '<worktree>' --spec-file '<task-file>' --terminal '<handle>'
    ```
@@ -61,7 +61,7 @@ Record start immediately before dispatch and run the script once. Check the disp
 
 ```sh
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
-python ~/.agents/skills/opena2a/scripts/launch_route.py \
+python3 ~/.agents/skills/opena2a/scripts/launch_route.py \
   --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
   --worktree '<worktree>' --spec-file '<task-file>'
 ```
