@@ -148,8 +148,8 @@ def _collect_source(source, accounts, runner, now, home, active, max_age_minutes
 def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> None:
     with conn:
         run = conn.execute(
-            'INSERT INTO quota_runs(source, started_at, ok, error, observation_count) VALUES (?, ?, ?, ?, ?)',
-            (source, now, error is None, error, len(parsed.observations)),
+            'INSERT INTO quota_runs(source, started_at, ok, error, observation_count, warnings) VALUES (?, ?, ?, ?, ?, ?)',
+            (source, now, error is None, error, len(parsed.observations), json.dumps(parsed.warnings)),
         ).lastrowid
         conn.executemany(
             'INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -245,16 +245,12 @@ def latest_credits(conn) -> list[ResetCredits]:
     ]
 
 
-def needs_refresh(
-    conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10,
-) -> bool:
+def needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool:
     now = format_utc(now)
     newest = dict(conn.execute("""
-        SELECT account, max(observed_at) FROM quota_observations
-        JOIN quota_runs ON quota_runs.id = run_id
-        WHERE quota_runs.ok = 1 GROUP BY account
+        SELECT source, max(started_at) FROM quota_runs GROUP BY source
     """))
     return any(
-        a.id not in newest or _age_minutes(newest[a.id], now) > max_age_minutes
-        for a in accounts if a.tracked
+        source not in newest or _age_minutes(newest[source], now) > max_age_minutes
+        for source in SOURCES
     )

@@ -128,6 +128,9 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        "ALTER TABLE quota_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'",
+    ),
 )
 
 

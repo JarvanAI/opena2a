@@ -1,4 +1,5 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import timedelta
 import io
 import json
 import os
@@ -8,8 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.__main__ import main
-from opena2a.quota.collect import collect_quota
+from opena2a.quota.collect import SOURCES, collect_quota
 from opena2a.runner import CommandError
+from opena2a.store import open_db
+from opena2a.timeutil import format_utc, utc_now
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'quota'
 
@@ -56,6 +59,13 @@ class CliQuotaTests(unittest.TestCase):
         self.assertEqual([r['status'] for r in json.loads(out)['rows']], ['no_data', 'no_data'])
 
     def test_show_refreshes_when_stale(self):
+        now = utc_now()
+        with closing(open_db()) as conn, conn:
+            conn.executemany(
+                'INSERT INTO quota_runs(source, started_at, ok) VALUES (?, ?, 1)',
+                ((source, format_utc(now - timedelta(minutes=11 if source == 'agy-auth' else 5)))
+                 for source in SOURCES),
+            )
         with (
             patch('opena2a.cli_quota.collect_quota', wraps=collect_quota) as collect,
             patch('opena2a.cli_quota.run_command', side_effect=CommandError('timeout')),
@@ -64,7 +74,35 @@ class CliQuotaTests(unittest.TestCase):
         collect.assert_called_once()
         self.assertIn('refreshing quota (older than 10 minutes)', err)
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)['sources']['agy-auth']['error'], 'timeout')
+        sources = json.loads(out)['sources']
+        self.assertEqual(set(sources), set(SOURCES))
+        self.assertEqual(sources['agy-auth']['error'], 'timeout')
+        self.assertTrue(all(source['at'] >= format_utc(now) for source in sources.values()))
+
+    def test_show_cached_prints_stored_warnings(self):
+        self.write_accounts(
+            '[[account]]\nid = "<grok-a>"\nagent = "grok"\ngrok_account = "fixture-a"\n'
+            '[[account]]\nid = "<grok-b>"\nagent = "grok"\ngrok_account = "fixture-b"\n'
+        )
+        with patch('opena2a.cli_quota.run_command', return_value='{"activeAccountId":"fixture-b"}'):
+            self.assertEqual(self.invoke('refresh', '--source', 'grok-switch')[0], 0)
+        with patch('opena2a.cli_quota.run_command', return_value='{"activeAccountId":"fixture-a"}'):
+            self.assertEqual(self.invoke('refresh', '--source', 'grok-switch')[0], 0)
+
+        expected = 'grok_inactive_untracked:<grok-b>'
+        with patch('opena2a.cli_quota.run_command', side_effect=AssertionError('command executed')):
+            code, out, err = self.invoke('show', '--cached', '--json')
+            text_code, _, text_err = self.invoke('show', '--cached')
+        self.assertEqual((code, err, text_code), (0, '', 0))
+        self.assertEqual(json.loads(out)['warnings'], [expected])
+        self.assertIn(f'warning: {expected}\n', text_err)
+
+    def test_show_text_prints_failed_sources(self):
+        with patch('opena2a.cli_quota.run_command', side_effect=CommandError('timeout')):
+            self.invoke('refresh', '--source', 'agy-auth')
+        code, _, err = self.invoke('show', '--cached')
+        self.assertEqual(code, 0)
+        self.assertIn('warning: source_agy_auth_timeout\n', err)
 
     def test_missing_accounts_exits_2(self):
         (self.config / 'accounts.toml').unlink()

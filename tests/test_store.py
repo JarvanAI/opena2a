@@ -176,7 +176,8 @@ class StoreTests(unittest.TestCase):
             self.assertIsNone(read_secret('K_EMPTY'))
 
     def test_migration_2_creates_tables(self):
-        conn = open_db()
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:2]):
+            conn = open_db()
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
         tables = {row['name'] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -194,13 +195,31 @@ class StoreTests(unittest.TestCase):
             conn.close()
         conn = open_db()
         self.addCleanup(conn.close)
-        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], len(MIGRATIONS))
         self.assertEqual(conn.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0], 1)
         conn.execute("INSERT INTO quota_runs (source, started_at, ok) VALUES ('orca', '2026-11-20T00:00:00Z', 1)")
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute(
                 "INSERT INTO quota_observations VALUES (1, '<a>', 'codex', 'default', 'daily', 1.0, NULL, 'x')"
             )
+
+    def test_migration_3_adds_warnings_and_keeps_data(self):
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:2]):
+            with contextlib.closing(open_db()) as conn, conn:
+                run = conn.execute(
+                    "INSERT INTO quota_runs (source, started_at, ok) VALUES ('orca', '2026-09-09T12:00:00Z', 1)",
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO quota_observations VALUES (?, '<a>', 'codex', 'default', 'weekly', 40, NULL, 'x')",
+                    (run,),
+                )
+        conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 3)
+        row = conn.execute(
+            'SELECT source, warnings, account, used_percent FROM quota_runs JOIN quota_observations ON id = run_id',
+        ).fetchone()
+        self.assertEqual(tuple(row), ('orca', '[]', '<a>', 40))
 
 
 if __name__ == '__main__':

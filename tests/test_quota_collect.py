@@ -121,16 +121,36 @@ class CollectTests(unittest.TestCase):
         row, = collect.latest_quota(self.conn, [CODEX], NOW)
         self.assertEqual(row.age_minutes, 20)
         self.assertEqual(row.flags, ('stale', 'reset_passed'))
-        self.assertTrue(collect.needs_refresh(self.conn, [CODEX], NOW))
-        self.observe('orca', '2026-09-09T11:50:00Z', 40)
-        self.assertFalse(collect.needs_refresh(self.conn, [CODEX], NOW))
 
     def test_untracked_and_no_data_rows(self):
         self.observe('orca', '2026-09-09T11:55:00Z', 30)
         rows = collect.latest_quota(self.conn, [replace(CODEX, tracked=False), CODEX_B], NOW)
         self.assertEqual([row.status for row in rows], ['untracked', 'no_data'])
         self.assertTrue(all(row.used_percent is None for row in rows))
-        self.assertTrue(collect.needs_refresh(self.conn, [CODEX, CODEX_B], NOW))
+
+    def record_runs(self, sources, started_at, *, ok=True):
+        with self.conn:
+            self.conn.executemany(
+                'INSERT INTO quota_runs(source, started_at, ok, error) VALUES (?, ?, ?, ?)',
+                ((source, started_at, ok, None if ok else 'timeout') for source in sources),
+            )
+
+    def test_needs_refresh_ignores_accounts_without_observations(self):
+        self.record_runs(collect.SOURCES, '2026-09-09T11:55:00Z')
+        row, = collect.latest_quota(self.conn, [CODEX], NOW)
+        self.assertEqual(row.status, 'no_data')
+        self.assertFalse(collect.needs_refresh(self.conn, now=NOW))
+
+    def test_needs_refresh_when_one_source_is_stale(self):
+        self.record_runs(collect.SOURCES, '2026-09-09T11:49:00Z')
+        self.record_runs(['orca'], '2026-09-09T11:55:00Z')
+        self.assertTrue(collect.needs_refresh(self.conn, now=NOW))
+        self.record_runs(collect.SOURCES, '2026-09-09T11:50:00Z')
+        self.assertFalse(collect.needs_refresh(self.conn, now=NOW))
+
+    def test_needs_refresh_counts_failed_runs_as_attempted(self):
+        self.record_runs(collect.SOURCES, '2026-09-09T11:55:00Z', ok=False)
+        self.assertFalse(collect.needs_refresh(self.conn, now=NOW))
 
     def test_orca_command_never_bare_orca_on_linux(self):
         self.orca_patch.stop()
