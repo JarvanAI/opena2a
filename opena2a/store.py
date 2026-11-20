@@ -324,6 +324,10 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         'CREATE INDEX daemon_authorizations_event ON daemon_authorizations(event_id, operation, id DESC)',
     ),
+    (
+        'ALTER TABLE daemon_events ADD COLUMN session_ref TEXT',
+        'ALTER TABLE daemon_session_health ADD COLUMN session_ref TEXT',
+    ),
 )
 
 

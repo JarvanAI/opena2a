@@ -24,7 +24,7 @@ from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..timeutil import format_utc, utc_now
 from .orca import (
     RuntimeReader, _activity, _endpoint, _identifier, _object, _registry_owners, _same_endpoint, _wait,
-    match_screen, read_directory,
+    match_screen, read_directory, session_reference,
 )
 
 _RECEIPT = re.compile(r'receipt_[a-f0-9]{32}')
@@ -326,6 +326,9 @@ class HumanChannel:
             record.update(stage=event.delivery_stage, disposition=event.disposition_code)
         if is_account_id(event.account):
             record['account'] = event.account
+        references = session_reference(event.session_ref) if event.scope == 'session' else {}
+        record.update(references)
+        reference_lines = _reference_lines(references)
         if self.mode == 'feishu':
             if not _valid(_RECEIPT, receipt):
                 return 'write_failed'
@@ -333,10 +336,11 @@ class HumanChannel:
             record.update(receipt_id=receipt, ack_command=command)
             scope = record.get('account', f'<{record["scope"]}>')
             codes = ' '.join(code for code in (event.code, record.get('disposition')) if code)
-            if _post_feishu(f'{scope} {codes} {receipt}\n{command}'):
+            if _post_feishu(f'{scope} {codes} {receipt}\n{reference_lines}{command}'):
                 return 'recorded'
             return 'write_failed' if self._record(record) == 'write_failed' else FEISHU_FAILED
-        return self._publish(record, _TITLE, event.id)
+        message = (event.id + '\n' + reference_lines).rstrip()
+        return self._publish(record, _TITLE, message)
 
     def summary(self, record):
         if not _valid_summary(record):
@@ -420,6 +424,10 @@ def _valid_summary(record):
     return all(type(record[key]) is int and record[key] >= 0 for key in counts)
 
 
+def _reference_lines(references):
+    return ''.join(f'{key} {value}\n' for key, value in references.items())
+
+
 def _body(event, receipt, *, detail=False):
     if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code) or not _valid(_RECEIPT, receipt):
         raise CommandError('delivery_invalid')
@@ -435,7 +443,8 @@ def _body(event, receipt, *, detail=False):
         estimate = f'about {event.unused_tasks:.1f} tasks' if event.unused_tasks is not None else 'task estimate unavailable'
         body += f'. {event.pool} {event.period} resets in about {remaining} min, {event.unused_points:.1f} points forecast unused, {estimate}.'
     if detail:
-        body += f'\nAfter reading, run opena2a daemon --ack {receipt}'
+        references = session_reference(event.session_ref) if event.scope == 'session' else {}
+        body += f'\n{_reference_lines(references)}After reading, run opena2a daemon --ack {receipt}'
     return body
 
 

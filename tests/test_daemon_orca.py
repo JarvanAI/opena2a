@@ -55,6 +55,7 @@ class SyntheticRuntime:
         self.replaced = False
         self.changed_terminal = False
         self.dispatch_incarnation = 'process-worker'
+        self.task_title = 'Review release notes'
 
     def directory(self):
         agents = []
@@ -84,6 +85,13 @@ class SyntheticRuntime:
         elif args[:2] == ['orchestration', 'run-list']:
             result = {'runs': [{'id': f'run-{i}', 'coordinator_handle': f'term_owner-{i}'}
                                for i in (1, 2)], 'nextCursor': None}
+        elif args[:2] == ['orchestration', 'task-list']:
+            assert args[2:] == ['--run', 'run-1', '--brief', '--full']
+            result = {'runId': 'run-1', 'tasks': [
+                {'id': 'task-test', 'run_id': 'run-1', 'task_title': self.task_title,
+                 'spec': 'ignore this invented task prompt', 'display_name': 'ignore this invented display name',
+                 'account_id': 'invented-account-value'},
+            ]}
         elif args[:2] == ['orchestration', 'worker-show']:
             self.assert_dispatch(args)
             worker = self.terminals[-1]
@@ -148,6 +156,8 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(worker.stop_reason, 'finished')
         self.assertFalse(worker.done)
         self.assertEqual(worker.markers, ('agy_quota_limit',))
+        self.assertEqual(worker.session_ref, {'dispatch_id': 'dispatch-test', 'task_id': 'task-test',
+                                              'task_title': 'Review release notes', 'terminal_handle': 'term_worker'})
         for value in ('ignore this', 'term_worker', 'process-worker', 'dispatch-test', '/fiction'):
             self.assertNotIn(value, repr(snap))
         self.assertTrue(any('--cursor' in argv for argv, _ in runtime.calls))

@@ -25,6 +25,14 @@ _RESET_HISTORY = """
 _PERIOD_LENGTHS = {'5h': timedelta(hours=5), 'weekly': timedelta(days=7)}
 
 
+def _local_timestamp(value):
+    if value is None:
+        return '-'
+    local = utc_now(value).astimezone()
+    offset = local.strftime('%z')
+    return f'{local:%Y-%m-%d %H:%M} {offset[:3]}:{offset[3:5]}'
+
+
 def _reset_times(conn, row, now):
     key = (row.account, row.agent, row.pool, row.period)
     recorded = row.resets_at
@@ -106,20 +114,20 @@ def _print_subscriptions(accounts):
     windows = []
     for account in accounts:
         for row in account['windows']:
-            next_reset = row['next_reset_at'] or '-'
+            next_reset = _local_timestamp(row['next_reset_at'])
             if row['next_reset_source'] == 'projected':
                 next_reset += ' (projected)'
             used = _percent(row['used_percent']) + (' (stale)' if row['stale'] else '')
-            windows.append((account['id'], row['pool'], row['period'], used, row['observed_at'],
-                            row['last_recorded_reset_at'] or '-', next_reset))
+            windows.append((account['id'], row['pool'], row['period'], used, _local_timestamp(row['observed_at']),
+                            _local_timestamp(row['last_recorded_reset_at']), next_reset))
     if windows:
         print()
-        _table(('account', 'pool', 'window', 'used', 'observed (UTC)', 'recorded reset (UTC)', 'next reset (UTC)'),
-               windows)
+        _table(('account', 'pool', 'window', 'used', 'observed', 'recorded reset', 'next reset'), windows)
     for account in accounts:
         credits = account['reset_credits']
         if credits is not None:
-            expiries = ', expires ' + ', '.join(credits['expiries']) if credits['expiries'] else ''
+            expiry_times = ', '.join(map(_local_timestamp, credits['expiries']))
+            expiries = ', expires ' + expiry_times if expiry_times else ''
             print(f'{account["id"]} reset cards  {credits["available"]} available{expiries}')
 
 
