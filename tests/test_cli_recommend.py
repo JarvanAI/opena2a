@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,6 +68,10 @@ class CliRecommendTests(unittest.TestCase):
         (self.config / 'accounts.toml').write_text(CONFIG, encoding='utf-8')
         (self.config / 'labels.toml').write_text(LABELS, encoding='utf-8')
         (self.config / 'advice.toml').write_text(f'[[advice]]\nid = "A-01"\ntext = "{SECRET}"\n')
+        unexpected_collect = self.enterContext(patch.object(
+            cli_recommend, 'collect_quota', side_effect=AssertionError('use a fixture for quota collection'),
+        ))
+        self.addCleanup(unexpected_collect.assert_not_called)
         self.conn = self.enterContext(contextlib.closing(open_db()))
         self.clock = NOW
 
@@ -171,7 +176,6 @@ class CliRecommendTests(unittest.TestCase):
         for payload in row:
             self.assertEqual(json.loads(payload)[0]['flags'], ['stale'])
 
-    def test_report_refresh_failure_warns_and_records_outcome(self):
     def test_report_skips_refresh_for_duplicate_or_missing_start(self):
         self.prepare()
         route = self.read_route()
@@ -221,6 +225,7 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(next_route['primary']['quota']['open_outcome_count'], 1)
         self.assertNotIn(f'open_outcome_stale:{ACCOUNT}', next_route['warnings'])
 
+    def test_report_refresh_failure_warns_and_records_outcome(self):
         self.prepare()
         self.observation(self.conn, 'weekly', NOW, 32, source='orca')
         self.observation(self.conn, '5h', NOW, 14)
@@ -343,3 +348,22 @@ class CliRecommendTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         for marker in (PROFILE, SOURCE_ID, SECRET, '/fixture private task'):
             self.assertNotIn(marker, out.getvalue() + err.getvalue())
+
+    def test_text_agyw_launch_puts_command_on_its_own_line(self):
+        self.prepare()
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
+        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        self.assertEqual((code, err), (0, ''))
+        steps = [line.strip() for line in out.splitlines()
+                 if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
+        self.assertEqual(steps, [
+            "orca terminal create --worktree '<worktree>' --json \\",
+            '--command "agyw exec \'<agyw-profile>\' --dangerously-skip-permissions --model gemini-4-neon-high"',
+            "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
+        ])
+
+    def test_launch_script_reports_missing_package_without_traceback(self):
+        proc = subprocess.run(
+            [sys.executable, '-I', '-S', str(LAUNCH_SCRIPT)], capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, '', 'launch_opena2a_missing\n'))

@@ -98,13 +98,15 @@ opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase s
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase finish --status completed
 ```
 
-Record start before dispatch and finish after it settles. Both phases refresh stale quota sources once by default. Add `--cached` to use the existing readings. A paired worker has its own candidate ID and reports.
+Record start before dispatch and finish after it settles. If launch fails or you abandon it after recording start, report finish with `--status cancelled`. Each new phase refreshes stale quota sources once by default. Add `--cached` to use the existing readings. A paired worker has its own candidate ID and reports.
 
-Install OpenA2A with Python 3.11 or newer, then copy the Skill from the repository. Agents that use another Skills directory can link to this shared directory. The Skill explains how to confirm and launch a candidate from Orca. [OpenA2A Skill](skills/opena2a/SKILL.md)
+On Linux, launching from the Skill requires `orca-ide` on PATH or `ORCA_CLI_COMMAND` set to the intended Orca executable. The script checks the activation cache for Codex and default-HOME agy. To confirm the account before launching, run the start report without `--cached` to refresh stale sources, or run `opena2a quota refresh` first if the account may have changed since the latest observation.
+
+Install OpenA2A with Python 3.11 or newer. Run the launch script with the Python interpreter that has OpenA2A installed. From the repository root, link the shared Skill into your agents' Skills directory. Move any existing copied Skill to the trash before creating the link. [OpenA2A Skill](skills/opena2a/SKILL.md)
 
 ```sh
 mkdir -p ~/.agents/skills
-cp -R skills/opena2a ~/.agents/skills/
+ln -s "$PWD/skills/opena2a" ~/.agents/skills/opena2a
 ```
 
 ---

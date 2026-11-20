@@ -9,15 +9,19 @@ import sqlite3
 import subprocess
 import sys
 
-from opena2a.cli_recommend import FixedErrorParser, _print_error
-from opena2a.quota.accounts import AccountError, load_accounts
-from opena2a.quota.collect import latest_active, orca_command
-from opena2a.quota.forecast import load_quota_rules
-from opena2a.router.launch import LaunchError, LaunchSpec, launch_argv
-from opena2a.router.records import ReportError, lookup_candidate
-from opena2a.router.rules import RouteRulesError
-from opena2a.store import StoreError, open_db
-from opena2a.timeutil import format_utc
+try:
+    from opena2a.cli_recommend import FixedErrorParser, print_route_error
+    from opena2a.quota.accounts import AccountError, load_accounts
+    from opena2a.quota.collect import latest_active, orca_command
+    from opena2a.quota.forecast import load_quota_rules
+    from opena2a.router.launch import LaunchError, LaunchSpec, launch_argv
+    from opena2a.router.records import ReportError, lookup_candidate
+    from opena2a.router.rules import RouteRulesError
+    from opena2a.store import StoreError, open_db
+    from opena2a.timeutil import format_utc
+except ImportError:
+    print('launch_opena2a_missing', file=sys.stderr)
+    raise SystemExit(2) from None
 
 
 def _handle(value, prefix):
@@ -105,7 +109,7 @@ def main(argv=None):
         return 2
     except (AccountError, RouteRulesError, ReportError, StoreError, sqlite3.Error, OSError,
             ValueError, KeyError, TypeError) as error:
-        return _print_error(error)
+        return print_route_error(error)
 
 
 if __name__ == '__main__':

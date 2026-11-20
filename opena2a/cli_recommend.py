@@ -40,7 +40,7 @@ def _clock() -> tuple[str, date]:
     return format_utc(local), local.date()
 
 
-def _print_error(error: Exception) -> int:
+def print_route_error(error: Exception) -> int:
     for error_type, prefix in ((AccountError, 'accounts_'), (LabelError, 'labels_'), (MappingError, 'mapping_'),
                                (StoreError, 'store_'), (RouteRulesError, ''), (ReportError, '')):
         if isinstance(error, error_type):
@@ -57,7 +57,8 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
     tasks = quota['tasks_remaining']
     capacity = f'{tasks:.1f}' if tasks is not None else 'unknown'
     print(f"{indent}{label} {candidate['candidate_id']} {candidate['agent']} {candidate['account']} "
-          f"{candidate['model']}{effort} [{quota['pool']}, {candidate['posture']}, {capacity} tasks]")
+          f"{candidate['model']}{effort} [{quota['pool']}, {candidate['posture']}, {capacity} tasks, "
+          f"{quota['open_outcome_count']} open outcomes]")
     for window in quota['windows']:
         observed = window['observed_at'] or '—'
         source = window['source'] or '—'
@@ -66,7 +67,13 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
     for entry in candidate['reasons']:
         print(f"{indent}  {entry['rule']} {entry['fact']}")
     for step in candidate['launch']['steps']:
-        print(f'{indent}  {shlex.join(step)}')
+        if candidate['launch']['method'] == 'agyw' and '--command' in step:
+            index = step.index('--command')
+            print(f'{indent}  {shlex.join(step[:index] + step[index + 2:])} \\')
+            # The public template uses validated model tokens and a literal profile placeholder.
+            print(f'{indent}    --command {json.dumps(step[index + 1])}')
+        else:
+            print(f'{indent}  {shlex.join(step)}')
     if not candidate['launch']['steps']:
         print(f"{indent}  {candidate['launch']['method']}")
     if quota['fast_hint']:
@@ -123,7 +130,7 @@ def recommend_main(argv: list[str] | None = None) -> int:
         return 0
     except (AccountError, LabelError, MappingError, StoreError, sqlite3.Error, OSError, ValueError, KeyError,
             TypeError, OverflowError) as error:
-        return _print_error(error)
+        return print_route_error(error)
 
 
 def _report_windows(conn, accounts, rules, now, *, cached):
@@ -196,4 +203,4 @@ def report_main(argv: list[str] | None = None) -> int:
                 print(f'Warning {warning}')
         return 0
     except (AccountError, StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, OverflowError) as error:
-        return _print_error(error)
+        return print_route_error(error)
