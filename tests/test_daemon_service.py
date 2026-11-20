@@ -153,3 +153,43 @@ class ServiceTests(unittest.TestCase):
                 stop.set()
                 thread.join(4)
         self.assertFalse(thread.is_alive())
+
+    def test_cycle_exception_is_recorded_and_loop_continues(self):
+        from opena2a.daemon.service import DaemonConfig, DaemonRules, health, serve
+        states = []
+        attempts = 0
+
+        class ObserveHeartbeat(Event):
+            def wait(stop, timeout=None):
+                status, state = health(self.root, now=NOW)
+                self.assertEqual(status, 0)
+                states.append(state['degraded'])
+                recovered = (len(states) >= 2 and 'quota_collection_failed' in states[-2]
+                             and 'quota_collection_failed' not in states[-1])
+                if recovered or len(states) >= 100:
+                    stop.set()
+                return super().wait(timeout)
+
+        def observe(*args, **kwargs):
+            if not states:
+                raise KeyError('fixture@example.com')
+            return self.snapshot
+
+        def collect(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise KeyError('fixture@example.com')
+            return SimpleNamespace(costs={})
+
+        with (
+            patch('opena2a.daemon.service.observe_runtime', side_effect=observe),
+            patch('opena2a.daemon.service.collect_quota', side_effect=collect),
+        ):
+            serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(poll_seconds=0.01),
+                  quota_rules=self.quota, accounts=[Account('<test>', 'codex', None, None, None, True)],
+                  stop=ObserveHeartbeat(), clock=lambda: NOW)
+        self.assertIn('cycle_failed:invalid_data', states[0])
+        self.assertTrue(any('quota_collection_failed' in state for state in states[1:-1]))
+        self.assertNotIn('quota_collection_failed', states[-1])
+        self.assertNotIn('fixture@example.com', (self.root / 'daemon-health.json').read_text())

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 from threading import Event as StopEvent
 import time
 import tomllib
@@ -34,6 +35,12 @@ _DATA = Path(__file__).resolve().parents[1] / 'data'
 _NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}')
 _RESULT = re.compile(r'(?:(?:exit_-?[0-9]{1,3})|ok|timeout|not_installed|os_error|stopped|no_data|bad_json|'
                      r'output_limit|schema|orca_cli_missing|unknown)')
+_CYCLE_ERRORS = (
+    (sqlite3.Error, 'store_error'),
+    (OSError, 'io_error'),
+    (CommandError, 'command_error'),
+    ((KeyError, TypeError, ValueError), 'invalid_data'),
+)
 _DEGRADED = frozenset({
     'account_home_unknown', 'accounts_missing', 'accounts_invalid', 'catalog_check_failed',
     'daily_maintenance_failed', 'quota_collection_failed', 'orca_budget', 'orca_cli_missing',
@@ -43,7 +50,8 @@ _DEGRADED = frozenset({
     'orca_terminal_incomplete', 'orca_timeout', 'orca_unavailable', 'orca_worker_incomplete', 'orca_worker_scope',
     'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',
     'orca_not_installed', 'orca_os_error', 'registry_owner_conflict', 'registry_unavailable', 'registry_unconfigured',
-    'delivery_degraded', 'cycle_failed',
+    'delivery_degraded', 'cycle_failed', 'cycle_failed:unexpected',
+    *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
     'simulated_mail', 'simulated_human', 'target_unknown', 'owner_unknown', 'recorded', 'desktop_unavailable', 'write_failed',
@@ -418,6 +426,12 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         registry = RegistryConfig(config.directory, config.environment, config.runtime_id, _service_secret(root),
                                   config.recipients)
         state = {'mode': mode, 'degraded': list(initial_codes)}
+
+        def write_heartbeat():
+            payload = _health_payload(state)
+            atomic_private_text(root / 'daemon-health.json', json.dumps(payload))
+            return payload
+
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor:
             def schedule(threshold, now):
                 nonlocal future
@@ -428,20 +442,21 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
             try:
                 while not stop.is_set():
                     iteration = time.monotonic()
-                    now = format_utc(clock())
                     codes = set(initial_codes)
-                    if future is not None and future.done():
-                        try:
-                            batch_result = future.result()
-                            if batch_result is not None:
-                                last_costs = batch_result.costs
-                        except (OSError, sqlite3.Error, CommandError, ValueError):
-                            codes.add('quota_collection_failed')
-                        future = None
-                    state['last_iteration_at'] = now
-                    state['sources'] = _latest_sources(conn)
-                    atomic_private_text(root / 'daemon-health.json', json.dumps(_health_payload(state)))
                     try:
+                        now = format_utc(clock())
+                        state['last_iteration_at'] = now
+                        if future is not None and future.done():
+                            try:
+                                batch_result = future.result()
+                                if batch_result is not None:
+                                    last_costs = batch_result.costs
+                            except Exception:
+                                codes.add('quota_collection_failed')
+                            finally:
+                                future = None
+                        state['sources'] = _latest_sources(conn)
+                        write_heartbeat()
                         codes.update(maintain(conn, root, registry.secret, accounts, now, rules, quota_rules))
                         cycle = run_cycle(conn, root=root, registry=registry, accounts=accounts, rules=rules,
                                           quota_rules=quota_rules, now=now, runner=managed, transport=transport,
@@ -454,17 +469,24 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                             last_costs = cycle.costs
                         state.update(orca_activity=cycle.snapshot.activity, collection_due=cycle.collection_due,
                                      event_count=cycle.event_count, delivery=cycle.delivery)
-                    except (OSError, sqlite3.Error, CommandError, ValueError):
+                        state.update(last_iteration_at=format_utc(clock()), sources=_latest_sources(conn),
+                                     source_costs={source: asdict(value) for source, value in last_costs.items()},
+                                     degraded=sorted(codes))
+                        payload = write_heartbeat()
+                        if once:
+                            return payload
+                    except Exception as error:
                         if once:
                             raise DaemonError('cycle_failed') from None
-                        codes.add('cycle_failed')
-                    state.update(last_iteration_at=format_utc(clock()), sources=_latest_sources(conn),
-                                 source_costs={source: asdict(value) for source, value in last_costs.items()},
-                                 degraded=sorted(codes))
-                    payload = _health_payload(state)
-                    atomic_private_text(root / 'daemon-health.json', json.dumps(payload))
-                    if once:
-                        return payload
+                        reason = next((code for kind, code in _CYCLE_ERRORS if isinstance(error, kind)), 'unexpected')
+                        code = f'cycle_failed:{reason}'
+                        print(code, file=sys.stderr, flush=True)
+                        state['degraded'] = sorted(codes | {code})
+                        try:
+                            write_heartbeat()
+                        except Exception:
+                            # The next cycle retries any failed heartbeat write.
+                            pass
                     stop.wait(max(0, rules.poll_seconds - (time.monotonic() - iteration)))
             finally:
                 stop.set()

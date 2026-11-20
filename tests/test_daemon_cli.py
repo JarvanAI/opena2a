@@ -139,6 +139,16 @@ grok_account = "fixture-grok-id"
         self.assertNotIn('fixture-rootorc', out)
         self.assertNotIn('run-1', out)
 
+    def test_unit_limits_restarts_and_skips_config_errors(self):
+        unit = Path(__file__).resolve().parents[1] / 'opena2a/data/systemd/opena2a.service'
+        sections = {section.split(']', 1)[0]: section.splitlines()[1:]
+                    for section in unit.read_text().split('[') if section}
+        self.assertIn('Restart=on-failure', sections['Service'])
+        self.assertIn('RestartSec=60', sections['Service'])
+        self.assertIn('RestartPreventExitStatus=2', sections['Service'])
+        self.assertIn('StartLimitIntervalSec=600', sections['Unit'])
+        self.assertIn('StartLimitBurst=5', sections['Unit'])
+
     def test_daemon_health_and_unit_use_sanitized_environment(self):
         from opena2a.daemon.service import health
         from opena2a.runner import resolve_orca

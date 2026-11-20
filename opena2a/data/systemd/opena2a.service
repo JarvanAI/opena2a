@@ -1,11 +1,14 @@
 [Unit]
 Description=OpenA2A quota and runtime alerts
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/opena2a daemon
 Restart=on-failure
-RestartSec=15s
+RestartSec=60
+RestartPreventExitStatus=2
 UMask=0077
 TimeoutStopSec=15s
 KillMode=control-group
