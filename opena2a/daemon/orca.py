@@ -415,7 +415,7 @@ def _read_markers(reader, endpoint, started_at, *, stopped):
     return match_screen(endpoint.agent, lines, waiting=endpoint.waiting, stopped=stopped), True, agy_chrome_only
 
 
-def _registry_owners(reader, config, directory, runs, endpoints, codes):
+def _registry_owners(reader, config, directory, runs, endpoints, codes, *, coordinator_handle=None):
     if config.directory is None:
         codes.add('registry_unconfigured')
         owners = {}
@@ -444,8 +444,10 @@ def _registry_owners(reader, config, directory, runs, endpoints, codes):
                 continue
             run = key[2]
             coordinator = runs.get(run, {}).get('coordinator_handle')
-            if coordinator != binding.get('terminalHandle'):
+            if not _identifier(coordinator) or coordinator != binding.get('terminalHandle'):
                 codes.add('registry_owner_conflict')
+                continue
+            if coordinator_handle is not None and coordinator != coordinator_handle:
                 continue
             endpoint = endpoints.get(coordinator)
             if endpoint is not None and (

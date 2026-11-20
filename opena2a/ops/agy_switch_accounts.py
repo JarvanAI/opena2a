@@ -46,7 +46,7 @@ def _models(panes):
         for index, arg in enumerate(pane.argv):
             if arg in ('--model', '-m') and index + 1 < len(pane.argv):
                 models.add(pane.argv[index + 1])
-            elif arg.startswith('--model='):
+            elif arg.startswith(('--model=', '-m=')):
                 models.add(arg.partition('=')[2])
     return models
 
@@ -276,6 +276,11 @@ class AgyAccounts:
             raise SwitchError('identity_unverified')
         self.tool(['agy-auth', 'switch', selector, '--target', 'cli', '--json'])
 
+    def models_available(self, panes):
+        available = {name for model in parse_agy(self.tool(['agy', 'models']))
+                     for name in (model.cli_model_id, model.model)}
+        return bool(available) and _models(panes) <= available
+
     def verify_account(self, account, panes, attested, *, require_available):
         if self.active_account() != account:
             return 'identity_unverified'
@@ -283,13 +288,14 @@ class AgyAccounts:
         expected = self._needed(configured, panes, self._snapshot(configured))
         if not compare_windows(expected, expected, self.now(), require_available=require_available):
             return 'quota_unavailable'
-        available = {model.cli_model_id for model in parse_agy(self.tool(['agy', 'models']))}
-        if not available or not _models(panes) <= available:
+        if not self.models_available(panes):
             return 'models_unavailable'
         try:
             live = parse_live_windows(self.tool(
                 ['agy', '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']))
-        except (CommandError, ValueError):
+        except CommandError:
+            return 'usage_probe_failed'
+        except ValueError:
             live = None
         if self.active_account() != account:
             return 'identity_unverified'

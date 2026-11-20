@@ -29,6 +29,9 @@ from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
 
+_FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+\d+ lines?\]')
+
+
 @dataclass(frozen=True)
 class Process:
     pid: int
@@ -63,6 +66,11 @@ def process_chain(process, processes):
             return tuple(chain)
         process = processes.get(process.parent)
     return ()
+
+
+def _process_present(processes, key):
+    process = processes.get(key[0])
+    return process is not None and process.key == key
 
 
 def _locked_conversation(process_path, home, pid):
@@ -127,14 +135,16 @@ def composer_state(screen, handle):
         return 'input_unknown'
     tail = screen.get('tail')
     draft = screen.get('draft')
-    if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
-            or not isinstance(draft, str) or match_screen('antigravity', tail[-8:], waiting=True)):
+    if not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail):
         return 'input_unknown'
-    if re.search(r'\[Pasted text #\d+ \+\d+ lines?\]', draft):
+    recent = tail[-8:]
+    if any(_FOLDED_PASTE.search(line) for line in recent) or isinstance(draft, str) and _FOLDED_PASTE.search(draft):
         return 'folded_paste'
+    if not isinstance(draft, str) or match_screen('antigravity', recent, waiting=True):
+        return 'input_unknown'
     if draft:
         return 'draft'
-    return 'empty' if any(line.strip() == '›' for line in tail[-8:]) else 'input_unknown'
+    return 'empty' if any(line.strip() == '›' for line in recent) else 'input_unknown'
 
 
 class LocalHost:
@@ -186,16 +196,20 @@ class LocalHost:
         atomic_private_text(_hold_file(self.home), json.dumps({'plan_id': plan.id, 'scope': plan.scope}))
 
     def release_launches(self, view, pid):
-        if view.get('observation', {}).get('state') != 'writeback' or not view.get('launches_held'):
+        if view.get('launches_held') is not True or not view.get('plan_id'):
             raise SwitchError('hold_unverified')
         current = self.reader().runtime_id
         if self.operator(pid, current) is None:
             raise SwitchError('operator_required')
         with launch_fence(self.home, maintenance=True):
             marker = _hold_file(self.home)
-            hold = json.loads(marker.read_text(encoding='utf-8'))
-            if hold.get('plan_id') != view['plan_id'] or self.accounts.active_account() not in (
-                    view.get('target'), view.get('original')):
+            try:
+                hold = json.loads(marker.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                raise SwitchError('hold_unverified') from None
+            if not isinstance(hold, dict) or hold.get('plan_id') != view['plan_id']:
+                raise SwitchError('hold_unverified')
+            if self.accounts.active_account() not in (view['target'], view['original']):
                 raise SwitchError('hold_unverified')
             marker.unlink()
         return 'hold_released'
@@ -257,7 +271,7 @@ class LocalHost:
             raise SwitchError('orca_endpoint_changed')
         return detail, current
 
-    def scan(self):
+    def scan(self, *, scope, target):
         reader = self.reader()
         revision = sha256(self.account_path.read_bytes()).hexdigest()
         accounts = load_accounts(self.account_path)
@@ -296,13 +310,16 @@ class LocalHost:
             try:
                 raw_home = self.environment(process).get('HOME')
                 actual_home = Path(raw_home).resolve() if raw_home and Path(raw_home).is_absolute() else None
-                home = 'default' if actual_home == self.home else 'isolated' if actual_home in agyw_homes else None
-                chain = process_chain(process, processes)
+                account = agyw_homes.get(actual_home)
+                home = 'default' if actual_home == self.home else 'isolated' if account is not None else None
                 if home is None:
                     codes.add('account_home_unknown')
                     continue
+                if home == 'isolated' and (scope == 'default-home' or account == target):
+                    continue
+                chain = process_chain(process, processes)
                 matching = [row for row in terminals if chain and self._shell_matches(chain[-1], row)]
-                if len(matching) != 1 or process.foreground != process.group:
+                if len(matching) != 1 or process.foreground <= 0:
                     codes.add('orca_process_unbound')
                     continue
                 row, endpoint = self._verify_pane(reader, matching[0])
@@ -319,19 +336,20 @@ class LocalHost:
                 state = 'idle' if activity == 'idle' and endpoint.waiting is False else 'observe'
                 if endpoint.waiting is True and not (row.get('agentWait') or {}).get('source') == 'hook':
                     state = 'blocked'
-                if activity == 'running':
-                    state = 'busy'
                 conversation = conversation_arg(argv)
                 if conversation is None and not any(arg.startswith('--conversation') for arg in argv[1:]):
                     conversation = _locked_conversation(path, actual_home, process.pid)
                 if conversation is None and home == 'default':
                     state = 'conversation_unknown'
+                if (activity == 'running' or process.foreground != process.group
+                        or chain[-1].foreground != process.group):
+                    state = 'busy'
                 observation = (activity, endpoint.waiting, endpoint.last_output_at)
                 worker_incarnation, dispatch = dispatched.get(endpoint.handle, (None, None))
                 permitted = endpoint.handle not in coordinators and worker_incarnation == endpoint.incarnation
                 panes.append(Pane(endpoint.handle, endpoint.incarnation, chain[-1].key, process.key, home,
                                   state, repr(observation), permitted, argv, cwd, conversation,
-                                  dispatch if permitted else None, agyw_homes.get(actual_home)))
+                                  dispatch if permitted else None, account))
             except (FileNotFoundError, ProcessLookupError):
                 codes.add('orca_process_changed')
         if len({pane.handle for pane in panes}) != len(panes):
@@ -363,10 +381,15 @@ class LocalHost:
                 return None
             # The terminal's controlling shell and the kernel-identified caller must
             # be in the same session. A CLI-supplied handle or PID has no authority.
-            runs = {key: value for key, value in _runs(reader).items()
-                    if value.get('coordinator_handle') == endpoint.handle}
+            runs = _runs(reader)
+            if not any(run.get('coordinator_handle') == endpoint.handle for run in runs.values()):
+                return None
             directory = read_directory(self.config.directory, runner=reader.run, private_binding=True)
-            owners = _registry_owners(reader, reader.config, directory, runs, {endpoint.handle: endpoint}, set())
+            codes = set()
+            owners = _registry_owners(reader, reader.config, directory, runs, {endpoint.handle: endpoint}, codes,
+                                      coordinator_handle=endpoint.handle)
+            if codes or not owners or any(owner.endpoint != endpoint for owner in owners.values()):
+                return None
             identities = {owner.canonical for owner in owners.values()}
             if len(identities) == 1 and read_process(self.proc / str(pid)).key == caller.key:
                 return identities.pop(), endpoint.handle, endpoint.incarnation, chain[-1].key
@@ -390,9 +413,9 @@ class LocalHost:
         if pane.home == 'isolated':
             # The operator can close an isolated pane altogether. A fresh
             # complete census independently checks for replacement sessions.
-            return pane.process[0] not in self.processes()
+            return not _process_present(self.processes(), pane.process)
         _, shell, processes = self._bound_terminal(self.reader(), pane)
-        return pane.process[0] not in processes and shell.foreground == shell.group
+        return not _process_present(processes, pane.process) and shell.foreground == shell.group
 
     @staticmethod
     def _read_screen(reader, pane):
@@ -432,7 +455,7 @@ class LocalHost:
     def restore(self, pane, argv, nonce):
         reader = self.reader()
         endpoint, shell, processes = self._bound_terminal(reader, pane)
-        if pane.process[0] in processes or shell.foreground != shell.group or not endpoint.writable:
+        if _process_present(processes, pane.process) or shell.foreground != shell.group or not endpoint.writable:
             return 'restore_unverified'
         screen = self._read_screen(reader, pane)
         # A registered shell prompt with an explicitly empty input is needed for
@@ -444,7 +467,7 @@ class LocalHost:
             return 'operator_restore'
         current, fresh_shell, current_processes = self._bound_terminal(reader, pane)
         if (current.last_output_at != endpoint.last_output_at or current.waiting is not False
-                or fresh_shell.foreground != shell.group or pane.process[0] in current_processes):
+                or fresh_shell.foreground != shell.group or _process_present(current_processes, pane.process)):
             return 'restore_unverified'
         command = 'cd -- ' + shlex.quote(pane.cwd) + ' && ' + shlex.join(argv)
         try:
@@ -509,6 +532,8 @@ class LocalHost:
             self._continuation_target(reader, original, current)
             screen = self._read_screen(reader, current)
             state = composer_state(screen, current.handle)
+            if state == 'empty' and 'terminal.prompt-delivery.v1' not in reader.capabilities:
+                return 'input_unknown'
             return 'input_blocked' if state == 'input_unknown' and 'draft' in screen else state
         except (CommandError, SwitchError):
             return 'continuation_target_unverified'
