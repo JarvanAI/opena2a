@@ -1,0 +1,426 @@
+"""Exercise relocation against synthetic process, Orca, Registry and file evidence."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from opena2a.__main__ import main
+from opena2a.daemon.service import DaemonConfig, LockBusy
+from opena2a.ops.coordination import CoordinationError
+from opena2a.ops.operation_plan import OperationPlans, PlanError
+from opena2a.ops.session_relocate import RelocateError, RelocationHost, execute, restart_argv, resume, rollback
+from opena2a.runner import CommandError
+from opena2a.sessions.relocation import project_dir
+
+RUNTIME = 'fixture-runtime'
+RUN = 'run-fixture'
+NOW = '2031-05-01T12:00:00Z'
+SID = '00000000-0000-4000-8000-000000000003'
+IDENTITY = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+
+
+class FakeRuntime:
+    runtime_id = RUNTIME
+    executable = 'fixture-orca'
+    capabilities = {'terminal.prompt-delivery.v1'}
+
+    def __init__(self, fixture):
+        self.fixture = fixture
+        self.terminal_rows = {}
+        self.writes = []
+        self.version = '2.1.328'
+        self.draft = ''
+        self.provider = 'structured'
+        self.launch_unknown = False
+        self.verify_transfer = True
+        self.verify_registry = True
+        self.run_state = {'id': RUN, 'coordinator_handle': 'term_source', 'consumer_generation': 1}
+        self.registry = None
+
+    def query(self, *args, timeout=None):
+        area, operation, *more = args
+        if (area, operation) == ('terminal', 'list'):
+            return {'terminals': list(self.terminal_rows.values()), 'truncated': False}
+        if (area, operation) == ('terminal', 'show'):
+            return {'terminal': self.terminal_rows[more[1]]}
+        if (area, operation) == ('terminal', 'read'):
+            return {'terminal': {'handle': more[1], 'source': 'screen', 'status': 'running',
+                                 'truncated': False, 'draft': self.draft, 'tail': ['❯']}}
+        if (area, operation) == ('worktree', 'show'):
+            if more[1] not in ('fixture-target', 'id:workspace-target'):
+                raise AssertionError('worktree must use its id selector on apply')
+            return {'worktree': {'id': 'workspace-target', 'path': str(self.fixture.target),
+                                 'isBare': False, 'isArchived': False, 'hostId': 'local'}}
+        if (area, operation) == ('orchestration', 'run-list'):
+            return {'runs': [self.run_state] if self.run_state else [], 'nextCursor': None}
+        if (area, operation) == ('orchestration', 'run-show'):
+            return {'run': dict(self.run_state)}
+        if (area, operation) == ('orchestration', 'run-use'):
+            self.writes.append(args)
+            if self.verify_transfer:
+                self.run_state.update(coordinator_handle=more[3], consumer_generation=self.run_state['consumer_generation'] + 1)
+            return {}
+        if (area, operation) == ('terminal', 'send'):
+            self.writes.append(args)
+            if self.provider != 'old-host':
+                self.fixture.exit_source()
+            return {'send': {'accepted': True, 'prompt': {'provider': self.provider,
+                             'processIncarnation': self.terminal_rows['term_source']['incarnationId']}}}
+        if (area, operation) == ('terminal', 'create'):
+            self.writes.append(args)
+            if self.launch_unknown:
+                raise CommandError('timeout')
+            self.fixture.install_terminal('replacement', self.fixture.target, 200)
+            return {'terminal': self.terminal_rows['term_replacement']}
+        if (area, operation) == ('terminal', 'close'):
+            self.writes.append(args)
+            self.terminal_rows.pop(more[1])
+            return {}
+        raise AssertionError(args)
+
+    def run(self, command, *, timeout):
+        if command[1:] == ['--version']:
+            return self.version if command[0] != self.executable else '1.4.263'
+        if command[-1] == 'list':
+            return json.dumps({'view': 'current-diagnostic', 'agents': [self.registry] if self.registry else []})
+        if 'show' in command:
+            return json.dumps(self.registry)
+        if 'observe' in command:
+            self.writes.append(('registry', 'observe'))
+            observation = json.loads(Path(command[-1]).read_text())
+            if self.verify_registry:
+                self.registry = dict(self.registry, **observation)
+            return json.dumps({'result': 'REGISTERED', 'readBackVerified': True})
+        raise AssertionError(command)
+
+
+class NativeRelocationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.source = self.root / 'source-worktree'
+        self.target = self.root / 'target-worktree'
+        self.proc = self.root / 'proc'
+        self.config = self.root / 'claude-config'
+        for path in (self.source, self.target, self.proc, self.config / 'sessions'):
+            path.mkdir(parents=True)
+        self.executable = self.root / 'claude'
+        self.executable.touch()
+        self.plugin = str(self.root / 'fixture-plugin')
+        project = project_dir(self.config, self.source)
+        self.transcript = project / (SID + '.jsonl')
+        (project / 'memory').mkdir(parents=True)
+        (project / 'memory' / 'scope.md').write_text('Synthetic memory')
+        self.initial = json.dumps({'sessionId': SID, 'type': 'user'}) + '\n'
+        self.transcript.write_text(self.initial)
+        self.retained = [self.config / 'file-history' / SID, self.config / 'session-env' / SID,
+                         self.config / 'history.jsonl']
+        for path in self.retained[:2]:
+            path.mkdir(parents=True)
+            (path / 'marker').write_text('Synthetic retained file')
+        self.retained[2].write_text('Synthetic index')
+        self.runtime = FakeRuntime(self)
+        self.install_terminal('source', self.source, 100, claude=True)
+        source = self.runtime.terminal_rows['term_source']
+        self.runtime.registry = dict(zip(('authority_id', 'profile_id', 'agent_name'), IDENTITY),
+                                     brand='claude', role='rootorc', view='current-diagnostic',
+                                     binding_diagnostics=self.diagnostics(source))
+        bindings = self.root / 'bindings.json'
+        bindings.write_text(json.dumps(dict(schema_version=1, projects=[], runs=[], tasks=[], assignments=[])))
+        directory = dict(schema_version=1, ao_cli='fixture-ao', current_host_id='fixture-host',
+                         sources=[dict(authority_id=IDENTITY[0], profile_id=IDENTITY[1],
+                                       db=None, host_map={}, local_only=True)], bindings_file=str(bindings))
+        self.enterContext(patch('opena2a.ops.agy_switch_host.load_daemon_config',
+                                return_value=DaemonConfig(directory=directory, runtime_id=RUNTIME)))
+        self.host = RelocationHost(proc=self.proc, runner=self.runtime.run, home=self.root)
+        self.enterContext(patch.object(self.host, 'reader', return_value=self.runtime))
+        self.enterContext(patch.object(self.host, 'operator', side_effect=lambda pid, _runtime: (
+            (tuple(IDENTITY), 'term_operator', 'inc-operator', (300, 300)) if pid == 301 else None)))
+        self.store = OperationPlans(self.root / 'operation-state', clock=lambda: NOW)
+
+    def install_terminal(self, label, path, shell, *, claude=False):
+        id_label = 'target' if label == 'replacement' else label
+        row = {'handle': 'term_' + label, 'incarnationId': 'inc-' + label,
+               'worktreeId': 'workspace-' + id_label, 'worktreePath': str(path), 'ptyId': 'pty-' + label,
+               'tabId': 'tab-' + label, 'leafId': 'leaf-' + label,
+               'rootProcessId': shell, 'connected': True, 'writable': True, 'orphaned': False,
+               'agentIdentity': 'claude' if claude else None, 'agentWait': None, 'title': '-fixture'}
+        self.runtime.terminal_rows[row['handle']] = row
+        self.process(shell, shell, path, 'shell', shell + int(claude), row)
+        if claude:
+            self.process(shell + 1, shell, path, 'claude', shell + 1, row)
+        return row
+
+    def process(self, pid, shell, path, name, foreground, row, *, plugin=True):
+        folder = self.proc / str(pid)
+        folder.mkdir(exist_ok=True)
+        fields = ['S', str(shell if pid != shell else 0), str(pid), str(shell), str(shell + 5), str(foreground)]
+        fields.extend(['0'] * 13 + [str(pid)])
+        (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+        values = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config),
+                  'ORCA_TERMINAL_HANDLE': row['handle'], 'ORCA_PANE_KEY': row['tabId'] + ':' + row['leafId']}
+        if plugin:
+            values['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'] = self.plugin
+        (folder / 'environ').write_bytes(b'\0'.join(f'{key}={val}'.encode() for key, val in values.items()))
+        if name == 'claude':
+            (folder / 'cwd').symlink_to(path, target_is_directory=True)
+            (folder / 'exe').symlink_to(self.executable)
+            command = [str(self.executable), '--resume', SID, '--effort', 'high']
+            if plugin:
+                command.extend(('--plugin-dir', self.plugin))
+            (folder / 'cmdline').write_bytes(b'\0'.join(arg.encode() for arg in command) + b'\0')
+            (self.config / 'sessions' / f'{pid}.json').write_text(json.dumps(
+                dict(pid=pid, cwd=str(path), sessionId=SID, status='idle')))
+
+    def exit_source(self):
+        from shutil import rmtree
+
+        rmtree(self.proc / '101')
+        self.process(100, 100, self.source, 'shell', 100, self.runtime.terminal_rows['term_source'])
+        with self.transcript.open('a') as handle:
+            handle.write(self.initial)
+
+    def diagnostics(self, row):
+        return dict(runtimeId=RUNTIME, terminalHandle=row['handle'], incarnationId=row['incarnationId'],
+                    worktreeId=row['worktreeId'], worktreePath=row['worktreePath'],
+                    tabId=row['tabId'], leafId=row['leafId'])
+
+    def plan(self):
+        spec = self.host.inspect('term_source', 'fixture-target')
+        plan_id = self.store.create(spec)
+        self.store.authorize(plan_id, self.host, pid=301)
+        return plan_id, spec
+
+    def mutations(self, action):
+        return [row for row in self.runtime.writes if row[:2] == action]
+
+    def test_host_dry_run_validates_proc_versions_splits_memory_and_title(self):
+        target_memory = project_dir(self.config, self.target) / 'memory'
+        target_memory.mkdir(parents=True)
+        (target_memory / 'scope.md').write_text('Synthetic collision')
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['plugin_dir'], self.plugin)
+        self.assertEqual(spec['base_argv'], [str(self.executable), '--effort', 'high'])
+        self.assertEqual(spec['memory'], {'files': ['scope.md'], 'conflicts': ['scope.md']})
+        self.assertFalse(spec['title'].startswith('-'))
+        with (patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+              patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root)}), redirect_stdout(StringIO()) as out):
+            self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source', '--to', 'fixture-target',
+                                   '--dry-run']), 0)
+        self.assertEqual(json.loads(out.getvalue())['memory'], {'files': 1, 'conflicts': 1})
+        self.assertFalse((self.root / 'session-relocate').exists())
+        self.runtime.draft = 'fixture draft'
+        with self.assertRaisesRegex(RelocateError, 'session_busy'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.runtime.draft = ''
+        self.runtime.version = '2.2.0'
+        with self.assertRaisesRegex(RelocateError, 'unsupported_version'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.runtime.version = '2.1.328'
+        self.runtime.terminal_rows['term_split'] = dict(self.runtime.terminal_rows['term_source'], handle='term_split')
+        with self.assertRaisesRegex(RelocateError, 'split_tab'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_registered_source_exits_once_and_native_resume_rebinds_both(self):
+        plan, spec = self.plan()
+        with self.assertRaisesRegex(RelocateError, 'self_relocation'):
+            execute(self.store, plan, self.host, pid=101)
+        self.assertEqual(self.runtime.writes, [])
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.assertEqual((self.store.root / (plan + '.pre-exit')).read_text(), self.initial)
+        self.assertEqual((self.store.root / (plan + '.post-exit')).read_text(), self.initial * 2)
+        for path in self.retained[:2]:
+            self.assertEqual((path / 'marker').read_text(), 'Synthetic retained file')
+        self.assertEqual(self.retained[2].read_text(), 'Synthetic index')
+        with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
+            resume(self.store, plan, self.host, pid=200)
+        executable, argv, env = launch.call_args.args
+        self.assertEqual(executable, str(self.executable))
+        self.assertEqual(argv.count('--resume'), 1)
+        self.assertIn(self.plugin, argv)
+        self.assertEqual(env['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'], self.plugin)
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.config))
+        row = self.install_terminal('replacement', self.target, 200, claude=True)
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'continue_from_replacement')
+        self.assertEqual(execute(self.store, plan, self.host, pid=201), 'relocated')
+        self.assertEqual(len(self.mutations(('terminal', 'send'))), 1)
+        self.assertEqual(self.runtime.run_state['coordinator_handle'], row['handle'])
+        self.assertEqual(self.runtime.registry['binding_diagnostics'], self.diagnostics(row))
+        self.assertEqual(self.runtime.registry['agent_name'], IDENTITY[-1])
+        self.assertEqual(Path(spec['destination']).read_text(), self.initial * 2)
+
+    def test_unregistered_exit_requires_operator_and_then_continues(self):
+        self.runtime.run_state = self.runtime.registry = None
+        plan, _ = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'operator_exit_required')
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'operator_exit_required')
+        self.assertEqual(self.runtime.writes, [])
+        self.exit_source()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.assertEqual(self.mutations(('terminal', 'send')), [])
+
+    def test_old_host_receipt_is_unknown_and_never_replayed(self):
+        self.runtime.provider = 'old-host'
+        plan, _ = self.plan()
+        with self.assertRaisesRegex(RelocateError, 'exit_result_unknown'):
+            execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_exit')
+        self.assertEqual(len(self.mutations(('terminal', 'send'))), 1)
+
+    def test_rollback_checks_failed_or_still_live_native_replacement(self):
+        from shutil import rmtree
+
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.install_terminal('replacement', self.target, 200, claude=True)
+        self.runtime.draft = 'fixture trust prompt'
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'restore_binding_or_stop_replacement')
+        self.assertTrue(Path(spec['destination']).is_file())
+        self.assertEqual(self.mutations(('terminal', 'close')), [])
+        self.process(200, 200, self.target, 'shell', 200, self.runtime.terminal_rows['term_replacement'])
+        rmtree(self.proc / '201')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertTrue(self.transcript.is_file())
+        self.assertNotIn('term_replacement', self.runtime.terminal_rows)
+        self.assertIn('term_source', self.runtime.terminal_rows)
+
+    def test_move_and_binding_failures_keep_recovery_visible(self):
+        plan, spec = self.plan()
+        with patch('opena2a.ops.session_relocate.os.link', side_effect=OSError('synthetic move failure')):
+            with self.assertRaises(OSError):
+                execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(self.store.read(plan)['phase'], 'move_pending')
+        os.link(self.transcript, spec['destination'])
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.assertFalse(self.transcript.exists())
+        self.install_terminal('replacement', self.target, 200, claude=True)
+        self.runtime.verify_transfer = False
+        with self.assertRaisesRegex(CoordinationError, 'run_binding_unverified'):
+            execute(self.store, plan, self.host, pid=201)
+        self.assertEqual(self.mutations(('registry', 'observe')), [])
+        self.runtime.verify_transfer = True
+        self.runtime.verify_registry = False
+        with self.assertRaisesRegex(CoordinationError, 'registry_binding_unverified'):
+            execute(self.store, plan, self.host, pid=201)
+        self.assertIn('term_source', self.runtime.terminal_rows)
+        self.runtime.verify_registry = True
+        self.assertEqual(execute(self.store, plan, self.host, pid=201), 'relocated')
+
+    def test_launch_replacement_skips_processes_that_disappear_during_shell_matching(self):
+        plan, spec = self.plan()
+        self.install_terminal('transient_a', self.source, 300)
+        self.install_terminal('transient_b', self.source, 400)
+        read_environment = self.host.environment
+        disappeared = {300: FileNotFoundError, 400: ProcessLookupError}
+
+        def environment(process):
+            if process.pid in disappeared:
+                raise disappeared[process.pid]
+            return read_environment(process)
+
+        with patch.object(self.host, 'environment', side_effect=environment) as read:
+            replacement = self.host.launch_replacement(spec, plan)
+
+        self.assertEqual(replacement, {'handle': 'term_replacement', 'incarnation': 'inc-replacement',
+                                       'shell': [200, 200]})
+        self.assertTrue(disappeared.keys() <= {call.args[0].pid for call in read.call_args_list})
+        self.assertEqual(len(self.mutations(('terminal', 'create'))), 1)
+
+    def test_unknown_launch_is_fenced(self):
+        plan, _ = self.plan()
+        self.runtime.launch_unknown = True
+        with self.assertRaises(CommandError):
+            execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'launch_result_unknown')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'launch_result_unknown')
+        self.assertEqual(len(self.mutations(('terminal', 'create'))), 1)
+        self.assertIn('term_source', self.runtime.terminal_rows)
+
+    def test_reused_handle_with_new_incarnation_cannot_act_or_close(self):
+        plan, _ = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.runtime.terminal_rows['term_replacement']['incarnationId'] = 'inc-replaced'
+        with self.assertRaisesRegex(RelocateError, 'operator_required'):
+            execute(self.store, plan, self.host, pid=200)
+        with self.assertRaisesRegex(RelocateError, 'replacement_changed'):
+            rollback(self.store, plan, self.host, pid=301)
+        with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
+            with self.assertRaisesRegex(RelocateError, 'target_unverified'):
+                resume(self.store, plan, self.host, pid=200)
+        launch.assert_not_called()
+        self.assertEqual(self.mutations(('terminal', 'close')), [])
+
+    def test_session_and_target_locks_span_approved_plans(self):
+        from opena2a.ops.session_relocate import _relocation_locked
+
+        plan, spec = self.plan()
+        for change in ({'session': 'fixture-other-session'}, {'target': 'fixture-other-target'}):
+            second = self.store.create(dict(spec, **change))
+            self.store.authorize(second, self.host, pid=301)
+            with _relocation_locked(self.store, plan):
+                for operation in (execute, rollback):
+                    with self.assertRaises(LockBusy):
+                        operation(self.store, second, self.host, pid=301)
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_memory_checks_links_only_inside_destination(self):
+        from opena2a.ops.session_relocate import memory_inventory
+
+        alias = self.root / 'alias'
+        alias.symlink_to(self.target, target_is_directory=True)
+        source = project_dir(self.config, self.source) / 'memory'
+        dest = alias / 'memory'
+        self.assertEqual(memory_inventory(source, dest), {'files': ['scope.md'], 'conflicts': []})
+        dest.mkdir()
+        (dest / 'scope.md').symlink_to(source / 'scope.md')
+        with self.assertRaisesRegex(RelocateError, 'memory_path_unverified'):
+            memory_inventory(source, dest)
+
+    def test_confirmed_closed_tab_still_requires_its_process_tree_to_be_gone(self):
+        from shutil import rmtree
+
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.install_terminal('replacement', self.target, 200, claude=True)
+        del self.runtime.terminal_rows['term_replacement']
+        rmtree(self.proc / '200')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'restore_binding_or_stop_replacement')
+        self.assertTrue(Path(spec['destination']).exists())
+        rmtree(self.proc / '201')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertEqual(self.mutations(('terminal', 'close')), [])
+
+    def test_approval_expiry_scope_change_and_unapproved_revocation(self):
+        plan, spec = self.plan()
+        (project_dir(self.config, self.target) / 'memory').mkdir(parents=True)
+        (project_dir(self.config, self.target) / 'memory' / 'scope.md').touch()
+        with self.assertRaisesRegex(RelocateError, 'plan_changed'):
+            execute(self.store, plan, self.host, pid=301)
+        unapproved = self.store.create(spec)
+        with self.assertRaisesRegex(PlanError, 'human_confirmation_required'):
+            self.store.authorize(unapproved, self.host, pid=101, human=True, asked_at='2031-05-01T11:59:59Z')
+        self.store.authorize(unapproved, self.host, pid=301, revoke=True)
+        with self.assertRaisesRegex(PlanError, 'approval_revoked'):
+            self.store.authorize(unapproved, self.host, pid=301)
+        later = OperationPlans(self.store.root, clock=lambda: '2031-05-01T12:31:00Z')
+        with self.assertRaisesRegex(PlanError, 'plan_expired'):
+            execute(later, plan, self.host, pid=301)
+        self.store.authorize(plan, self.host, pid=301, revoke=True)
+        with self.assertRaisesRegex(PlanError, 'approval_revoked'):
+            execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_restart_argv_only_accepts_the_expected_plugin_and_session(self):
+        argv = ('--effort', 'high', '--plugin-dir', self.plugin, '-r', SID)
+        self.assertEqual(restart_argv(argv, str(self.executable), SID, self.plugin),
+                         (str(self.executable), '--effort', 'high'))
+        with self.assertRaisesRegex(RelocateError, 'startup_unverified'):
+            restart_argv(argv, str(self.executable), SID, '/fixture/wrong')
+        with self.assertRaisesRegex(RelocateError, 'session_changed'):
+            restart_argv(('--resume', 'wrong'), str(self.executable), SID)

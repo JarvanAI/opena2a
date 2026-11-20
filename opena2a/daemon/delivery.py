@@ -493,6 +493,23 @@ def _request_id(stage, receipt):
     return str(uuid5(NAMESPACE_OID, f'opena2a:{stage}:{receipt}'))
 
 
+def ready_screen(reader, endpoint, *, require_empty=False):
+    """Return the checked screen lines for a ready prompt and empty draft."""
+    screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
+                                  '--screen', '--limit', '80').get('terminal'))
+    draft = ('',) if require_empty else ('', None)
+    if (screen.get('handle') != endpoint.handle or screen.get('source') != 'screen'
+            or screen.get('status') != 'running' or screen.get('truncated') is not False
+            or screen.get('limited') is True or 'draft' not in screen or screen['draft'] not in draft):
+        return ()
+    tail = screen.get('tail')
+    if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
+            or match_screen(endpoint.agent, tail, waiting=True)
+            or not any(line.strip() in _READY_PROMPTS.get(endpoint.agent, ()) for line in tail[-8:])):
+        return ()
+    return tuple(tail)
+
+
 class OrcaTransport:
     def __init__(self, snapshot, channel, *, runner=run_command, wait_minutes=15, budget=15):
         self.snapshot = snapshot
@@ -652,16 +669,7 @@ class OrcaTransport:
             if (not endpoint.connected or not endpoint.writable or endpoint.waiting is not False
                     or endpoint.agent not in _READY_PROMPTS):
                 return 'unsafe'
-            screen = _object(self.reader.query('terminal', 'read', '--terminal', endpoint.handle,
-                                               '--screen', '--limit', '80').get('terminal'))
-            if (screen.get('handle') != endpoint.handle or screen.get('source') != 'screen'
-                    or screen.get('status') != 'running' or screen.get('truncated') is not False
-                    or screen.get('limited') is True or 'draft' not in screen or screen['draft'] not in ('', None)):
-                return 'unsafe'
-            tail = screen.get('tail')
-            if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
-                    or match_screen(endpoint.agent, tail, waiting=True)
-                    or not any(line.strip() in _READY_PROMPTS[endpoint.agent] for line in tail[-8:])):
+            if not ready_screen(self.reader, endpoint):
                 return 'unsafe'
             current = self._verified(recipient)
             if (current is None or not _same_endpoint(current, endpoint) or current.waiting is not False

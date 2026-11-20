@@ -1,0 +1,107 @@
+"""Compare and verify Orca Run and A-O Registry coordinator changes."""
+
+from datetime import datetime, timezone
+import json
+import os
+from tempfile import NamedTemporaryFile
+from uuid import NAMESPACE_OID, uuid5
+
+from ..daemon.orca import _object
+
+
+class CoordinationError(ValueError):
+    pass
+
+
+def run_record(reader, run_id):
+    run = _object(reader.query('orchestration', 'run-show', '--id', run_id, '--full').get('run'))
+    if run.get('id') != run_id or type(run.get('consumer_generation')) is not int:
+        raise CoordinationError('run_unverified')
+    return run
+
+
+def bind_run(reader, run_id, original, replacement, request_id, *, previous_generation=None, before_write=None):
+    before = run_record(reader, run_id)
+    if before.get('coordinator_handle') == replacement:
+        if previous_generation is not None and before['consumer_generation'] <= previous_generation:
+            raise CoordinationError('run_binding_unverified')
+        return before
+    if (before.get('coordinator_handle') != original
+            or previous_generation is not None and before['consumer_generation'] != previous_generation):
+        raise CoordinationError('run_binding_conflict')
+    if before_write is not None:
+        before_write()
+    reader.query('orchestration', 'run-use', '--id', run_id, '--from', replacement,
+                 '--retry-request', request_id, '--full')
+    after = run_record(reader, run_id)
+    if (after.get('coordinator_handle') != replacement
+            or after['consumer_generation'] <= before['consumer_generation']):
+        raise CoordinationError('run_binding_unverified')
+    return after
+
+
+def registry_args(directory, identity):
+    if directory is None:
+        raise CoordinationError('registry_unverified')
+    authority, profile, name = identity
+    sources = [row for row in directory['sources']
+               if (row['authority_id'], row['profile_id']) == (authority, profile)]
+    if len(sources) != 1:
+        raise CoordinationError('registry_unverified')
+    argv = [directory['ao_cli'], 'agent-registry', '--authority', authority, '--profile', profile]
+    if sources[0].get('db'):
+        argv.extend(('--db', sources[0]['db']))
+    return argv, name
+
+
+def registry_record(directory, identity, reader):
+    argv, name = registry_args(directory, identity)
+    result = _object(json.loads(reader.run([*argv, 'show', '--agent-name', name], timeout=5)))
+    if ([result.get(k) for k in ('authority_id', 'profile_id', 'agent_name')] != list(identity)
+            or result.get('view') != 'current-diagnostic'):
+        raise CoordinationError('registry_unverified')
+    return result
+
+
+def registry_matches(record, expected):
+    diagnostics = record.get('binding_diagnostics') or {}
+    return all(diagnostics.get(key) == value for key, value in expected.items())
+
+
+def registry_binding(reader, row, endpoint, *, previous_host=None):
+    binding = {'runtimeId': reader.runtime_id, 'terminalHandle': endpoint.handle,
+               'incarnationId': endpoint.incarnation, 'worktreeId': endpoint.workspace,
+               'worktreePath': endpoint.path, 'tabId': row['tabId'], 'leafId': row['leafId']}
+    host = row.get('executionHostId') or previous_host
+    if host is not None:
+        binding['executionHostId'] = host
+    return binding
+
+
+def bind_registry(directory, identity, reader, original, replacement, brand, *, role=None, original_brand=None):
+    argv, name = registry_args(directory, identity)
+    observed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+    current = registry_record(directory, identity, reader)
+    role = current.get('role') if role is None else role
+    if current.get('role') != role:
+        raise CoordinationError('registry_binding_conflict')
+    if registry_matches(current, replacement) and current.get('brand') == brand:
+        return
+    if (not registry_matches(current, original)
+            or original_brand is not None and current.get('brand') != original_brand):
+        raise CoordinationError('registry_binding_conflict')
+    binding_ref = str(uuid5(NAMESPACE_OID, json.dumps(replacement, sort_keys=True)))
+    payload = {k: current[k] for k in ('description', 'role', 'task_ref', 'task_title',
+                                       'context_refs', 'knowledge_refs', 'aliases') if current.get(k) is not None}
+    payload.update(agent_name=name, brand=brand, binding_ref=binding_ref, observed_at=observed_at,
+                   binding_diagnostics=replacement)
+    with NamedTemporaryFile(mode='w', encoding='utf-8') as source:
+        os.fchmod(source.fileno(), 0o600)
+        json.dump(payload, source)
+        source.flush()
+        receipt = _object(json.loads(reader.run([*argv, 'observe', '--input', source.name], timeout=5)))
+    readback = registry_record(directory, identity, reader)
+    if (receipt.get('readBackVerified') is not True or receipt.get('result') != 'REGISTERED'
+            or not registry_matches(readback, replacement)
+            or readback.get('brand') != brand or readback.get('role') != role):
+        raise CoordinationError('registry_binding_unverified')

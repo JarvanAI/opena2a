@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "opena2a"
 version = "0.2.0a1"
 description = "Local read-only Agent roster and relationship map"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "LICENSE.agent-handoff"]
 authors = [{name = "JarvanAI"}]
 requires-python = ">=3.11"
 dependencies = []
@@ -18,9 +19,14 @@ Issues = "https://github.com/JarvanAI/opena2a/issues"
 
 [project.scripts]
 opena2a = "opena2a.__main__:main"
+session-handoff = "opena2a.handoff.cli:handoff_main"
+session-continue = "opena2a.handoff.cli:continue_main"
+session-distill = "opena2a.handoff.cli:distill_main"
+session-search = "opena2a.handoff.cli:search_main"
 
 [tool.setuptools]
-packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon", "opena2a.ops"]
+packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon", "opena2a.ops", "opena2a.sessions", "opena2a.handoff", "opena2a.handoff.core",
+            "opena2a.handoff.outputs", "opena2a.handoff.search"]
 
 [tool.setuptools.package-data]
 opena2a = [

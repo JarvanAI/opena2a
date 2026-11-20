@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
 
@@ -191,7 +192,12 @@ class RuntimeReader:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
             errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else (
                 ('agent_prompt_blocked',) if argv[1:3] == ['terminal', 'send'] else ())
-            return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors)
+            options = {}
+            if argv[1:] == ['account', 'list', '--json']:
+                env = dict(os.environ, ORCA_ENVIRONMENT='local')
+                env.pop('ORCA_PAIRING_CODE', None)
+                options['env'] = env
+            return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors, **options)
         return self.runner(argv, timeout=timeout)
 
     def query(self, *args, timeout=5):
@@ -200,6 +206,18 @@ class RuntimeReader:
         output = self.run([self.executable, *args, '--environment', self.config.environment, '--json'], timeout=timeout)
         if args[:2] == ('terminal', 'read') and len(output.encode('utf-8')) > _SCREEN_BYTES:
             raise CommandError('orca_screen_incomplete')
+        return self._result(output)
+
+    def local_accounts(self):
+        # Orca account list is host-local and rejects the --environment flag.
+        # Validate the response against the already pinned local Runtime.
+        if self.config.environment != 'local':
+            raise CommandError('local_runtime_required')
+        if not self.executable or not self.runtime_id:
+            raise CommandError('orca_unavailable')
+        return self._result(self.run([self.executable, 'account', 'list', '--json']))
+
+    def _result(self, output):
         try:
             response = _object(json.loads(output))
         except (ValueError, RecursionError):
@@ -762,6 +780,8 @@ def resume_action(*, original, current, switch_verified, interactive, git_checke
 
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:
     if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
+        return ()
+    if getattr(event, 'code', None) in ('rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review'):
         return ()
     if event.scope == 'session':
         keys = {session.owner for session in snapshot.sessions if session.key == event.scope_key}

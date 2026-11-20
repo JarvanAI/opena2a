@@ -95,3 +95,30 @@ opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' \
 Status is `completed`, `failed`, or `cancelled`. Use `--human-rating` only for a rating the Human supplied. A paired worker uses its own candidate ID for start and finish. Each new phase refreshes stale source caches once by default. Use `--cached` for a cache-only report. A refresh warning can accompany a successfully recorded outcome. Pool samples reflect shared pool usage and have limited attribution.
 
 Keep task text, local paths and private account identities out of reports. Use the existing Orca escalation or worker completion flow for dispatch exceptions.
+
+## Session handoff
+
+Use `opena2a handoff handoff|continue|distill|search` or the corresponding
+`session-*` command. Use a supplied provider and exact session ID or path
+directly. Search for the source when it is unknown. For a takeover, use AO's
+branch-aware reader when it supports the source and report the observed
+coverage. Use `continue --after <turn-id>` with the exact public turn anchor
+when it is available.
+
+Keep continuation output in a private file for long dialogues. Capture it
+once with a restrictive file mode, record its character count and digest,
+and read consecutive slices under the tool output limit. Verify the digest
+before continuing a later slice. Preserve public replies and inherited
+compaction summaries. Verify later instructions and completion against
+current evidence. Keep session IDs, transcripts, indexes and generated
+handoff artifacts outside the checkout.
+
+For worktree relocation, start with `opena2a playbook show P-session-relocate`
+and the read-only `opena2a session relocate --terminal <handle> --to
+<worktree> --dry-run`. Use the same plan ID for approval, execution,
+verification and any rollback.
+
+For quota-triggered rootorc succession, read `opena2a playbook show
+P-rootorc-handoff`. Use `opena2a rootorc backup --list` to find the plan,
+`opena2a rootorc handoff` to register the predecessor's envelope, and
+`opena2a rootorc takeover` from the verified backup to read and take over.

@@ -21,11 +21,16 @@ _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_li
                   *_WORKER_CODES, 'tab_missing')
 _EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
 _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota_at_reset',
-                          'catalog_unmapped', 'catalog_slug_missing'))
+                          'catalog_unmapped', 'catalog_slug_missing', 'claude_quota_stale',
+                          'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review',
+                          'rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review',
+                          'rootorc_takeover_complete'))
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
-    'cached_catalog_delta'))
+    'cached_catalog_delta', 'claude_quota_unusable', 'claude_quota_unattributed', 'claude_threshold',
+    'backup_handoff_ready', 'backup_needs_review', 'handoff_missing',
+    'takeover_due', 'takeover_unconfirmed', 'takeover_verified'))
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
@@ -34,7 +39,7 @@ ADVICE_CODES = frozenset({'advice_only', 'manual_switch_review', 'credits_unknow
                           'quota_stop_unverified', 'compatible_quota_unavailable', 'model_unverified',
                           'repair_review_required', 'recommend_route', 'recommend_probe',
                           'unsupported_version', 'playbook_unavailable', 'global_version_unverified',
-                          'global_evidence_pending', 'global_manual_review'})
+                          'global_evidence_pending', 'global_manual_review', 'manual_review_required'})
 CONTINUATION_STATES = frozenset({'accepted', 'unreachable', 'unsafe', 'unknown'})
 ACCOUNT_OPERATIONS = {
     'grok_isolated_run': 'grok', 'grok_switch': 'grok', 'grok_refresh': 'grok', 'grok_rotate': 'grok',
@@ -86,6 +91,10 @@ def valid_event_id(value):
 
 
 def playbook_for(code, agent):
+    if code == 'rootorc_takeover_complete':
+        return None
+    if code.startswith(('rootorc_backup_', 'rootorc_takeover_')) or code in ('claude_quota_stale', 'rootorc_handoff_missing'):
+        return 'P-rootorc-handoff'
     if code == 'quota_limit':
         return {'codex': 'P-codex-switch', 'grok': 'P-grok-switch',
                 'antigravity': 'P-agy-global-switch'}.get(agent)
@@ -244,6 +253,7 @@ def _open(conn, code, scope, key, evidence, now, *, severity='rootorc', runtime=
         ON CONFLICT(fingerprint) WHERE closed_at IS NULL DO UPDATE SET
             last_at = max(last_at, excluded.last_at), evidence = excluded.evidence,
             unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks,
+            runtime_key = coalesce(excluded.runtime_key, runtime_key),
             session_ref = coalesce(excluded.session_ref, session_ref)
     """, ('evt_' + uuid4().hex, signature, code, severity, scope, key, runtime,
           account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks, session_ref))
@@ -418,7 +428,7 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
         result = conn.execute("""
             SELECT e.*, coalesce(health.owner_key, e.disposition_owner) AS owner_key FROM daemon_events AS e
             LEFT JOIN daemon_session_health AS health ON scope = 'session' AND health.scope_key = e.scope_key
-            WHERE (scope <> 'session' OR e.runtime_key = ?) AND (
+            WHERE (e.runtime_key = ? OR (scope <> 'session' AND e.runtime_key IS NULL)) AND (
                 (closed_at IS NULL AND resolved_at IS NULL)
                 OR (resolution_code IS NOT NULL AND resolution_delivered_at IS NULL)
                 OR (escalation_code IS NOT NULL AND escalation_delivered_at IS NULL)

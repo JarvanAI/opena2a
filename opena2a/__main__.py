@@ -25,6 +25,15 @@ def _host(value):
 
 def main(argv=None):
     args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == "rootorc":
+        from . import cli_rootorc
+        return cli_rootorc.main(args_list[1:])
+    if args_list and args_list[0] == "session":
+        from . import cli_session
+        return cli_session.main(args_list[1:])
+    if args_list and args_list[0] == 'handoff':
+        from .handoff.cli import session_main
+        return session_main(args_list[1:])
     if args_list and args_list[0] == 'daemon':
         from . import cli_daemon
         return cli_daemon.main(args_list[1:])
