@@ -11,7 +11,8 @@ from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
 from .ops.rootorc_handoff import (
-    RootorcHost, catalog_routes, prepare_takeover, read_takeover, record_handoff, take_over,
+    RootorcHost, catalog_routes, prepare_takeover, read_takeover, reconcile_takeover,
+    record_handoff, take_over, transfer_status,
 )
 from .ops.session_relocate import RelocateError
 from .paths import data_dir
@@ -43,6 +44,8 @@ def main(argv=None):
     take_action.add_argument('--prepare', action='store_true')
     take_action.add_argument('--read', action='store_true')
     take_action.add_argument('--commit', action='store_true')
+    take_action.add_argument('--reconcile', action='store_true')
+    take_action.add_argument('--rollback', action='store_true')
     takeover.add_argument('--digest')
     takeover.add_argument('--offset', type=int, default=0)
     takeover.add_argument('--limit', type=int, default=6000)
@@ -61,6 +64,8 @@ def main(argv=None):
                                      offset=args.offset, limit=args.limit)
             elif args.prepare:
                 view = prepare_takeover(store, args.plan_id, host, pid=pid)
+            elif args.reconcile or args.rollback:
+                view = reconcile_takeover(store, args.plan_id, host, pid=pid, rollback=args.rollback)
             else:
                 view = dict(code=take_over(store, args.plan_id, host, pid=pid))
             print(json.dumps(view, ensure_ascii=False))
@@ -73,6 +78,9 @@ def main(argv=None):
         elif args.status:
             record = store.read(args.status)
             view = dict(code=record['phase'], plan_id=args.status, revoked=record['revoked'])
+            recovery = transfer_status(record)
+            if recovery:
+                view['recovery'] = recovery
         elif args.terminal:
             host = RootorcHost()
             accounts = load_accounts()

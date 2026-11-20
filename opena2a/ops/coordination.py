@@ -20,18 +20,24 @@ def run_record(reader, run_id):
     return run
 
 
-def bind_run(reader, run_id, original, replacement, request_id):
+def bind_run(reader, run_id, original, replacement, request_id, *, previous_generation=None, before_write=None):
     before = run_record(reader, run_id)
     if before.get('coordinator_handle') == replacement:
-        return
-    if before.get('coordinator_handle') != original:
+        if previous_generation is not None and before['consumer_generation'] <= previous_generation:
+            raise CoordinationError('run_binding_unverified')
+        return before
+    if (before.get('coordinator_handle') != original
+            or previous_generation is not None and before['consumer_generation'] != previous_generation):
         raise CoordinationError('run_binding_conflict')
+    if before_write is not None:
+        before_write()
     reader.query('orchestration', 'run-use', '--id', run_id, '--from', replacement,
                  '--retry-request', request_id, '--full')
     after = run_record(reader, run_id)
     if (after.get('coordinator_handle') != replacement
             or after['consumer_generation'] <= before['consumer_generation']):
         raise CoordinationError('run_binding_unverified')
+    return after
 
 
 def registry_args(directory, identity):
@@ -62,19 +68,27 @@ def registry_matches(record, expected):
     return all(diagnostics.get(key) == value for key, value in expected.items())
 
 
-def registry_binding(reader, row, endpoint):
-    return {'runtimeId': reader.runtime_id, 'terminalHandle': endpoint.handle,
-            'incarnationId': endpoint.incarnation, 'worktreeId': endpoint.workspace,
-            'worktreePath': endpoint.path, 'tabId': row['tabId'], 'leafId': row['leafId']}
+def registry_binding(reader, row, endpoint, *, previous_host=None):
+    binding = {'runtimeId': reader.runtime_id, 'terminalHandle': endpoint.handle,
+               'incarnationId': endpoint.incarnation, 'worktreeId': endpoint.workspace,
+               'worktreePath': endpoint.path, 'tabId': row['tabId'], 'leafId': row['leafId']}
+    host = row.get('executionHostId') or previous_host
+    if host is not None:
+        binding['executionHostId'] = host
+    return binding
 
 
-def bind_registry(directory, identity, reader, original, replacement, brand):
+def bind_registry(directory, identity, reader, original, replacement, brand, *, role=None, original_brand=None):
     argv, name = registry_args(directory, identity)
     observed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds')
     current = registry_record(directory, identity, reader)
+    role = current.get('role') if role is None else role
+    if current.get('role') != role:
+        raise CoordinationError('registry_binding_conflict')
     if registry_matches(current, replacement) and current.get('brand') == brand:
         return
-    if not registry_matches(current, original):
+    if (not registry_matches(current, original)
+            or original_brand is not None and current.get('brand') != original_brand):
         raise CoordinationError('registry_binding_conflict')
     binding_ref = str(uuid5(NAMESPACE_OID, json.dumps(replacement, sort_keys=True)))
     payload = {k: current[k] for k in ('description', 'role', 'task_ref', 'task_title',
@@ -86,6 +100,8 @@ def bind_registry(directory, identity, reader, original, replacement, brand):
         json.dump(payload, source)
         source.flush()
         receipt = _object(json.loads(reader.run([*argv, 'observe', '--input', source.name], timeout=5)))
+    readback = registry_record(directory, identity, reader)
     if (receipt.get('readBackVerified') is not True or receipt.get('result') != 'REGISTERED'
-            or not registry_matches(registry_record(directory, identity, reader), replacement)):
+            or not registry_matches(readback, replacement)
+            or readback.get('brand') != brand or readback.get('role') != role):
         raise CoordinationError('registry_binding_unverified')

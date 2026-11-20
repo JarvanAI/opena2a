@@ -46,3 +46,13 @@ incarnation and ownership, then submits the fixed takeover command once.
 A blocked, ambiguous or unsafe prompt moves to Human handling. The Human
 channel receives `rootorc_takeover_due` whether submission succeeds or
 requires an operator.
+
+If the Run binding moved and the Registry update failed, inspect the two
+recorded sides with `opena2a rootorc backup --status <plan-id>`. Use
+`opena2a rootorc takeover --plan-id <plan-id> --reconcile` for fresh readback,
+including after expiry or revocation. This writes the observations to the
+private plan journal. When the Run points to the verified replacement and
+the Registry still points to the predecessor, the original verified terminal
+can run `opena2a rootorc takeover --plan-id <plan-id> --rollback` to restore
+the Run. Completed takeovers stay in place. An unexpected binding is
+reported as a conflict for rootorc or Human review.

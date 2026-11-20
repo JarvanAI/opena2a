@@ -91,6 +91,8 @@ def valid_event_id(value):
 
 
 def playbook_for(code, agent):
+    if code == 'rootorc_takeover_complete':
+        return None
     if code.startswith(('rootorc_backup_', 'rootorc_takeover_')) or code in ('claude_quota_stale', 'rootorc_handoff_missing'):
         return 'P-rootorc-handoff'
     if code == 'quota_limit':
@@ -244,6 +246,7 @@ def _open(conn, code, scope, key, evidence, now, *, severity='rootorc', runtime=
         ON CONFLICT(fingerprint) WHERE closed_at IS NULL DO UPDATE SET
             last_at = max(last_at, excluded.last_at), evidence = excluded.evidence,
             unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks,
+            runtime_key = coalesce(excluded.runtime_key, runtime_key),
             session_ref = coalesce(excluded.session_ref, session_ref)
     """, ('evt_' + uuid4().hex, signature, code, severity, scope, key, runtime,
           account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks, session_ref))
@@ -418,7 +421,7 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
         result = conn.execute("""
             SELECT e.*, coalesce(health.owner_key, e.disposition_owner) AS owner_key FROM daemon_events AS e
             LEFT JOIN daemon_session_health AS health ON scope = 'session' AND health.scope_key = e.scope_key
-            WHERE (scope <> 'session' OR e.runtime_key = ?) AND (
+            WHERE (e.runtime_key = ? OR (scope <> 'session' AND e.runtime_key IS NULL)) AND (
                 (closed_at IS NULL AND resolved_at IS NULL)
                 OR (resolution_code IS NOT NULL AND resolution_delivered_at IS NULL)
                 OR (escalation_code IS NOT NULL AND escalation_delivered_at IS NULL)

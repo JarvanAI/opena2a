@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 import os
 import re
+import stat
 from uuid import NAMESPACE_OID, UUID, uuid5
 import json
 from pathlib import Path
@@ -27,7 +28,8 @@ from ..router.rules import load_route_rules
 from ..runner import CommandError
 from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
-from .coordination import CoordinationError, registry_record, run_record
+from .coordination import (CoordinationError, bind_registry, bind_run, registry_binding,
+                           registry_matches, registry_record, run_record)
 from .operation_plan import OperationPlans, PlanError
 from .agy_switch_host import process_chain
 from .session_relocate import RelocationHost, RelocateError
@@ -49,6 +51,8 @@ THRESHOLD = 'rootorc_backup_threshold'
 READY = 'rootorc_backup_ready'
 REVIEW = 'rootorc_backup_review'
 _BACKUP_EVENTS = (STALE, THRESHOLD, READY, REVIEW)
+_TRANSFER_ERRORS = (CommandError, CoordinationError, PlanError, RelocateError, SwitchError,
+                    AccountError, OSError, ValueError, TypeError, KeyError, QuotaSourceError)
 _RESERVED = frozenset({'launch_pending', 'launched', 'handoff_ready', 'transfer_pending'})
 _SETUP_PROMPT = re.compile(r'sign in|log in|login required|terms of service|choose.*theme|workspace trust|'
                            r'data (?:usage|collection)|authentication failed|\[Pasted text', re.I)
@@ -409,7 +413,11 @@ class RootorcHost(RelocationHost):
         if handle == record.get('replacement'):
             return 'replacement'
         if handle != spec['handle']:
-            raise PlanError('run_binding_conflict')
+            raise CoordinationError('run_binding_conflict')
+        registry = registry_record(self.config.directory, spec['registry'], reader)
+        if (registry.get('role') != 'rootorc' or registry.get('brand') != 'claude'
+                or not registry_matches(registry, _predecessor_binding(spec))):
+            raise CoordinationError('registry_binding_conflict')
         accounts = [account for account in load_accounts(self.account_path)
                     if account.agent == 'claude' and account.tracked]
         if len(accounts) != 1 or accounts[0].id != spec['account'] or Path(spec['config']) != self.home / '.claude':
@@ -431,7 +439,12 @@ class RootorcHost(RelocationHost):
                 return self._read_ao(transcript)
             except (CommandError, OSError, PlanError, ValueError, KeyError, TypeError):
                 pass
-        result = DistillationEngine().read_dialogue(transcript, provider='claude', after=after)
+        try:
+            result = DistillationEngine().read_dialogue(transcript, provider='claude', after=after)
+        except ValueError as error:
+            if str(error) == 'handoff_anchor_unverified':
+                raise PlanError('handoff_anchor_unverified') from None
+            raise
         if strict and after is None:
             raise PlanError('handoff_anchor_unverified')
         return format_continue(result), 'adapter_after_anchor' if after is not None else 'adapter_current_segment'
@@ -440,7 +453,8 @@ class RootorcHost(RelocationHost):
         import sys
 
         program = self.home / '.agents/skills/orca-a2a-comm/scripts/ao-session-read.py'
-        if not program.is_file():
+        metadata = program.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o022:
             raise PlanError('ao_reader_unavailable')
         command = [sys.executable, str(program)]
         args = ['--transcript', str(transcript), '--view', 'full']
@@ -466,26 +480,127 @@ class RootorcHost(RelocationHost):
         coverage = 'ao_branch_reader' if meta.get('selection_complete') is True else 'ao_branch_reader_partial'
         return ''.join(text), coverage
 
-    def transfer_run(self, record):
-        from .coordination import bind_registry, bind_run, registry_binding, registry_matches, registry_record
-
-        spec, handle = record['spec'], record['replacement']
+    def transfer_run(self, record, *, persist, authorize):
+        spec = record['spec']
         reader = self.reader(spec['runtime'])
-        row, endpoint = self.endpoint(reader, handle)
-        if endpoint.incarnation != record['backup_incarnation'] or endpoint.agent != record['route']['agent']:
+        row, endpoint = self._backup_endpoint(reader, record)
+        if endpoint.incarnation != record['backup_incarnation']:
             raise PlanError('replacement_unverified')
-        old = {'runtimeId': spec['runtime'], 'terminalHandle': spec['handle'],
-               'incarnationId': spec['incarnation'], 'worktreeId': spec['workspace'],
-               'worktreePath': spec['worktree']}
-        new = registry_binding(reader, row, endpoint)
+        old = _predecessor_binding(spec)
         current = registry_record(self.config.directory, spec['registry'], reader)
-        if current.get('role') != 'rootorc' or not (registry_matches(current, old) or registry_matches(current, new)):
+        previous_host = (current.get('binding_diagnostics') or {}).get('executionHostId')
+        new = registry_binding(reader, row, endpoint, previous_host=previous_host)
+        if record.get('replacement_binding', new) != new:
             raise CoordinationError('registry_binding_conflict')
-        bind_run(reader, spec['run'], spec['handle'], handle,
-                 str(uuid5(NAMESPACE_OID, 'opena2a:takeover:' + record['id'])))
-        bind_registry(self.config.directory, spec['registry'], reader, old, new, endpoint.agent)
-        if run_record(reader, spec['run']).get('coordinator_handle') != handle:
+        registry_side = _registry_side(record, current, old, new)
+        if registry_side == 'third_party':
+            raise CoordinationError('registry_binding_conflict')
+        run = run_record(reader, spec['run'])
+        old_handle, new_handle = spec['handle'], endpoint.handle
+        owner = run.get('coordinator_handle')
+        if owner == old_handle:
+            if registry_side != 'predecessor':
+                raise CoordinationError('registry_binding_conflict')
+            if record.get('before_generation', run['consumer_generation']) != run['consumer_generation']:
+                raise CoordinationError('run_binding_conflict')
+        elif (owner != new_handle or record.get('before_generation') is None
+              or run['consumer_generation'] <= record['before_generation']):
+            raise CoordinationError('run_binding_conflict')
+        baseline = record.get('before_generation', run['consumer_generation'])
+
+        def claim_transfer():
+            authorize()
+            record.update(phase='transfer_pending', replacement_binding=new, before_generation=baseline)
+            persist(record)
+
+        bind_run(reader, spec['run'], old_handle, new_handle, _transfer_request(record, 'takeover'),
+                 previous_generation=baseline, before_write=claim_transfer)
+        authorize()
+        bind_registry(self.config.directory, spec['registry'], reader, old, new, endpoint.agent,
+                      role='rootorc', original_brand='claude')
+        after = run_record(reader, spec['run'])
+        if after.get('coordinator_handle') != new_handle or after['consumer_generation'] <= record['before_generation']:
             raise CoordinationError('run_binding_unverified')
+
+    def transfer_facts(self, record, *, reader=None):
+        spec = record['spec']
+        reader = reader or self.reader(spec['runtime'])
+        facts = {'run_coordinator': None, 'run_generation': None, 'run_side': 'unavailable',
+                 'registry_side': 'unavailable', 'registry_matches_old': False, 'registry_matches_new': False}
+        try:
+            run = run_record(reader, spec['run'])
+        except _TRANSFER_ERRORS:
+            pass
+        else:
+            handle = run.get('coordinator_handle')
+            side = 'predecessor' if handle == spec['handle'] else (
+                'replacement' if handle == record['replacement'] else 'third_party')
+            facts.update(run_coordinator=handle, run_generation=run['consumer_generation'], run_side=side)
+        try:
+            registry = registry_record(self.config.directory, spec['registry'], reader)
+        except _TRANSFER_ERRORS:
+            pass
+        else:
+            old = _predecessor_binding(spec)
+            new = record.get('replacement_binding') or dict(
+                old, terminalHandle=record['replacement'], incarnationId=record['backup_incarnation'])
+            side = _registry_side(record, registry, old, new)
+            facts.update(registry_side=side, registry_matches_old=side == 'predecessor',
+                         registry_matches_new=side == 'replacement')
+        generation = facts['run_generation']
+        baseline = record.get('before_generation')
+        conflict = (
+            'third_party' in (facts['run_side'], facts['registry_side'])
+            or facts['run_side'] == 'replacement' and (baseline is None or generation <= baseline)
+            or facts['run_side'] == 'predecessor' and facts['registry_side'] == 'replacement'
+        )
+        facts.update(conflict=conflict, next_operator='rootorc_or_human' if (
+            conflict or 'unavailable' in (facts['run_side'], facts['registry_side'])
+        ) else 'backup')
+        return facts
+
+    def rollback_run(self, record, *, persist):
+        spec = record['spec']
+        reader = self.reader(spec['runtime'])
+        _, original = self.endpoint(reader, spec['handle'])
+        if (original.incarnation != spec['incarnation'] or original.workspace != spec['workspace']
+                or not original.path or Path(original.path).resolve(strict=True) != Path(spec['worktree'])):
+            raise CoordinationError('predecessor_unverified')
+        facts = self.transfer_facts(record, reader=reader)
+        if facts['conflict'] or not facts['registry_matches_old']:
+            raise CoordinationError('transfer_recovery_conflict')
+        if facts['run_side'] == 'replacement':
+            generation = facts['run_generation']
+            prior = record.setdefault('rollback_generation', generation)
+            if generation != prior:
+                raise CoordinationError('run_binding_conflict')
+            persist(record)
+            bind_run(reader, spec['run'], record['replacement'], spec['handle'],
+                     _transfer_request(record, 'restore'), previous_generation=prior)
+            facts = self.transfer_facts(record, reader=reader)
+        if (facts['run_side'] != 'predecessor' or not facts['registry_matches_old']
+                or 'rollback_generation' not in record
+                or facts['run_generation'] <= record['rollback_generation']):
+            raise CoordinationError('transfer_recovery_unverified')
+        return facts
+
+
+def _predecessor_binding(spec):
+    return {'runtimeId': spec['runtime'], 'terminalHandle': spec['handle'],
+            'incarnationId': spec['incarnation'], 'worktreeId': spec['workspace'], 'worktreePath': spec['worktree']}
+
+
+def _registry_side(record, current, old, new):
+    if current.get('role') == 'rootorc':
+        if current.get('brand') == 'claude' and registry_matches(current, old):
+            return 'predecessor'
+        if current.get('brand') == record['route']['agent'] and registry_matches(current, new):
+            return 'replacement'
+    return 'third_party'
+
+
+def _transfer_request(record, step):
+    return str(uuid5(NAMESPACE_OID, f"opena2a:{step}:{record['id']}"))
 
 
 def backup_title(plan_id):
@@ -692,9 +807,10 @@ def notify_backup(store, plan_id, host):
 
 
 def _private_text(path, *, limit=16 * 1024 * 1024):
-    import os
-    import stat
-
+    path = Path(path)
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise PlanError('handoff_file_unverified')
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as source:
         meta = os.fstat(source.fileno())
         if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077 or meta.st_size > limit:
@@ -714,7 +830,10 @@ def record_handoff(store, plan_id, host, *, pid, envelope=None, anchor=None):
         if not caller or list(caller[:2]) != [spec['handle'], spec['incarnation']]:
             raise PlanError('predecessor_required')
         if envelope is not None:
-            data = json.loads(_private_text(envelope, limit=1024 * 1024))
+            try:
+                data = json.loads(_private_text(envelope, limit=1024 * 1024))
+            except (json.JSONDecodeError, UnicodeError, RecursionError):
+                raise PlanError('handoff_envelope_invalid') from None
             if (not isinstance(data, dict) or data.get('protocol') != 'A2A-Handoff-v1'
                     or not isinstance(data.get('summary'), str) or not data['summary'].strip()):
                 raise PlanError('handoff_envelope_invalid')
@@ -783,31 +902,106 @@ def read_takeover(store, plan_id, host, *, pid, digest, offset, limit):
         return {'text': body[offset:end], 'next_offset': end, 'characters': len(body), 'digest': digest}
 
 
+def _save_transfer_failure(store, record, host, error):
+    code = (error.code if isinstance(error, CommandError)
+            else str(error) if isinstance(error, (PlanError, RelocateError, CoordinationError, SwitchError))
+            else 'transfer_unavailable')
+    try:
+        facts = host.transfer_facts(record)
+    except _TRANSFER_ERRORS:
+        facts = {'run_side': 'unavailable', 'registry_side': 'unavailable', 'next_operator': 'rootorc_or_human'}
+    if facts.get('conflict') or code in ('registry_binding_conflict', 'run_binding_conflict',
+                                         'transfer_recovery_conflict'):
+        facts.update(conflict=True, next_operator='rootorc_or_human')
+        record['phase'] = 'conflict'
+    record['transfer_recovery'] = dict(facts, last_error=code)
+    store.save(record)
+
+
+def transfer_status(record):
+    facts = record.get('transfer_recovery')
+    if not facts:
+        return None
+    return {key: facts.get(key) for key in (
+        'run_side', 'run_generation', 'registry_side', 'registry_matches_old',
+        'registry_matches_new', 'conflict', 'last_error', 'next_operator',
+    )}
+
+
 def take_over(store, plan_id, host, *, pid):
     with store.locked(plan_id) as record:
         if record['phase'] == 'taken_over':
+            host.backup_caller(record, pid)
             return 'taken_over'
         store.require(record)
         if record['phase'] not in ('handoff_ready', 'transfer_pending'):
             raise PlanError('backup_not_ready')
         host.backup_caller(record, pid)
+        if record.get('rollback_generation') is not None:
+            raise PlanError('transfer_rollback_pending')
         packet = record.get('packet')
         if packet is None or record['delivered'] != packet['characters']:
             raise PlanError('handoff_read_required')
-        source = host.takeover_source(record)
+        try:
+            source = host.takeover_source(record)
+        except _TRANSFER_ERRORS as error:
+            _save_transfer_failure(store, record, host, error)
+            raise
         if source != 'exhausted' and not (source == 'replacement' and record['phase'] == 'transfer_pending'):
             raise PlanError('claude_limit_unverified')
-        record['phase'] = 'transfer_pending'
-        store.save(record)
-        host.transfer_run(record)
+        try:
+            host.transfer_run(record, persist=store.save, authorize=lambda: store.require(record))
+        except _TRANSFER_ERRORS as error:
+            _save_transfer_failure(store, record, host, error)
+            raise
         record['phase'] = 'taken_over'
+        record.pop('transfer_recovery', None)
         store.save(record)
         return 'taken_over'
+
+
+def reconcile_takeover(store, plan_id, host, *, pid, rollback=False):
+    """Read back both bindings, or undo only an approved half-transfer of the Run."""
+    with store.locked(plan_id) as record:
+        store.require(record, recovery=True)
+        spec = record['spec']
+        caller = host.terminal(pid, spec['runtime'])
+        original = caller and tuple(caller[:2]) == (spec['handle'], spec['incarnation'])
+        if rollback and not original:
+            raise PlanError('predecessor_required')
+        if not original and not host.operator(pid, spec['runtime']):
+            host.backup_caller(record, pid)
+        if record['phase'] not in ('handoff_ready', 'transfer_pending', 'conflict', 'taken_over', 'closed'):
+            raise PlanError('backup_not_ready')
+        if rollback:
+            if record['phase'] == 'closed':
+                return {'code': 'closed', 'recovery': transfer_status(record)}
+            if record['phase'] != 'transfer_pending':
+                raise PlanError('transfer_recovery_unavailable')
+            try:
+                facts = host.rollback_run(record, persist=store.save)
+            except _TRANSFER_ERRORS as error:
+                _save_transfer_failure(store, record, host, error)
+                raise
+            record['phase'] = 'closed'
+            facts.update(next_operator=None, last_error=None)
+        else:
+            facts = host.transfer_facts(record)
+            facts['last_error'] = (record.get('transfer_recovery') or {}).get('last_error')
+            if facts['conflict'] and record['phase'] in ('handoff_ready', 'transfer_pending'):
+                record['phase'] = 'conflict'
+            elif (facts['run_side'] == 'replacement' and facts['registry_matches_old']
+                  and (record['revoked'] or utc_now(store.clock()) >= utc_now(record['expires_at']))):
+                facts['next_operator'] = 'predecessor'
+        record['transfer_recovery'] = facts
+        store.save(record)
+        return {'code': record['phase'], 'recovery': transfer_status(record)}
 
 
 def emit_takeover_events(conn, records, snapshot, now):
     if not snapshot.registry_config or not snapshot.runtime_id:
         return
+    runtime_key = snapshot.scope or _key(snapshot.registry_config.secret, snapshot.runtime_id, 'runtime')
     for record in records:
         if record['spec']['runtime'] != snapshot.runtime_id:
             continue
@@ -815,15 +1009,15 @@ def emit_takeover_events(conn, records, snapshot, now):
         with conn:
             if record.get('handoff_missing'):
                 _open(conn, 'rootorc_handoff_missing', 'local', scope_key, 'handoff_missing',
-                      now, severity='human')
+                      now, severity='human', runtime=runtime_key)
             if record.get('takeover_due') and record['phase'] not in ('taken_over', 'closed'):
                 _open(conn, 'rootorc_takeover_due', 'local', scope_key, 'takeover_due',
-                      now, severity='human')
+                      now, severity='human', runtime=runtime_key)
             else:
                 _close(conn, 'local', scope_key, 'rootorc_takeover_due', now, 'backup_state_changed')
-            if record['phase'] == 'transfer_pending':
+            if record['phase'] in ('transfer_pending', 'conflict'):
                 _open(conn, 'rootorc_takeover_review', 'local', scope_key, 'takeover_unconfirmed',
-                      now, severity='human')
+                      now, severity='human', runtime=runtime_key)
             else:
                 _close(conn, 'local', scope_key, 'rootorc_takeover_review', now, 'backup_state_changed')
         if record['phase'] != 'taken_over' or not snapshot.scope:
@@ -834,4 +1028,5 @@ def emit_takeover_events(conn, records, snapshot, now):
         if session:
             with conn:
                 _open(conn, 'rootorc_takeover_complete', 'session', session.key, 'takeover_verified',
-                      now, runtime=snapshot.scope)
+                      now, runtime=snapshot.scope, agent=record['route']['agent'],
+                      session_ref=json.dumps({'terminal_handle': record['replacement']}))

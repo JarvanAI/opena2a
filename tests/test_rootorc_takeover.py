@@ -1,0 +1,443 @@
+"""Exercise handoff and D41 transfers against synthetic on-host evidence."""
+
+from contextlib import closing, redirect_stdout
+from datetime import timedelta
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from opena2a.daemon.service import DaemonConfig
+from opena2a.ops.coordination import CoordinationError
+from opena2a.ops.operation_plan import OperationPlans, PlanError
+from opena2a.ops.rootorc_handoff import (
+    RootorcHost, backup_title, prepare_takeover, read_takeover, record_handoff, take_over,
+)
+from opena2a.runner import CommandError
+from opena2a.sessions.relocation import project_dir
+from opena2a.timeutil import utc_now
+from test_rootorc_backup import NOW
+
+RUNTIME = 'fixture-runtime'
+RUN = 'run-fixture'
+SID = '00000000-0000-4000-8000-000000000004'
+IDENTITY = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+
+
+class TakeoverTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.worktree = self.root / 'worktree'
+        self.worktree.mkdir()
+        self.proc = self.root / 'proc'
+        self.proc.mkdir()
+        self.store = OperationPlans(self.root / 'rootorc-backup', clock=lambda: NOW)
+        config = self.root / '.claude'
+        project = project_dir(config, self.worktree)
+        project.mkdir(parents=True)
+        self.source = project / (SID + '.jsonl')
+        self.write_dialogue()
+        self.accounts = self.root / 'accounts.toml'
+        self.accounts.write_text('[[account]]\nid = "<claude-test>"\nagent = "claude"\ntracked = true\n')
+        profile = self.root / '.codex' / 'accounts'
+        profile.mkdir(parents=True)
+        (profile / 'current_profile').write_text('fixture-codex\n')
+        self.spec = {'runtime': RUNTIME, 'run': RUN, 'registry': IDENTITY,
+                     'handle': 'term_source', 'incarnation': 'inc-source', 'workspace': 'fixture-worktree',
+                     'worktree': str(self.worktree), 'session': SID, 'config': str(config), 'account': '<claude-test>'}
+        self.plan = self.store.create(self.spec)
+        self.rows = {}
+        self.make_terminal('source', 'claude', 100, 'Source')
+        self.make_terminal('backup', 'codex', 200, backup_title(self.plan))
+        self.registry = dict(zip(('authority_id', 'profile_id', 'agent_name'), IDENTITY),
+                             view='current-diagnostic', brand='claude', role='rootorc',
+                             binding_diagnostics=self.diagnostics('source', execution_host='fixture-host-key'))
+        self.run_state = {'id': RUN, 'coordinator_handle': 'term_source', 'consumer_generation': 4}
+        self.tasks = [{'id': 'task-fixture'}]
+        self.dispatches = [{'dispatchId': 'dispatch-fixture', 'agentTerminalHandle': 'term_worker'}]
+        self.writes = []
+        self.registry_fails = False
+        self.run_lost = False
+        self.quota_used = 100
+        self.reader = SimpleNamespace(query=self.query, run=self.run_cli, runtime_id=RUNTIME,
+                                      local_accounts=self.local_accounts, capabilities=set())
+        directory = {'ao_cli': 'fake-ao', 'sources': [{'authority_id': IDENTITY[0], 'profile_id': IDENTITY[1]}]}
+        with patch('opena2a.ops.agy_switch_host.load_daemon_config',
+                   return_value=DaemonConfig(directory=directory, runtime_id=RUNTIME)):
+            self.host = RootorcHost(proc=self.proc, runner=self.run_cli, home=self.root, account_path=self.accounts)
+        self.enterContext(patch.object(self.host, 'reader', return_value=self.reader))
+        self.enterContext(patch.object(self.host, 'operator', side_effect=lambda pid, _runtime: (
+            (tuple(IDENTITY), 'term_source', 'inc-source', (100, 100)) if pid == 102 else None)))
+        self.store.authorize(self.plan, self.host, pid=102)
+        with self.store.locked(self.plan) as record:
+            record.update(phase='handoff_ready', replacement='term_backup', backup_incarnation='inc-backup',
+                          launch_incarnation='inc-backup', route={'agent': 'codex', 'cli_model': 'gpt-6.2-astra',
+                                                                 'profile': 'fixture-codex'})
+            self.store.save(record)
+
+    def write_dialogue(self, anchor=True):
+        lines = [('fixture-old', 'Synthetic earlier context')]
+        if anchor:
+            lines.append(('fixture-anchor', 'Synthetic checkpoint'))
+        lines.append(('fixture-followup', 'Synthetic public continuation after the checkpoint'))
+        self.source.write_text(''.join(json.dumps({'sessionId': SID, 'uuid': turn_id, 'type': 'user',
+                                                   'message': {'content': text}}) + '\n' for turn_id, text in lines))
+
+    def make_terminal(self, name, agent, shell, title):
+        handle = 'term_' + name
+        row = self.rows[handle] = {'handle': handle, 'title': title, 'tabId': 'tab-' + name,
+            'leafId': 'leaf-' + name, 'incarnationId': 'inc-' + name, 'rootProcessId': shell,
+            'ptyId': 'pty-' + name, 'worktreeId': 'fixture-worktree', 'worktreePath': str(self.worktree),
+            'agentIdentity': agent, 'agentWait': None, 'writable': True, 'connected': True, 'orphaned': False}
+        for pid, parent, name in ((shell, 0, 'shell'), (shell + 1, shell, agent), (shell + 2, shell + 1, 'opena2a')):
+            folder = self.proc / str(pid)
+            folder.mkdir()
+            fields = ['S', str(parent), str(pid), str(shell), str(shell + 5), str(shell + 2), *(['0'] * 13), str(pid)]
+            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+            env = {'ORCA_TERMINAL_HANDLE': handle, 'ORCA_PANE_KEY': row['tabId'] + ':' + row['leafId']}
+            (folder / 'environ').write_bytes(b'\0'.join(f'{key}={value}'.encode() for key, value in env.items()))
+            (folder / 'cmdline').write_bytes(f'{name}\0--model\0gpt-6.2-astra\0'.encode())
+
+    def diagnostics(self, terminal, *, execution_host=None):
+        row = self.rows['term_' + terminal]
+        binding = {key: row[key] for key in ('incarnationId', 'tabId', 'leafId', 'worktreeId', 'worktreePath')}
+        binding.update(terminalHandle=row['handle'], runtimeId=RUNTIME)
+        if execution_host:
+            binding['executionHostId'] = execution_host
+        return binding
+
+    def query(self, service, action, *args, **kwargs):
+        if (service, action) == ('terminal', 'list'):
+            return {'terminals': list(self.rows.values()), 'truncated': False}
+        if (service, action) == ('terminal', 'show'):
+            return {'terminal': self.rows[args[1]]}
+        if (service, action) == ('orchestration', 'worker-list'):
+            return {'scope': {'source': 'all'}, 'workers': self.dispatches,
+                    'page': {'hasMore': False, 'nextCursor': None}}
+        if (service, action) == ('orchestration', 'run-show'):
+            return {'run': dict(self.run_state)}
+        if (service, action) == ('orchestration', 'run-use'):
+            self.writes.append((service, action, args))
+            self.run_state.update(coordinator_handle=args[3], consumer_generation=self.run_state['consumer_generation'] + 1)
+            if self.run_lost:
+                raise CommandError('timeout')
+            return {}
+        raise AssertionError((service, action, args))
+
+    def local_accounts(self):
+        now = utc_now()
+        window = {'usedPercent': self.quota_used, 'resetsAt': int((now + timedelta(hours=1)).timestamp() * 1000)}
+        return {'claude': {'accounts': [], 'activeAccountId': None},
+                'rateLimits': {'claude': {'status': 'ok', 'updatedAt': int(now.timestamp() * 1000),
+                    'session': window, 'weekly': window, 'usageMetadata': {'authProvenance': 'system'}}}}
+
+    def run_cli(self, command, *, timeout):
+        if 'show' in command:
+            return json.dumps(self.registry)
+        if 'observe' in command:
+            self.writes.append(('registry', 'observe'))
+            if self.registry_fails:
+                raise CommandError('timeout')
+            observed = json.loads(Path(command[-1]).read_text())
+            self.registry = dict(self.registry, **observed)
+            return json.dumps({'result': 'REGISTERED', 'readBackVerified': True})
+        raise AssertionError(command)
+
+    def envelope(self):
+        folder = self.root / 'private-handoff'
+        folder.mkdir(mode=0o700)
+        path = folder / 'envelope.json'
+        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}))
+        path.chmod(0o600)
+        return path
+
+    def pages(self, receipt):
+        offset, chunks = 0, []
+        while offset < receipt['characters']:
+            page = read_takeover(self.store, self.plan, self.host, pid=202, digest=receipt['digest'],
+                                 offset=offset, limit=17)
+            offset = page['next_offset']
+            chunks.append(page['text'])
+        return ''.join(chunks)
+
+    def prepared(self):
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.pages(receipt)
+        return receipt
+
+    def test_complete_handoff_uses_exact_anchor_and_preserves_run_tasks_and_name(self):
+        file = self.envelope()
+        self.assertEqual(record_handoff(self.store, self.plan, self.host, pid=102, envelope=file,
+                                       anchor='fixture-anchor'), 'handoff_recorded')
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.assertFalse(receipt['handoff_missing'])
+        with self.assertRaisesRegex(PlanError, 'handoff_cursor_invalid'):
+            read_takeover(self.store, self.plan, self.host, pid=202, digest=receipt['digest'], offset=1, limit=1)
+        with self.assertRaisesRegex(PlanError, 'handoff_digest_changed'):
+            read_takeover(self.store, self.plan, self.host, pid=202, digest='wrong', offset=0, limit=1)
+        body = self.pages(receipt)
+        self.assertIn('Synthetic handoff', body)
+        self.assertIn('Synthetic public continuation', body)
+        self.assertNotIn('Synthetic earlier context', body)
+        self.assertEqual((self.store.root / (self.plan + '.dialogue')).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.store.root.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+        self.assertEqual([write[:2] for write in self.writes], [('orchestration', 'run-use'), ('registry', 'observe')])
+        self.assertEqual(self.run_state, {'id': RUN, 'coordinator_handle': 'term_backup', 'consumer_generation': 5})
+        self.assertEqual(self.registry['agent_name'], IDENTITY[-1])
+        self.assertEqual(self.registry['role'], 'rootorc')
+        self.assertEqual(self.registry['binding_diagnostics']['executionHostId'], 'fixture-host-key')
+        self.assertEqual(self.tasks, [{'id': 'task-fixture'}])
+        self.assertEqual(self.dispatches, [{'dispatchId': 'dispatch-fixture', 'agentTerminalHandle': 'term_worker'}])
+        self.quota_used = 0
+        with self.assertRaisesRegex(PlanError, 'replacement_required'):
+            take_over(self.store, self.plan, self.host, pid=102)
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+        self.assertEqual(len(self.writes), 2)
+
+    def test_partial_transfer_journals_both_sides_and_replays_without_rebinding_run(self):
+        self.prepared()
+        self.registry_fails = True
+        with self.assertRaisesRegex(CommandError, 'timeout'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        record = self.store.read(self.plan)
+        self.assertEqual(record['phase'], 'transfer_pending')
+        self.assertEqual(record['before_generation'], 4)
+        self.assertEqual(record['transfer_recovery']['run_side'], 'replacement')
+        self.assertTrue(record['transfer_recovery']['registry_matches_old'])
+        self.assertEqual(record['transfer_recovery']['next_operator'], 'backup')
+        self.registry_fails = False
+        self.quota_used = 0
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+        self.assertEqual([write[:2] for write in self.writes].count(('orchestration', 'run-use')), 1)
+
+    def test_wrong_registry_brand_prevents_any_run_write(self):
+        self.prepared()
+        self.registry['binding_diagnostics'] = self.diagnostics('backup')
+        with self.assertRaisesRegex(CoordinationError, 'registry_binding_conflict'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        self.assertEqual(self.store.read(self.plan)['phase'], 'conflict')
+        self.assertEqual(self.writes, [])
+
+    def invoke(self, pid, *args):
+        from opena2a.cli_rootorc import main
+
+        with (patch('opena2a.cli_rootorc.RootorcHost', return_value=self.host),
+              patch('opena2a.cli_rootorc.OperationPlans', return_value=self.store),
+              patch('opena2a.cli_rootorc.os.getpid', return_value=pid),
+              redirect_stdout(StringIO()) as output):
+            result = main(args)
+        return result, json.loads(output.getvalue())
+
+    def test_revoked_half_transfer_reconciles_and_rolls_back_only_from_original(self):
+        self.prepared()
+        self.registry_fails = True
+        with self.assertRaises(CommandError):
+            take_over(self.store, self.plan, self.host, pid=202)
+        self.store.authorize(self.plan, self.host, pid=102, revoke=True)
+        status, observed = self.invoke(202, 'backup', '--status', self.plan)
+        self.assertEqual(status, 0)
+        self.assertEqual(observed['recovery']['run_side'], 'replacement')
+        self.assertNotIn('term_backup', json.dumps(observed))
+        args = ('takeover', '--plan-id', self.plan)
+        self.assertEqual(self.invoke(202, *args, '--commit')[1]['code'], 'approval_revoked')
+        status, facts = self.invoke(102, *args, '--reconcile')
+        self.assertEqual(status, 0)
+        self.assertEqual(facts['recovery']['next_operator'], 'predecessor')
+        self.assertEqual(self.invoke(202, *args, '--rollback')[1]['code'], 'predecessor_required')
+        self.assertEqual(self.invoke(102, *args, '--rollback')[1]['code'], 'closed')
+        self.assertEqual(self.run_state['coordinator_handle'], 'term_source')
+        self.assertEqual(self.run_state['consumer_generation'], 6)
+        self.assertEqual(self.registry['binding_diagnostics'], self.diagnostics('source', execution_host='fixture-host-key'))
+
+    def test_lost_reply_checks_generation_before_registry_write(self):
+        self.prepared()
+        self.run_lost = True
+        with self.assertRaisesRegex(CommandError, 'timeout'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        self.assertEqual(self.store.read(self.plan)['phase'], 'transfer_pending')
+        self.run_lost = False
+        self.run_state['consumer_generation'] = 4
+        with self.assertRaisesRegex(CoordinationError, 'run_binding_conflict'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        self.assertEqual(self.store.read(self.plan)['phase'], 'conflict')
+        self.assertEqual([entry[:2] for entry in self.writes], [('orchestration', 'run-use')])
+
+    def test_preflight_read_failure_does_not_claim_transfer(self):
+        self.prepared()
+        run_cli = self.run_cli
+
+        def unavailable(args, *, timeout):
+            if 'show' in args:
+                raise CommandError('timeout')
+            return run_cli(args, timeout=timeout)
+
+        self.reader.run = unavailable
+        with self.assertRaisesRegex(CommandError, 'timeout'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        record = self.store.read(self.plan)
+        self.assertEqual(record['phase'], 'handoff_ready')
+        self.assertEqual(record['transfer_recovery']['registry_side'], 'unavailable')
+        self.assertEqual(self.writes, [])
+
+    def test_third_party_run_and_worker_are_fenced(self):
+        self.dispatches = [{'agentTerminalHandle': 'term_backup', 'terminalState': 'active', 'runId': 'run-ancestor'}]
+        with self.assertRaisesRegex(PlanError, 'replacement_not_independent'):
+            prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.dispatches = []
+        self.prepared()
+        self.run_state['coordinator_handle'] = 'term_third_party'
+        with self.assertRaisesRegex(CoordinationError, 'run_binding_conflict'):
+            take_over(self.store, self.plan, self.host, pid=202)
+        record = self.store.read(self.plan)
+        self.assertEqual(record['phase'], 'conflict')
+        self.assertEqual(record['transfer_recovery']['next_operator'], 'rootorc_or_human')
+        self.assertEqual(self.writes, [])
+
+    def test_handoff_cli_validates_permissions_envelope_and_anchor(self):
+        path = self.envelope()
+        args = ('handoff', '--plan-id', self.plan, '--file', str(path), '--after', 'fixture-anchor')
+        self.assertEqual(self.invoke(202, *args)[1]['code'], 'predecessor_required')
+        path.parent.chmod(0o755)
+        self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_file_unverified')
+        path.parent.chmod(0o700)
+        path.chmod(0o644)
+        self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_file_unverified')
+        path.chmod(0o600)
+        path.write_text('{ malformed envelope')
+        self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_envelope_invalid')
+        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}))
+        self.assertEqual(self.invoke(102, *args[:-1], 'bad-anchor')[1]['code'], 'handoff_anchor_unverified')
+        self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_recorded')
+        _, ready = self.invoke(202, 'takeover', '--plan-id', self.plan, '--prepare')
+        cache = self.store.root / (self.plan + '.dialogue')
+        cache.write_text('synthetic changed digest')
+        code, result = self.invoke(202, 'takeover', '--plan-id', self.plan, '--read', '--digest', ready['digest'])
+        self.assertEqual((code, result['code']), (2, 'handoff_digest_changed'))
+        self.assertEqual(self.writes, [])
+
+    def test_missing_handoff_uses_verified_anchor_and_reaches_human(self):
+        from opena2a.daemon.delivery import HumanChannel, OrcaTransport, advance_delivery
+        from opena2a.daemon.events import detect_events, DetectionRules
+        from opena2a.daemon.orca import RegistryConfig, RuntimeSnapshot, recipients_for
+        from opena2a.ops.rootorc_handoff import emit_takeover_events
+        from opena2a.store import open_db
+
+        record_handoff(self.store, self.plan, self.host, pid=102, anchor='fixture-anchor')
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.assertTrue(receipt['handoff_missing'])
+        body = self.pages(receipt)
+        self.assertIn('Synthetic public continuation', body)
+        self.assertNotIn('Synthetic earlier context', body)
+        channel = HumanChannel(self.root, mode='file')
+        registry = RegistryConfig(None, 'local', RUNTIME, b'x' * 32)
+        snapshot = RuntimeSnapshot(runtime_id=RUNTIME, scope='1' * 64, registry_config=registry, routing_ready=True)
+        with closing(open_db(self.root / 'events.sqlite')) as conn:
+            emit_takeover_events(conn, self.store.records(), snapshot, NOW)
+            from dataclasses import replace
+            other_runtime = replace(snapshot, runtime_id='another-fixture', scope='2' * 64)
+            self.assertEqual(detect_events(conn, other_runtime, [], now=NOW, rules=DetectionRules()), [])
+            event, = detect_events(conn, snapshot, [], now=NOW, rules=DetectionRules())
+            targets = recipients_for(event, snapshot, active_accounts={})
+            self.assertEqual(targets, ())
+            advance_delivery(conn, event, targets, now=NOW, transport=OrcaTransport(snapshot, channel, budget=0),
+                             notify_only=True)
+        self.assertIn('rootorc_handoff_missing', channel.path.read_text())
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+
+    def test_bad_saved_anchor_falls_back_and_rejects_unsafe_ao_script(self):
+        record_handoff(self.store, self.plan, self.host, pid=102, anchor='fixture-anchor')
+        self.write_dialogue(anchor=False)
+        folder = self.root / '.agents' / 'skills' / 'orca-a2a-comm' / 'scripts'
+        folder.mkdir(parents=True)
+        untrusted = self.root / 'untrusted.py'
+        untrusted.touch()
+        reader = folder / 'ao-session-read.py'
+        reader.symlink_to(untrusted)
+        with self.assertRaisesRegex(PlanError, 'ao_reader_unavailable'):
+            self.host._read_ao(self.source)
+        reader.unlink()
+        reader.touch()
+        reader.chmod(0o666)
+        with self.assertRaisesRegex(PlanError, 'ao_reader_unavailable'):
+            self.host._read_ao(self.source)
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.assertTrue(receipt['handoff_missing'])
+        self.assertEqual(receipt['coverage'], 'adapter_current_segment')
+        self.assertIn('Synthetic earlier context', self.pages(receipt))
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+
+    def test_reset_after_completed_takeover_keeps_owner_and_marks_event_complete(self):
+        from opena2a.daemon.events import event_view
+        from opena2a.daemon.orca import RegistryConfig, RuntimeSnapshot, Session, _key
+        from opena2a.ops.rootorc_handoff import poll_backups
+        from opena2a.quota.forecast import load_quota_rules
+        from opena2a.store import open_db
+
+        self.prepared()
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+        self.quota_used = 0
+        registry = RegistryConfig({'fixture': True}, 'local', RUNTIME, b'x' * 32)
+        owner = _key(registry.secret, 'recipient', *IDENTITY)
+        scope = '1' * 64
+        session = Session('2' * 64, 'codex', owner=owner, scope=scope, session_ref={'terminal_handle': 'term_backup'})
+        snapshot = RuntimeSnapshot('active', True, scope, (session,), registry_config=registry,
+                                   runtime_id=RUNTIME, routing_ready=True)
+        with closing(open_db(self.root / 'events.sqlite')) as conn:
+            poll_backups(conn, root=self.root, snapshot=snapshot, rows=[], quota_rules=load_quota_rules(),
+                         now=NOW, runner=self.run_cli)
+            event_id, = conn.execute("SELECT id FROM daemon_events WHERE code = 'rootorc_takeover_complete'").fetchone()
+            complete = event_view(conn, event_id)
+            self.assertIsNone(complete['playbook'])
+            self.assertEqual(complete['terminal_handle'], 'term_backup')
+        self.assertEqual(self.run_state['coordinator_handle'], 'term_backup')
+        self.assertEqual(len(self.writes), 2)
+
+    def test_absent_history_allows_g1_takeover(self):
+        self.source.unlink()
+        receipt = self.prepared()
+        self.assertEqual(receipt['coverage'], 'history_unavailable')
+        self.assertEqual(receipt['characters'], 0)
+        self.assertTrue(receipt['handoff_missing'])
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+
+    def test_ao_reader_safe_file_supplies_bounded_fallback_pages(self):
+        folder = self.root / '.agents' / 'skills' / 'orca-a2a-comm' / 'scripts'
+        folder.mkdir(parents=True)
+        program = folder / 'ao-session-read.py'
+        program.touch(mode=0o600)
+        body = 'Synthetic AO public reply'
+        pages = [
+            {'result': 'SELECTED', 'selected_characters': len(body), 'sha256': 'fixture-digest',
+             'leaf_uuid': 'fixture-leaf', 'selection_id': 'fixture-selection', 'selection_complete': True},
+            {'result': 'PAGE', 'selection_id': 'fixture-selection', 'sha256': 'fixture-digest',
+             'start': 0, 'end': len(body), 'total': len(body), 'text': body},
+        ]
+        with patch.object(self.host, 'runner', side_effect=[json.dumps(response) for response in pages]) as runner:
+            receipt = self.prepared()
+        self.assertEqual(receipt['coverage'], 'ao_branch_reader')
+        self.assertEqual(self.pages(receipt), body)
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_args.args[0][-4:], ['--cursor', '0', '--chars', '12000'])
+
+    def test_agy_caller_requires_the_approved_isolated_home(self):
+        self.rows['term_backup']['agentIdentity'] = 'antigravity'
+        process = self.proc / '201'
+        (process / 'stat').write_text((process / 'stat').read_text().replace('(codex)', '(agy)'))
+        (process / 'cmdline').write_bytes(b'agy\0--model\0gemini-4-carbon-high\0')
+        with self.store.locked(self.plan) as record:
+            record['route'] = {'agent': 'antigravity', 'cli_model': 'gemini-4-carbon-high', 'profile': 'fixture-agy'}
+            self.store.save(record)
+        record = self.store.read(self.plan)
+        evidence = (process / 'environ').read_bytes()
+        (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(self.root).encode())
+        with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
+            self.host.backup_caller(record, 202)
+        expected = self.root / '.agyw' / 'homes' / 'fixture-agy'
+        expected.mkdir(parents=True)
+        (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(expected).encode())
+        self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
