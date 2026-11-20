@@ -6,10 +6,11 @@ from datetime import timedelta
 import json
 import os
 
-from .daemon.service import LockBusy, private_lock
+from .daemon.service import DaemonError, private_lock
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
+from .ops.playbooks import PlaybookError
 from .ops.rootorc_handoff import (
     RootorcHost, catalog_routes, prepare_takeover, read_takeover, reconcile_takeover,
     record_handoff, take_over, transfer_status,
@@ -17,7 +18,10 @@ from .ops.rootorc_handoff import (
 from .ops.session_relocate import RelocateError
 from .paths import data_dir
 from .quota.accounts import AccountError, load_accounts
+from .quota.model import QuotaSourceError
+from .router.launch import LaunchError
 from .runner import CommandError
+from .sessions.relocation import RelocationError
 from .store import StoreError, open_db_readonly
 from .timeutil import format_utc, utc_now
 
@@ -50,8 +54,8 @@ def main(argv=None):
     takeover.add_argument('--offset', type=int, default=0)
     takeover.add_argument('--limit', type=int, default=6000)
     args = parser.parse_args(argv)
-    store = OperationPlans(data_dir() / 'rootorc-backup')
     try:
+        store = OperationPlans(data_dir() / 'rootorc-backup')
         if args.command == 'handoff':
             code = record_handoff(store, args.plan_id, RootorcHost(), pid=os.getpid(),
                                   envelope=args.file, anchor=args.after)
@@ -114,11 +118,11 @@ def main(argv=None):
             view = dict(code='revoked' if args.revoke else 'approved', plan_id=record['id'])
         print(json.dumps(view))
         return 0
-    except (PlanError, RelocateError, SwitchError, CoordinationError, LockBusy) as error:
+    except (PlanError, RelocateError, RelocationError, PlaybookError, DaemonError, SwitchError, CoordinationError) as error:
         code = str(error)
-    except (CommandError, AccountError) as error:
+    except (CommandError, AccountError, StoreError, LaunchError, QuotaSourceError) as error:
         code = error.code
-    except (OSError, ValueError, TypeError, KeyError, StoreError, RecursionError):
+    except Exception:
         code = 'backup_unavailable'
     print(json.dumps({'code': code}))
     return 2

@@ -10,12 +10,13 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.__main__ import main
-from opena2a.daemon.service import DaemonConfig, LockBusy
+from opena2a.daemon.service import DaemonConfig, DaemonError, LockBusy
 from opena2a.ops.coordination import CoordinationError
 from opena2a.ops.operation_plan import OperationPlans, PlanError
+from opena2a.ops.playbooks import PlaybookError
 from opena2a.ops.session_relocate import RelocateError, RelocationHost, execute, restart_argv, resume, rollback
 from opena2a.runner import CommandError
-from opena2a.sessions.relocation import project_dir
+from opena2a.sessions.relocation import RelocationError, project_dir
 
 RUNTIME = 'fixture-runtime'
 RUN = 'run-fixture'
@@ -197,6 +198,20 @@ class NativeRelocationTests(unittest.TestCase):
 
     def mutations(self, action):
         return [row for row in self.runtime.writes if row[:2] == action]
+
+    def test_cli_reports_fixed_relocation_codes(self):
+        for error, expected in (
+            (RelocationError('session_unverified'), 'session_unverified'),
+            (RelocateError('session_busy'), 'session_busy'),
+            (PlaybookError('playbook_index_invalid'), 'playbook_index_invalid'),
+            (DaemonError('config_invalid'), 'config_invalid'),
+            (ValueError('unclassified detail'), 'relocation_unavailable'),
+        ):
+            with (self.subTest(error=type(error)), patch('opena2a.cli_session.RelocationHost.inspect', side_effect=error),
+                  redirect_stdout(StringIO()) as out):
+                self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source',
+                                       '--to', 'fixture-target', '--dry-run']), 2)
+                self.assertEqual(json.loads(out.getvalue()), {'code': expected})
 
     def test_host_dry_run_validates_proc_versions_splits_memory_and_title(self):
         target_memory = project_dir(self.config, self.target) / 'memory'

@@ -4,10 +4,11 @@ import argparse
 import json
 import os
 
-from .daemon.service import LockBusy
+from .daemon.service import DaemonError
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
+from .ops.playbooks import PlaybookError
 from .ops.session_relocate import RelocationHost, RelocateError, create_plan, execute, resume, rollback
 from .paths import data_dir
 from .runner import CommandError
@@ -69,11 +70,11 @@ def main(argv=None):
             view = dict(code='revoked' if args.revoke else 'approved', plan_id=record['id'])
         print(json.dumps(view))
         return 0
-    except (PlanError, RelocateError, RelocationError, LockBusy, SwitchError, CoordinationError) as error:
+    except (PlanError, RelocateError, RelocationError, PlaybookError, DaemonError, SwitchError, CoordinationError) as error:
         code = str(error)
     except CommandError as error:
         code = error.code
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except Exception:
         code = 'relocation_unavailable'
     print(json.dumps({'code': code}))
     return 2
