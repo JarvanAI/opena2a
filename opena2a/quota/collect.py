@@ -1,6 +1,6 @@
 """Collect read-only quota facts and query the latest stored observations."""
 
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 import json
 import os
 from pathlib import Path
@@ -24,12 +24,15 @@ OBSERVATION_ORDER = f'{_LATEST_ORDER}, quota_observations.rowid DESC'
 _COMMAND_TIMEOUT = 120
 _ACTIVE_AGENTS = {'codex-auth': 'codex', 'grok-switch': 'grok', 'agy-auth': 'antigravity'}
 
+ReadingKey = tuple[str, str, str, str, str, str | None, float]
+
 
 @dataclass
 class CollectResult:
     statuses: dict[str, str]
     counts: dict[str, int]
     warnings: list[str]
+    reading_keys: set[ReadingKey] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -144,16 +147,23 @@ def _collect_source(source, accounts, runner, now, home, active, max_age_minutes
     return parse_orca(json.loads(runner(command, timeout=_COMMAND_TIMEOUT)), accounts, active)
 
 
-def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> None:
+def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> set[ReadingKey]:
+    conn.execute('BEGIN IMMEDIATE')
     with conn:
         run = conn.execute(
             'INSERT INTO quota_runs(source, started_at, ok, error, observation_count, warnings) VALUES (?, ?, ?, ?, ?, ?)',
             (source, now, error is None, error, len(parsed.observations), json.dumps(parsed.warnings)),
         ).lastrowid
-        conn.executemany(
-            'INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            ((run, *astuple(observation)) for observation in parsed.observations),
-        )
+        conn.executemany("""
+            INSERT INTO quota_observations
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
+                WHERE source = ? AND account = ? AND pool = ? AND period = ?
+                  AND observed_at = ? AND resets_at IS ? AND used_percent = ?
+            )
+        """, ((run, *astuple(obs), source, obs.account, obs.pool, obs.period,
+                obs.observed_at, obs.resets_at, obs.used_percent) for obs in parsed.observations))
         conn.executemany(
             'INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
             ((run, item.account, item.observed_at, item.available, json.dumps(item.expiries))
@@ -163,6 +173,12 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
         account = parsed.active.get(agent)
         if is_account_id(account):
             conn.execute('INSERT INTO quota_active_accounts VALUES (?, ?, ?)', (run, agent, account))
+    if error is not None:
+        return set()
+    return {
+        (source, obs.account, obs.pool, obs.period, obs.observed_at, obs.resets_at, obs.used_percent)
+        for obs in parsed.observations
+    }
 
 
 def collect_quota(
@@ -187,7 +203,7 @@ def collect_quota(
         if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits):
             error = 'no_data'
         active.update(parsed.active)
-        _save_run(conn, source, now, parsed, error)
+        result.reading_keys.update(_save_run(conn, source, now, parsed, error))
         result.statuses[source] = error or 'ok'
         result.counts[source] = len(parsed.observations)
         result.warnings.extend(parsed.warnings)

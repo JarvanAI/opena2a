@@ -234,12 +234,35 @@ class StoreTests(unittest.TestCase):
                     run, '<codex-a>', 'codex', 'default', 'weekly', 23, None, '2026-09-09T12:00:00Z',
                 ))
         with contextlib.closing(open_db()) as conn:
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertGreaterEqual(conn.execute('PRAGMA user_version').fetchone()[0], 4)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'quota_active_accounts', 'decisions', 'outcomes'} <= tables)
             self.assertEqual(conn.execute('SELECT count(*) FROM quota_active_accounts').fetchone()[0], 0)
             row = conn.execute('SELECT warnings, used_percent FROM quota_runs JOIN quota_observations ON id = run_id')
             self.assertEqual(tuple(row.fetchone()), ('["window_unknown"]', 23))
+
+    def test_migration_5_collapses_identical_rows_and_preserves_v4_routes(self):
+        now = '2031-01-01T12:00:00Z'
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:4]):
+            with contextlib.closing(open_db()) as conn, conn:
+                for _ in range(2):
+                    run = conn.execute(
+                        "INSERT INTO quota_runs(source, started_at, ok) VALUES ('orca', ?, 1)", (now,),
+                    ).lastrowid
+                    conn.execute(
+                        "INSERT INTO quota_observations VALUES (?, '<test>', 'codex', 'default', '5h', 20, NULL, ?)",
+                        (run, now),
+                    )
+                conn.execute("INSERT INTO decisions VALUES ('fixture-route', ?, 'worker', 'code', 1, '{}')", (now,))
+                conn.execute(
+                    "INSERT INTO outcomes VALUES ('fixture-route', 'worker', 'candidate', '<test>', 'default', "
+                    "?, NULL, 'started', NULL, '[]', '[]')", (now,),
+                )
+        with contextlib.closing(open_db()) as conn:
+            self.assertEqual([tuple(row) for row in conn.execute('SELECT run_id FROM quota_observations')], [(2,)])
+            self.assertEqual(conn.execute('SELECT count(*) FROM quota_runs').fetchone()[0], 2)
+            self.assertEqual(conn.execute('SELECT count(*) FROM decisions NATURAL JOIN outcomes').fetchone()[0], 1)
+            self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
 
 
 if __name__ == '__main__':

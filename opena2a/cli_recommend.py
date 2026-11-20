@@ -138,16 +138,9 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     if not cached:
         try:
             if needs_refresh(conn, now, rules.max_age_minutes):
-                before = conn.execute('SELECT coalesce(max(id), 0) FROM quota_runs').fetchone()[0]
                 result = collect_quota(conn, accounts=accounts, now=now, max_age_minutes=rules.max_age_minutes)
                 statuses = result.statuses
-                refreshed = {
-                    tuple(row) for row in conn.execute(
-                        'SELECT account, pool, period, observed_at, source FROM quota_observations '
-                        'JOIN quota_runs ON quota_runs.id = run_id WHERE run_id > ? AND quota_runs.ok = 1',
-                        (before,),
-                    )
-                }
+                refreshed = result.reading_keys
         except Exception:
             # A failed refresh must not prevent reporting with the cache.
             statuses = dict.fromkeys(SOURCES, 'failed')
@@ -156,8 +149,9 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     windows = latest_quota(conn, accounts, now, rules.max_age_minutes)
     for index, window in enumerate(windows):
         if window.source in statuses:
-            identity = (window.account, window.pool, window.period, window.observed_at, window.source)
-            if identity not in refreshed:
+            identity = (window.source, window.account, window.pool, window.period,
+                        window.observed_at, window.resets_at, window.used_percent)
+            if statuses[window.source] != 'ok' or identity not in refreshed:
                 windows[index] = replace(window, flags=(*window.flags, 'refresh_failed'))
     warnings = ('refresh_failed',) if any(status != 'ok' for status in statuses.values()) else ()
     return now, windows, warnings

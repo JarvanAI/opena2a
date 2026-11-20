@@ -168,6 +168,24 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         'CREATE INDEX outcomes_pool_time ON outcomes(account, pool, started_at)',
     ),
+    (
+        """
+        DELETE FROM quota_observations WHERE rowid IN (
+            SELECT observation_id FROM (
+                SELECT quota_observations.rowid AS observation_id,
+                       row_number() OVER (
+                           PARTITION BY source, account, pool, period, observed_at, resets_at, used_percent
+                           ORDER BY run_id DESC, quota_observations.rowid DESC
+                       ) AS rank
+                FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
+            ) WHERE rank > 1
+        )
+        """,
+        'CREATE INDEX quota_obs_replay ON quota_observations(account, pool, period, observed_at, resets_at, used_percent)',
+        'CREATE INDEX quota_attempts_latest ON quota_runs(source, started_at DESC, id DESC)',
+        'CREATE INDEX quota_obs_run ON quota_observations(run_id)',
+        'CREATE INDEX reset_credits_run ON reset_credits(run_id)',
+    ),
 )
 
 

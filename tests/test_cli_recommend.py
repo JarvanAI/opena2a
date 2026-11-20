@@ -96,7 +96,7 @@ class CliRecommendTests(unittest.TestCase):
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(active={'antigravity': ACCOUNT}), 'no_data')
 
     def observation(self, conn, period, minute, used=23, source='agy-auth', started=None):
-        _save_run(conn, source, started or minute, ParseResult([
+        return _save_run(conn, source, started or minute, ParseResult([
             Observation(ACCOUNT, 'antigravity', 'gemini', period, used, RESET, minute),
         ], active={'antigravity': ACCOUNT} if source == 'agy-auth' else {}), None)
 
@@ -127,9 +127,9 @@ class CliRecommendTests(unittest.TestCase):
         )
 
         def refresh(conn, **kwargs):
-            self.observation(conn, 'weekly', self.clock, 22 if self.clock == NOW else 29)
-            self.observation(conn, '5h', self.clock, 44 if self.clock == NOW else 48)
-            return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [])
+            readings = self.observation(conn, 'weekly', self.clock, 22 if self.clock == NOW else 29)
+            readings.update(self.observation(conn, '5h', self.clock, 44 if self.clock == NOW else 48))
+            return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [], readings)
 
         with patch.object(cli_recommend, 'collect_quota', side_effect=refresh):
             self.assertEqual(self.report(route, 'start')[0], 0)
@@ -152,8 +152,8 @@ class CliRecommendTests(unittest.TestCase):
                 self.assertNotIn('sources', kwargs)
                 for source in SOURCES:
                     _save_run(conn, source, self.clock, ParseResult(), None)
-                self.observation(conn, 'weekly', self.clock, 32)
-                return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [])
+                readings = self.observation(conn, 'weekly', self.clock, 32)
+                return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [], readings)
 
             if phase == 'finish':
                 self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
@@ -164,6 +164,27 @@ class CliRecommendTests(unittest.TestCase):
                 self.assertEqual(runner.call_count, 1)
         windows = self.conn.execute('SELECT end_windows FROM outcomes WHERE finished_at IS NOT NULL').fetchone()[0]
         self.assertEqual(json.loads(windows)[0]['observed_at'], self.clock)
+
+    def test_report_uses_collector_receipt_for_deduplicated_rows(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW, 23)
+        route = self.read_route()
+        self.clock = END
+
+        def replay(conn, **kwargs):
+            with contextlib.closing(open_db()) as other:
+                self.observation(other, '5h', NOW, 16)
+            return CollectResult({'agy-auth': 'ok'}, {}, [], {
+                ('agy-auth', ACCOUNT, 'gemini', 'weekly', NOW, RESET, 23),
+            })
+
+        with patch.object(cli_recommend, 'collect_quota', side_effect=replay):
+            self.assertEqual(self.report(route, 'start')[0], 0)
+        windows = json.loads(self.conn.execute('SELECT start_windows FROM outcomes').fetchone()[0])
+        windows = {window['period']: window for window in windows}
+        self.assertEqual(windows['weekly']['observed_at'], NOW)
+        self.assertNotIn('refresh_failed', windows['weekly']['flags'])
+        self.assertIn('refresh_failed', windows['5h']['flags'])
 
     def test_report_cached_skips_refresh(self):
         self.prepare()
@@ -235,8 +256,8 @@ class CliRecommendTests(unittest.TestCase):
         self.clock = END
 
         def partial(conn, **kwargs):
-            self.observation(conn, '5h', END, 19)
-            return CollectResult({'orca': 'timeout', 'agy-auth': 'ok'}, {}, ['fixture@example.com'])
+            readings = self.observation(conn, '5h', END, 19)
+            return CollectResult({'orca': 'timeout', 'agy-auth': 'ok'}, {}, ['fixture@example.com'], readings)
 
         with patch.object(cli_recommend, 'collect_quota', side_effect=partial):
             code, out, err = self.report(route, 'finish', '--status', 'completed')
