@@ -9,7 +9,7 @@ import sys
 
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc, utc_now
-from .accounts import Account
+from .accounts import Account, is_account_id
 from .codex_log import latest_codex_log_limits
 from .model import Observation, ParseResult, QuotaSourceError, ResetCredits
 from .orca import parse_orca
@@ -24,6 +24,7 @@ _LATEST_ORDER = (
 )
 OBSERVATION_ORDER = f'{_LATEST_ORDER}, quota_observations.rowid DESC'
 _COMMAND_TIMEOUT = 120
+_ACTIVE_AGENTS = {'codex-auth': 'codex', 'grok-switch': 'grok', 'agy-auth': 'antigravity'}
 
 
 @dataclass
@@ -45,6 +46,13 @@ class QuotaRow:
     source: str | None
     age_minutes: float | None
     flags: tuple[str, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class ActiveAccount:
+    account: str | None
+    observed_at: str | None
     status: str
 
 
@@ -161,6 +169,10 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
             ((run, item.account, item.observed_at, item.available, json.dumps(item.expiries))
              for item in parsed.credits),
         )
+        agent = _ACTIVE_AGENTS.get(source)
+        account = parsed.active.get(agent)
+        if is_account_id(account):
+            conn.execute('INSERT INTO quota_active_accounts VALUES (?, ?, ?)', (run, agent, account))
 
 
 def collect_quota(
@@ -189,6 +201,27 @@ def collect_quota(
         result.statuses[source] = error or 'ok'
         result.counts[source] = len(parsed.observations)
         result.warnings.extend(parsed.warnings)
+    return result
+
+
+def latest_active(conn, accounts: list[Account], now: str, max_age_minutes: int = 10) -> dict[str, ActiveAccount]:
+    tracked = {(account.agent, account.id) for account in accounts if account.tracked}
+    result = {agent: ActiveAccount(None, None, 'unknown') for agent in _ACTIVE_AGENTS.values()}
+    rows = conn.execute("""
+        WITH ranked AS (
+            SELECT id, source, started_at,
+                   row_number() OVER (PARTITION BY source ORDER BY started_at DESC, id DESC) AS rank
+            FROM quota_runs WHERE source IN (?, ?, ?)
+        )
+        SELECT source, started_at, agent, account
+        FROM ranked JOIN quota_active_accounts ON run_id = id WHERE rank = 1
+    """, tuple(_ACTIVE_AGENTS))
+    for row in rows:
+        agent = _ACTIVE_AGENTS[row['source']]
+        account, observed = row['account'], row['started_at']
+        if agent == row['agent'] and (agent, account) in tracked:
+            status = 'stale' if _age_minutes(observed, now) > max_age_minutes else 'known'
+            result[agent] = ActiveAccount(account, observed, status)
     return result
 
 

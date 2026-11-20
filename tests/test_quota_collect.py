@@ -19,6 +19,8 @@ CODEX = Account('<codex-a>', 'codex', 'plus', 'fixture-profile-a', None, True)
 CODEX_B = replace(CODEX, id='<codex-b>', source_key='fixture-profile-b')
 GROK = Account('<grok-a>', 'grok', None, 'fixture-grok-id', None, True)
 GROK_B = replace(GROK, id='<grok-b>', source_key='fixture-grok-unused')
+AGY = Account('<agy-a>', 'antigravity', 'pro', 'fixture-agy-a', None, True)
+AGY_B = replace(AGY, id='<agy-b>', source_key='fixture-agy-b')
 
 
 class CollectTests(unittest.TestCase):
@@ -86,6 +88,53 @@ class CollectTests(unittest.TestCase):
             "SELECT account FROM quota_observations JOIN quota_runs ON id = run_id WHERE source = 'orca'",
         ).fetchall()
         self.assertEqual([row[0] for row in rows], [CODEX_B.id])
+
+    def test_active_snapshot_survives_no_data_and_ignores_orca_inference(self):
+        accounts = [CODEX, CODEX_B, GROK]
+        self.run_collect(accounts, ['orca'])
+        self.observe('codex-log', NOW, 42, account=CODEX_B)
+        self.assertTrue(hasattr(collect, 'latest_active'))
+        self.assertIsNone(collect.latest_active(self.conn, accounts, NOW)['codex'].account)
+
+        current = self.home / 'accounts' / 'current_profile'
+        current.parent.mkdir(parents=True)
+        current.write_text(CODEX.source_key)
+        result = self.run_collect(accounts, ['codex-auth', 'grok-switch'])
+        self.assertEqual(result.statuses['codex-auth'], 'no_data')
+        newer_quota = self.observe('codex-auth', NOW, 19, account=CODEX_B)
+        # The newer quota belongs to a separate, older attempt with no activation.
+        with self.conn:
+            self.conn.execute("UPDATE quota_runs SET started_at = '2026-09-09T11:58:00Z' WHERE id = ?", (newer_quota,))
+        route = collect.latest_active(self.conn, accounts, NOW)
+        self.assertEqual((route['codex'].account, route['codex'].status), (CODEX.id, 'known'))
+        self.assertEqual((route['grok'].account, route['grok'].status), (GROK.id, 'known'))
+        self.assertNotIn(CODEX.source_key, repr(list(self.conn.iterdump())))
+
+    def test_active_snapshot_latest_attempt_wins(self):
+        accounts = [AGY, AGY_B]
+
+        def run(entries):
+            def runner(*args, **kwargs):
+                if entries is None:
+                    raise CommandError('timeout')
+                return json.dumps({'schema_version': 1, 'data': {'accounts': entries}})
+
+            collect.collect_quota(self.conn, accounts=accounts, runner=runner, now=NOW, sources=['agy-auth'])
+
+        active = {'id': AGY.source_key, 'active': True}
+        run([active])
+        self.assertTrue(hasattr(collect, 'latest_active'))
+        known = collect.latest_active(self.conn, accounts, NOW)['antigravity']
+        self.assertEqual((known.account, known.observed_at, known.status), (AGY.id, NOW, 'known'))
+        stale = collect.latest_active(self.conn, accounts, '2026-09-09T12:11:00Z')['antigravity']
+        self.assertEqual((stale.account, stale.status), (AGY.id, 'stale'))
+        self.assertEqual(collect.latest_active(self.conn, [AGY_B], NOW)['antigravity'].status, 'unknown')
+        self.assertEqual(collect.latest_active(self.conn, [replace(AGY, tracked=False)], NOW)['antigravity'].status, 'unknown')
+        for entries in ([], None, [active, {'id': AGY_B.source_key, 'active': True}],
+                        [active, {'id': 'fixture-unknown', 'active': True}]):
+            run(entries)
+            unknown = collect.latest_active(self.conn, accounts, NOW)['antigravity']
+            self.assertEqual((unknown.account, unknown.status), (None, 'unknown'))
 
     def test_grok_offline_active_feeds_orca_and_inactive_warns(self):
         result = self.run_collect([GROK, GROK_B], ['orca', 'grok-switch'])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 import re
@@ -15,7 +15,8 @@ from ..paths import config_dir
 SOURCE_KEYS = {'codex': 'codex_profile', 'antigravity': 'agy_account', 'grok': 'grok_account'}
 SINGLE_ACCOUNT_AGENTS = frozenset({'claude', 'cursor'})
 _ID_RE = re.compile(r'^<[a-z0-9][a-z0-9-]*>$')
-_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked'})
+_AGYW_PROFILE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
+_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked', 'agyw_profile'})
 _ALL_SOURCE_KEYS = frozenset(SOURCE_KEYS.values())
 
 
@@ -37,9 +38,18 @@ class Account:
     id: str
     agent: str
     plan: str | None
-    source_key: str | None
+    source_key: str | None = field(repr=False)
     expires: date | None
     tracked: bool
+    agyw_profile: str | None = field(default=None, repr=False)
+
+
+def is_account_id(value: object) -> bool:
+    return isinstance(value, str) and _ID_RE.fullmatch(value) is not None
+
+
+def is_agyw_profile(value: object) -> bool:
+    return isinstance(value, str) and _AGYW_PROFILE_RE.fullmatch(value) is not None
 
 
 def _parse_account(item: Any, path: Path, idx: int) -> Account:
@@ -49,7 +59,7 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     if keys - _BASE_KEYS - _ALL_SOURCE_KEYS:
         raise AccountError('unknown_key', path, idx)
     account_id = item.get('id')
-    if not isinstance(account_id, str) or not _ID_RE.fullmatch(account_id):
+    if not is_account_id(account_id):
         raise AccountError('id', path, idx)
     agent = item.get('agent')
     if agent not in AGENTS:
@@ -70,7 +80,10 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     tracked = item.get('tracked', True)
     if not isinstance(tracked, bool):
         raise AccountError('field', path, idx)
-    return Account(account_id, agent, plan, source_key, expires, tracked)
+    agyw_profile = item.get('agyw_profile')
+    if agyw_profile is not None and (agent != 'antigravity' or not is_agyw_profile(agyw_profile)):
+        raise AccountError('agyw_profile', path, idx)
+    return Account(account_id, agent, plan, source_key, expires, tracked, agyw_profile)
 
 
 def load_accounts(path: Path | None = None) -> list[Account]:
@@ -89,6 +102,7 @@ def load_accounts(path: Path | None = None) -> list[Account]:
     accounts: list[Account] = []
     seen: set[str] = set()
     seen_sources: set[tuple[str, str]] = set()
+    seen_profiles: set[str] = set()
     single_tracked: set[str] = set()
     for idx, item in enumerate(raw):
         account = _parse_account(item, target, idx)
@@ -100,6 +114,10 @@ def load_accounts(path: Path | None = None) -> list[Account]:
             if source in seen_sources:
                 raise AccountError('duplicate_source', target, idx)
             seen_sources.add(source)
+        if account.agyw_profile is not None:
+            if account.agyw_profile in seen_profiles:
+                raise AccountError('duplicate_agyw_profile', target, idx)
+            seen_profiles.add(account.agyw_profile)
         if account.agent in SINGLE_ACCOUNT_AGENTS and account.tracked:
             if account.agent in single_tracked:
                 raise AccountError('single_account', target, idx)

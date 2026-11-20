@@ -131,6 +131,43 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     (
         "ALTER TABLE quota_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'",
     ),
+    (
+        """
+        CREATE TABLE quota_active_accounts (
+            run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+            agent TEXT NOT NULL,
+            account TEXT NOT NULL,
+            PRIMARY KEY (run_id, agent)
+        )
+        """,
+        """
+        CREATE TABLE decisions (
+            route_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            role TEXT NOT NULL,
+            task_kind TEXT NOT NULL,
+            rules_version INTEGER NOT NULL,
+            payload TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE outcomes (
+            route_id TEXT NOT NULL REFERENCES decisions(route_id) ON DELETE CASCADE,
+            target_role TEXT NOT NULL,
+            candidate_id TEXT NOT NULL,
+            account TEXT,
+            pool TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            status TEXT NOT NULL,
+            human_rating TEXT,
+            start_windows TEXT NOT NULL,
+            end_windows TEXT NOT NULL,
+            PRIMARY KEY (route_id, target_role)
+        )
+        """,
+        'CREATE INDEX outcomes_pool_time ON outcomes(account, pool, started_at)',
+    ),
 )
 
 
@@ -143,11 +180,14 @@ def _ensure_private_file(target: Path) -> None:
         mode = stat.S_IMODE(parent.stat().st_mode)
         if mode & 0o077:
             print(
-                f'warning: data directory permissions {oct(mode)} are wider than 0o700: {parent}',
+                f'warning: data directory permissions {oct(mode)} are wider than 0o700',
                 file=sys.stderr,
             )
-    if not target.exists():
+    try:
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        pass
+    else:
         os.close(fd)
         os.chmod(target, 0o600)
 
@@ -163,21 +203,19 @@ def open_db(path: Path | None = None) -> sqlite3.Connection:
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute('PRAGMA journal_mode = WAL')
 
-        version_row = conn.execute('PRAGMA user_version').fetchone()
-        version = int(version_row[0]) if version_row is not None else 0
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
         if version > len(MIGRATIONS):
             raise StoreError('schema_newer')
-        for next_version in range(version + 1, len(MIGRATIONS) + 1):
-            statements = MIGRATIONS[next_version - 1]
+        if version < len(MIGRATIONS):
             conn.execute('BEGIN IMMEDIATE')
-            try:
-                for stmt in statements:
-                    conn.execute(stmt)
-                conn.execute(f'PRAGMA user_version = {next_version}')
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+            with conn:
+                version = conn.execute('PRAGMA user_version').fetchone()[0]
+                if version > len(MIGRATIONS):
+                    raise StoreError('schema_newer')
+                for next_version in range(version + 1, len(MIGRATIONS) + 1):
+                    for stmt in MIGRATIONS[next_version - 1]:
+                        conn.execute(stmt)
+                    conn.execute(f'PRAGMA user_version = {next_version}')
         return conn
     except Exception:
         conn.close()
