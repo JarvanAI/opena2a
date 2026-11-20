@@ -40,6 +40,16 @@ def repair_result(exit_code):
     return _EXIT_RESULTS.get(exit_code, 'repair_unknown') if type(exit_code) is int else 'repair_unknown'
 
 
+def global_switch_advice(versions_verified, *, accepted_experiments=(), restored_sessions=0, observed_minutes=0):
+    """Record why global recovery still requires review; use isolated launch for new work."""
+    if versions_verified is not True:
+        return 'global_version_unverified'
+    if (not set(accepted_experiments) >= {1, 2, 3, 4}
+            or restored_sessions < 2 or observed_minutes < 60):
+        return 'global_evidence_pending'
+    return 'global_manual_review'
+
+
 @dataclass(frozen=True)
 class AgyContinuation:
     code: str

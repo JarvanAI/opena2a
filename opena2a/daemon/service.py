@@ -21,7 +21,7 @@ from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
 from ..directory import load_config as load_directory_config
 from ..ops.a2aops import NativeDsh, needs_reasoning, run_event
-from ..ops.agy import claim_401_mail, repair_advice
+from ..ops.agy import claim_401_mail, global_switch_advice, repair_advice
 from ..ops.codex import advise_switch
 from ..ops.grok import advise_isolation
 from ..ops.playbooks import PlaybookError, load_playbooks
@@ -344,7 +344,9 @@ def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=
     except (PlaybookError, KeyError):
         return 'playbook_unavailable'
     account = None
-    if not book.supports(tool_versions):
+    if book.operation == 'agy_global_switch':
+        result = global_switch_advice(book.supports(tool_versions))
+    elif not book.supports(tool_versions):
         result = 'unsupported_version'
     elif book.operation == 'codex_switch':
         result = 'model_unverified'
@@ -358,7 +360,7 @@ def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=
     elif book.operation == 'agy_auth_repair':
         result = repair_advice(versions=tool_versions, **agy_context) if agy_context else 'repair_review_required'
     else:
-        result = 'review_pending'
+        return 'playbook_unavailable'
     now = format_utc(now)
     request = str(uuid5(NAMESPACE_OID, f'opena2a:advice:{event_id}'))
     with conn:

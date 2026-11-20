@@ -33,7 +33,8 @@ DISPOSITION_CODES = {'resolve': RESULT_CODES, 'escalate': ESCALATION_CODES}
 ADVICE_CODES = frozenset({'advice_only', 'manual_switch_review', 'credits_unknown', 'credits_available',
                           'quota_stop_unverified', 'compatible_quota_unavailable', 'model_unverified',
                           'repair_review_required', 'recommend_route', 'recommend_probe',
-                          'review_pending', 'unsupported_version', 'playbook_unavailable'})
+                          'unsupported_version', 'playbook_unavailable', 'global_version_unverified',
+                          'global_evidence_pending', 'global_manual_review'})
 CONTINUATION_STATES = frozenset({'accepted', 'unreachable', 'unsafe', 'unknown'})
 ACCOUNT_OPERATIONS = {
     'grok_isolated_run': 'grok', 'grok_switch': 'grok', 'grok_refresh': 'grok', 'grok_rotate': 'grok',
@@ -141,6 +142,8 @@ def event_view(conn, event_id, *, minimal=False):
                               'next_step': 'review_playbook' if view['playbook'] else 'manual_review'}
             if is_account_id(run['target_account']):
                 view['advice']['target'] = run['target_account']
+            if view['playbook'] == 'P-agy-global-switch':
+                view['advice'].update(next_step='use_isolated_launch', next_playbook='P-agyw-launch')
         if view['code'] == 'agy_unauthorized':
             attempt = conn.execute('SELECT mail_status FROM agy_401_attempts WHERE event_id = ?', (event_id,)).fetchone()
             if attempt is not None:

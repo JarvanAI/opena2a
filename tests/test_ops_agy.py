@@ -85,3 +85,37 @@ class AgyRepairTests(unittest.TestCase):
                 event_id = 'evt_' + 'a' * 32
                 self.assertEqual(claim_401_mail(conn, event_id, replace(session, **updates), now=START).code, code)
             self.assertEqual(conn.execute('SELECT count(*) FROM agy_401_attempts').fetchone()[0], 0)
+
+
+class AgyGlobalRecoveryTests(unittest.TestCase):
+    def test_each_missing_experiment_requires_isolated_launch(self):
+        from opena2a.ops.agy import global_switch_advice
+
+        for missing in range(1, 5):
+            self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4} - {missing},
+                                                  restored_sessions=2, observed_minutes=60),
+                             'global_evidence_pending')
+        self.assertEqual(global_switch_advice(False), 'global_version_unverified')
+        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+                                              restored_sessions=2, observed_minutes=59), 'global_evidence_pending')
+        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+                                              restored_sessions=1, observed_minutes=60), 'global_evidence_pending')
+        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+                                              restored_sessions=2, observed_minutes=60), 'global_manual_review')
+
+    def test_daemon_recommends_isolated_launch_for_agy_quota_event(self):
+        from opena2a.daemon.events import _open, event_view
+        from opena2a.daemon.service import record_playbook_advice
+
+        with TemporaryDirectory() as root, closing(open_db(Path(root) / 'runtime.sqlite')) as conn:
+            with conn:
+                _open(conn, 'quota_limit', 'account', KEY, 'fresh_quota', START,
+                      account='<agy-fixture>', agent='antigravity')
+            event_id = conn.execute('SELECT id FROM daemon_events').fetchone()[0]
+            versions = VERSIONS | {'agy-auth': '0.5.0', 'agyw': '0.3.0'}
+            self.assertEqual(record_playbook_advice(conn, event_id, now=START, tool_versions=versions),
+                             'global_evidence_pending')
+            advice = event_view(conn, event_id)['advice']
+            self.assertEqual(advice['next_playbook'], 'P-agyw-launch')
+            self.assertEqual(advice['next_step'], 'use_isolated_launch')
+            self.assertEqual(conn.execute('SELECT step FROM playbook_runs').fetchone()[0], 'advice')
