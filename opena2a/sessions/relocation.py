@@ -2,9 +2,17 @@
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import re
+import stat
 from uuid import UUID
+
+
+CLAUDE_EXECUTABLES = frozenset({'claude', 'claude.exe'})
+_VALUE_FLAGS = frozenset({'--model', '--effort', '--permission-mode', '--fallback-model'})
+_SWITCH_FLAGS = frozenset({'--dangerously-skip-permissions', '--allow-dangerously-skip-permissions'})
+_ID_FLAGS = frozenset({'--resume', '-r', '--session-id'})
 
 
 class RelocationError(ValueError):
@@ -42,23 +50,63 @@ def _directory(value):
     return resolved
 
 
-def _resume_command(argv, session_id):
+def claude_config_root(value):
+    path = Path(value)
+    try:
+        if path.is_absolute() and path.parent.resolve(strict=True) == path.parent:
+            resolved = path.resolve(strict=True)
+            info = resolved.stat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022:
+                return resolved
+    except (OSError, RuntimeError):
+        pass
+    raise RelocationError('claude_config_unverified')
+
+
+def claude_startup(argv, session_id, *, plugin=None):
+    """Keep verified options and discard Claude's optional initial prompt."""
     if (not isinstance(argv, (tuple, list)) or not argv
-            or any(not isinstance(arg, str) or not arg.isprintable() for arg in argv)
-            or Path(argv[0]).name != 'claude'):
+            or any(not isinstance(arg, str) for arg in argv)
+            or not argv[0].isprintable() or Path(argv[0]).name not in CLAUDE_EXECUTABLES):
         raise RelocationError('startup_unverified')
     base = [argv[0]]
+    plugin_seen = False
+    prompt_seen = False
     remaining = iter(argv[1:])
     for item in remaining:
+        if item == '--':
+            prompt = next(remaining, None)
+            if prompt_seen or prompt is None or next(remaining, None) is not None:
+                raise RelocationError('startup_unverified')
+            break
+        if not item.startswith('-'):
+            if prompt_seen:
+                raise RelocationError('startup_unverified')
+            prompt_seen = True
+            continue
+        if item in _SWITCH_FLAGS:
+            if item in base:
+                raise RelocationError('startup_unverified')
+            base.append(item)
+            continue
         flag, separator, value = item.partition('=')
-        if flag in ('--resume', '-r', '--session-id'):
-            if (value if separator else next(remaining, None)) != session_id:
-                raise RelocationError('session_unverified')
-        elif flag in ('--', '--continue', '--print') or re.match(r'^-[cpr]', flag):
+        if flag not in _VALUE_FLAGS | _ID_FLAGS and flag != '--plugin-dir':
+            raise RelocationError('startup_unverified')
+        value = value if separator else next(remaining, '')
+        if not value or value.startswith('-') or not value.isprintable():
+            raise RelocationError('startup_unverified')
+        if flag == '--plugin-dir':
+            if value != plugin or plugin_seen:
+                raise RelocationError('startup_unverified')
+            plugin_seen = True
+        elif flag in _ID_FLAGS:
+            if value != session_id:
+                raise RelocationError('session_changed')
+        elif flag in base:
             raise RelocationError('startup_unverified')
         else:
-            base.append(item)
-    return tuple(base)
+            base.extend((flag, value))
+    return tuple(base), plugin if plugin_seen else None
 
 
 def _verify_transcript(transcript, session_id):
@@ -84,7 +132,8 @@ def claude_relocation(config, source, target, session_id, argv):
     try:
         if str(UUID(session_id)) != session_id:
             raise RelocationError('session_unverified')
-        config, source, target = map(_directory, (config, source, target))
+        config = claude_config_root(config)
+        source, target = map(_directory, (source, target))
         original = project_dir(config, source)
         destination = project_dir(config, target)
         transcript = original / (session_id + '.jsonl')
@@ -112,6 +161,11 @@ def claude_relocation(config, source, target, session_id, argv):
         raise
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
         raise RelocationError('session_unverified') from None
-    base = _resume_command(argv, session_id)
+    try:
+        base, _ = claude_startup(argv, session_id)
+    except RelocationError as error:
+        if str(error) == 'session_changed':
+            raise RelocationError('session_unverified') from None
+        raise
     return Relocation(transcript, moved, source_memory, destination_memory, retained,
                       base, (*base, '--resume', session_id), session_id)

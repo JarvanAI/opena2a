@@ -322,6 +322,29 @@ class BackupBoundaries(unittest.TestCase):
                 host.verify_claude(spec, [CLAUDE], NOW, 10)
             quota.assert_called_once()
 
+    def test_backup_cli_reports_fixed_domain_codes(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from opena2a.cli_rootorc import main
+        from opena2a.daemon.service import DaemonError
+        from opena2a.ops.playbooks import PlaybookError
+        from opena2a.ops.session_relocate import RelocateError
+        from opena2a.sessions.relocation import RelocationError
+        from opena2a.store import StoreError
+
+        for error, expected in (
+            (RelocationError('session_unverified'), 'session_unverified'),
+            (RelocateError('claude_config_unverified'), 'claude_config_unverified'),
+            (PlaybookError('playbook_index_invalid'), 'playbook_index_invalid'),
+            (DaemonError('config_invalid'), 'config_invalid'),
+            (StoreError('schema_newer'), 'schema_newer'),
+            (ValueError('unclassified detail'), 'backup_unavailable'),
+        ):
+            with (self.subTest(error=type(error)), patch('opena2a.cli_rootorc.RootorcHost', side_effect=error),
+                  redirect_stdout(StringIO()) as out):
+                self.assertEqual(main(['backup', '--terminal', 'term_source']), 2)
+                self.assertEqual(json.loads(out.getvalue()), {'code': expected})
+
     def test_run_cycle_routes_stale_evidence_without_launch_or_input(self):
         from opena2a.daemon.orca import Recipient, RuntimeSnapshot, Session, _key
         from opena2a.daemon.service import DaemonRules, run_cycle
