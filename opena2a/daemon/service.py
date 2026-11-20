@@ -483,7 +483,7 @@ def run_cycle(
         codes.add('catalog_check_failed')
     if not dry_run and (stop is None or not stop.is_set()):
         from ..ops.rootorc_handoff import poll_backups
-        poll_backups(conn, root=root, snapshot=snapshot, accounts=accounts, rows=rows,
+        poll_backups(conn, root=root, snapshot=snapshot, rows=rows,
                      quota_rules=quota_rules, now=now, runner=runner)
     events = detect_events(conn, snapshot, rows, now=now,
                            rules=DetectionRules(rules.startup_minutes, rules.idle_minutes, quota_rules.max_age_minutes),

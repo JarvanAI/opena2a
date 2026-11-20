@@ -2,23 +2,26 @@
 
 from dataclasses import replace
 from datetime import timedelta
+import os
+import re
 from uuid import NAMESPACE_OID, UUID, uuid5
 import json
 from pathlib import Path
-import shlex
 
 from ..catalog.build import build_catalog, load_mapping
 from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
+from ..daemon.delivery import ready_screen
 from ..daemon.events import _close, _open
-from ..daemon.orca import _identifier, _key, _object, _paged_workers
+from ..daemon.orca import _activity, _identifier, _key, _object, _paged_workers, _same_endpoint
 from ..paths import config_dir
-from ..quota.accounts import is_agyw_profile
+from ..quota.accounts import AccountError, is_agyw_profile, load_accounts
 from ..quota.collect import QuotaRow, latest_active, latest_credits
 from ..quota.model import QuotaSourceError
+from ..quota.switch_tools import read_codex_auth
 from ..quota.orca import parse_orca
 from ..router.capacity import current_window
-from ..router.launch import LaunchSpec, launch_argv, valid_model_id
+from ..router.launch import LaunchError, LaunchSpec, launch_argv, valid_model_id
 from ..router.recommend import _pool, _quota_evidence
 from ..router.rules import load_route_rules
 from ..runner import CommandError
@@ -35,7 +38,7 @@ _CLAUDE_AUTH_OVERRIDES = frozenset({
     b'ANTHROPIC_API_KEY', b'ANTHROPIC_AUTH_TOKEN', b'ANTHROPIC_BASE_URL', b'CLAUDE_CODE_OAUTH_TOKEN',
 })
 _MODELS = (
-    ('antigravity', ('claude-opus-5-5',), None),
+    ('antigravity', ('claude-opus-5-5',), 'high'),
     ('antigravity', ('gemini-4-carbon',), 'high'),
     ('antigravity', ('gemini-4-hydrogen',), 'xhigh'),
     ('codex', ('gpt-6.2-astra', 'gpt-6-astra'), 'xhigh'),
@@ -45,6 +48,20 @@ STALE = 'claude_quota_stale'
 THRESHOLD = 'rootorc_backup_threshold'
 READY = 'rootorc_backup_ready'
 REVIEW = 'rootorc_backup_review'
+_BACKUP_EVENTS = (STALE, THRESHOLD, READY, REVIEW)
+_RESERVED = frozenset({'launch_pending', 'launched', 'handoff_ready', 'transfer_pending'})
+_SETUP_PROMPT = re.compile(r'sign in|log in|login required|terms of service|choose.*theme|workspace trust|'
+                           r'data (?:usage|collection)|authentication failed|\[Pasted text', re.I)
+
+
+def _account_matches(account, route, today):
+    if (not account or not account.tracked or account.agent != route['agent'] or account.is_paused(today)
+            or account.expires and account.expires < today or route['pool'] in account.reserved_pools):
+        return False
+    if route['agent'] == 'antigravity':
+        return (is_agyw_profile(account.agyw_profile) and account.agyw_profile == route['profile']
+                and (route['model'] != 'claude-opus-5-5' or (account.plan or '').lower() == 'ultra'))
+    return bool(account.source_key and account.source_key == route['profile'])
 
 
 def quota_threshold(rows, account, now, max_age_minutes=10):
@@ -64,23 +81,17 @@ def backup_routes(models, accounts, today):
     for agent, names, effort in _MODELS:
         for name in names:
             for model in models:
-                if (model['agent'] != agent or model['model'] != name
+                if (model['agent'] != agent or model['model'] != name or model.get('status') == 'forbidden'
                         or effort and model['effort'] != effort
                         or not effort and model['effort'] is not None
                         or not valid_model_id(model['cli_model_id'], allow_space=True)):
                     continue
                 for account in sorted(accounts, key=lambda item: item.id):
-                    if (account.agent != agent or not account.tracked or account.is_paused(today)
-                            or account.expires and account.expires < today):
-                        continue
-                    if agent == 'antigravity' and (
-                        not is_agyw_profile(account.agyw_profile)
-                        or name == 'claude-opus-5-5' and (account.plan or '').lower() != 'ultra'
-                    ):
-                        continue
-                    routes.append(dict(agent=agent, account=account.id, model=name,
-                                       cli_model=model['cli_model_id'], effort=effort,
-                                       pool=_pool(account, name, model['pool'])))
+                    route = dict(agent=agent, account=account.id, model=name, cli_model=model['cli_model_id'],
+                                 effort=effort, pool=_pool(account, name, model['pool']),
+                                 profile=account.agyw_profile if agent == 'antigravity' else account.source_key)
+                    if _account_matches(account, route, today):
+                        routes.append(route)
     return routes
 
 
@@ -92,24 +103,19 @@ def catalog_routes(conn, accounts, now):
     return backup_routes(catalog.rows, accounts, utc_now(now).astimezone().date())
 
 
-def select_route(conn, record, records, rows, accounts, quota_rules, now):
+def select_route(conn, record, records, rows, accounts, quota_rules, now, *, eligible_routes=None):
     by_account = {account.id: account for account in accounts}
     active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
     credits = {item.account: item for item in latest_credits(conn, quota_rules.max_age_minutes)}
     rules = load_route_rules()
     today = utc_now(now).astimezone().date()
     for route in record['spec']['routes']:
-        account = by_account.get(route['account'])
-        if (not account or not account.tracked or account.agent != route['agent'] or account.is_paused(today)
-                or account.expires and account.expires < today
-                or route['pool'] in account.reserved_pools):
+        if eligible_routes is not None and route not in eligible_routes:
             continue
-        if route['agent'] == 'antigravity':
-            if not is_agyw_profile(account.agyw_profile) or (
-                route['model'] == 'claude-opus-5-5' and (account.plan or '').lower() != 'ultra'
-            ):
-                continue
-        else:
+        account = by_account.get(route['account'])
+        if not _account_matches(account, route, today):
+            continue
+        if route['agent'] == 'codex':
             state = active.get('codex')
             if state is None or (state.account, state.status) != (account.id, 'known'):
                 continue
@@ -124,9 +130,10 @@ def select_route(conn, record, records, rows, accounts, quota_rules, now):
         if not expected <= {window.estimate.period for window in evidence.windows}:
             continue
         peers = sum(
-            other['id'] != record['id'] and other['phase'] in (
-                'launch_pending', 'launched', 'handoff_ready', 'transfer_pending', 'taken_over',
-            ) and (other.get('route') or {}).get('account') == account.id
+            other['id'] != record['id'] and not other.get('revoked') and other['phase'] in _RESERVED
+            and other['spec']['runtime'] == record['spec']['runtime']
+            and utc_now(now) < utc_now(other['expires_at'])
+            and (other.get('route') or {}).get('account') == route['account']
             and (other.get('route') or {}).get('pool') == route['pool']
             for other in records
         )
@@ -139,14 +146,20 @@ def select_route(conn, record, records, rows, accounts, quota_rules, now):
     return None
 
 
-def _system_quota(host, accounts, reader, now, max_age_minutes):
-    payload = json.loads(host.runner([reader.executable, 'account', 'list', '--json'], timeout=5))
-    result = _object(payload.get('result'))
-    claude = _object(result.get('claude'))
+def _system_account(payload, agent):
+    provider = _object(payload.get(agent))
+    by_runtime = _object(provider.get('activeAccountIdsByRuntime', {}))
+    return (provider.get('accounts') == [] and provider.get('activeAccountId') in (None, 'system')
+            and by_runtime.get('host') in (None, 'system'))
+
+
+def _system_quota(accounts, reader, now, max_age_minutes):
+    result = reader.local_accounts()
     limits = _object(_object(result.get('rateLimits')).get('claude'))
-    if (claude.get('accounts') != [] or claude.get('activeAccountId') not in (None, 'system')
+    if (not _system_account(result, 'claude')
             or (limits.get('usageMetadata') or {}).get('authProvenance') != 'system'):
         raise PlanError('claude_account_unverified')
+    payload = {'ok': True, 'result': result}
     observations = parse_orca(payload, list(accounts), {}).observations
     rows = [QuotaRow(item.account, item.agent, item.pool, item.period, item.used_percent,
                      item.resets_at, item.observed_at, 'orca', None, (), 'ok')
@@ -168,115 +181,194 @@ class RootorcHost(RelocationHost):
     def prepare_backup(self, handle, account, routes):
         reader = self.reader()
         row, endpoint = self.endpoint(reader, handle)
-        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False)
+        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False, check_restart=False)
         if not self.system_claude(process, config):
             raise PlanError('claude_account_unverified')
-        identity = self.registry_identity(reader, endpoint)
-        if identity is None or registry_record(self.config.directory, identity, reader).get('role') != 'rootorc':
-            raise PlanError('registry_unverified')
         run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
         if not isinstance(run, dict) or run.get('coordinator_handle') != handle or not _identifier(run.get('id')):
             raise PlanError('run_unverified')
+        identity = self.registry_identity(reader, endpoint, run=run['id'])
+        if identity is None:
+            raise PlanError('registry_unverified')
+        workspace, worktree = self.target(reader, 'id:' + endpoint.workspace)
+        if workspace != endpoint.workspace or Path(endpoint.path).resolve(strict=True) != Path(worktree):
+            raise PlanError('target_unverified')
         return {'runtime': reader.runtime_id, 'registry': identity, 'handle': handle, 'incarnation': endpoint.incarnation,
-                'workspace': endpoint.workspace, 'worktree': endpoint.path, 'process': list(process.key),
+                'workspace': workspace, 'worktree': worktree, 'process': list(process.key),
                 'session': sid, 'config': str(config), 'account': account.id, 'routes': routes, 'run': run['id']}
 
     def verify_claude(self, spec, accounts, now, max_age):
         reader = self.reader(spec['runtime'])
         row, endpoint = self.endpoint(reader, spec['handle'])
-        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False)
+        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False, check_restart=False)
         if (endpoint.incarnation != spec['incarnation'] or list(process.key) != spec['process']
                 or sid != spec['session'] or str(config) != spec['config'] or not self.system_claude(process, config)
+                or endpoint.workspace != spec['workspace'] or Path(endpoint.path).resolve(strict=True) != Path(spec['worktree'])
+                or self.registry_identity(reader, endpoint, run=spec['run']) != spec['registry']
                 or run_record(reader, spec['run']).get('coordinator_handle') != spec['handle']):
             raise PlanError('plan_changed')
-        return _system_quota(self, accounts, reader, now, max_age)
+        return _system_quota(accounts, reader, now, max_age)
 
-    def launch_backup(self, spec, plan_id, route):
-        from ..quota.accounts import load_accounts
+    def prepare_launch(self, spec, plan_id, route, operation_id):
+        from ..daemon.service import _playbook_versions
         from .playbooks import load_playbooks
 
         reader = self.reader(spec['runtime'])
-        if self.target(reader, 'id:' + spec['workspace']) != (spec['workspace'], spec['worktree']):
+        selector = 'id:' + spec['workspace']
+        if self.target(reader, selector) != (spec['workspace'], spec['worktree']):
             raise PlanError('target_unverified')
-        accounts = load_accounts(self.account_path)
-        account = next((item for item in accounts if item.id == route['account'] and item.tracked), None)
-        if (account is None or account.agent != route['agent']
-                or account.is_paused(utc_now().astimezone().date())):
+        account = next((item for item in load_accounts(self.account_path) if item.id == route['account']), None)
+        if not _account_matches(account, route, utc_now().astimezone().date()):
             raise PlanError('backup_account_unavailable')
+        books = load_playbooks()
+        book_ids = ['P-rootorc-handoff']
         if route['agent'] == 'antigravity':
-            from ..daemon.service import _playbook_versions
-            book = load_playbooks()['P-agyw-launch']
-            if not book.supports(_playbook_versions(book.id, self.runner)):
+            book_ids.append('P-agyw-launch')
+        for book_id in book_ids:
+            if not books[book_id].supports(_playbook_versions(book_id, self.runner)):
                 raise PlanError('unsupported_version')
+        if route['agent'] == 'antigravity':
             launch = LaunchSpec('agyw', route['agent'], route['account'], route['cli_model'], route['effort'])
-            base = launch_argv(launch, worktree='id:' + spec['workspace'], spec_file='', account=account)
-            command = base[base.index('--command') + 1]
+            args = launch_argv(launch, worktree=selector, spec_file='', account=account)
+            command = args[args.index('--command') + 1]
+            return reader, ('terminal', 'create', '--worktree', selector, '--title', backup_title(plan_id),
+                            '--command', command)
+        if not {'agent.launch.surface.v1', 'agent.launch.replay.v1'} <= reader.capabilities:
+            raise PlanError('unsupported_version')
+        if not _system_account(reader.local_accounts(), 'codex') or self.codex_profile() != account.source_key:
+            raise PlanError('backup_account_unavailable')
+        args = ['agent', 'launch', '--agent', 'codex', '--worktree', selector, '--surface', 'terminal',
+                '--model', route['cli_model'], '--retry-launch', operation_id]
+        if route['effort'] is not None:
+            args.extend(('--effort', route['effort']))
+        return reader, tuple(args)
+
+    def codex_profile(self, home=None):
+        directory = home or Path(os.environ.get('CODEX_HOME') or self.home / '.codex')
+        _, current, _ = read_codex_auth(directory)
+        return current
+
+    def launch_backup(self, spec, plan_id, prepared):
+        reader, args = prepared
+        result = reader.query(*args, timeout=20)
+        native = args[:2] == ('agent', 'launch')
+        if native:
+            outcome = _object(result.get('outcome'))
+            if outcome.get('kind') != 'terminal' or result.get('operationId') != args[args.index('--retry-launch') + 1]:
+                raise PlanError('backup_launch_unknown')
+            handle = outcome.get('handle')
         else:
-            command = shlex.join(('codex', '--model', route['cli_model'], '-c',
-                                  f'model_reasoning_effort="{route["effort"]}"'))
-        result = reader.query('terminal', 'create', '--worktree', 'id:' + spec['workspace'],
-                              '--title', backup_title(plan_id), '--command', command)
-        handle = _object(result.get('terminal')).get('handle')
-        if not _identifier(handle):
+            handle = _object(result.get('terminal')).get('handle')
+        if not _identifier(handle) or handle == spec['handle']:
             raise PlanError('backup_launch_unknown')
-        return handle
+        row, endpoint = self.endpoint(reader, handle)
+        if (endpoint.workspace != spec['workspace'] or not endpoint.path
+                or Path(endpoint.path).resolve(strict=True) != Path(spec['worktree'])):
+            raise PlanError('backup_launch_unknown')
+        if native and row.get('title') != backup_title(plan_id):
+            reader.query('terminal', 'rename', '--terminal', handle, '--title', backup_title(plan_id))
+            current_row, current = self.endpoint(reader, handle)
+            if current_row.get('title') != backup_title(plan_id) or not _same_endpoint(endpoint, current):
+                raise PlanError('backup_launch_unknown')
+        elif row.get('title') != backup_title(plan_id):
+            raise PlanError('backup_launch_unknown')
+        return {'replacement': handle, 'launch_incarnation': endpoint.incarnation}
 
     def find_backup(self, spec, plan_id):
         reader = self.reader(spec['runtime'])
         found = [row for row in self._terminals(reader)
                  if row.get('title') == backup_title(plan_id) and row.get('worktreeId') == spec['workspace']]
-        return found[0]['handle'] if len(found) == 1 else None
-
-    def ready_backup(self, spec, plan_id, handle, route):
-        from ..quota.accounts import load_accounts
-
-        reader = self.reader(spec['runtime'])
-        row, endpoint = self.endpoint(reader, handle)
-        if (row.get('title') != backup_title(plan_id) or endpoint.workspace != spec['workspace']
-                or endpoint.agent != route['agent'] or endpoint.waiting is not False or not endpoint.writable):
+        if len(found) != 1 or found[0].get('handle') == spec['handle']:
             return None
+        _, endpoint = self._verify_pane(reader, found[0])
+        if not endpoint.path or Path(endpoint.path).resolve(strict=True) != Path(spec['worktree']):
+            return None
+        return {'replacement': endpoint.handle, 'launch_incarnation': endpoint.incarnation}
+
+    def _backup_endpoint(self, reader, record):
+        spec, route = record['spec'], record['route']
+        handle = record['replacement']
+        row, endpoint = self.endpoint(reader, handle)
+        if (handle == spec['handle'] or row.get('title') != backup_title(record['id'])
+                or endpoint.workspace != spec['workspace'] or not endpoint.path
+                or Path(endpoint.path).resolve(strict=True) != Path(spec['worktree'])
+                or endpoint.incarnation != record['launch_incarnation']):
+            raise PlanError('replacement_unverified')
+        if endpoint.agent != route['agent'] or not endpoint.writable:
+            raise PlanError('backup_start_unverified')
+        errors = set()
+        workers = _paged_workers(reader, None, errors)
+        if errors or any(worker.get('terminalState') != 'released' and handle in (
+            worker.get('agentTerminalHandle'), (worker.get('resource') or {}).get('terminalHandle'),
+        ) for worker in workers):
+            raise PlanError('replacement_not_independent')
+        return row, endpoint
+
+    def _backup_process(self, row, route, *, caller_pid=None):
         processes = self.processes()
         name = 'agy' if route['agent'] == 'antigravity' else 'codex'
-        foreground = []
+        caller = processes.get(caller_pid)
+        ancestors = process_chain(caller, processes) if caller else ()
+        matches = []
         for process in processes.values():
-            if process.name != name or process.group != process.foreground:
+            if process.name != name:
                 continue
             chain = process_chain(process, processes)
-            if chain and self._shell_matches(chain[-1], row) and chain[-1].foreground == process.group:
-                foreground.append(process)
-        if len(foreground) != 1:
-            return None
-        process = foreground[0]
+            if not chain or not self._shell_matches(chain[-1], row):
+                continue
+            if caller_pid is not None:
+                if process not in ancestors[1:]:
+                    continue
+            elif process.group != process.foreground or chain[-1].foreground != process.group:
+                continue
+            matches.append(process)
+        if len(matches) != 1:
+            raise PlanError('backup_start_unverified')
+        process = matches[0]
         proc = self.proc / str(process.pid)
         argv = (proc / 'cmdline').read_bytes().strip(b'\0').split(b'\0')
         model = route['cli_model'].encode()
-        if b'--model=' + model not in argv and (b'--model', model) not in zip(argv, argv[1:]):
-            return None
+        if not any(flag + b'=' + model in argv or (flag, model) in zip(argv, argv[1:])
+                   for flag in (b'--model', b'-m')):
+            raise PlanError('backup_model_unverified')
         if name == 'agy':
-            account = next((item for item in load_accounts(self.account_path) if item.id == route['account']), None)
             actual_home = self.environment(process).get('HOME')
-            if (not account or not is_agyw_profile(account.agyw_profile) or not actual_home
-                    or Path(actual_home).resolve() != self.home / '.agyw' / 'homes' / account.agyw_profile):
-                return None
-        errs = set()
-        workers = _paged_workers(reader, None, errs)
-        if errs or any(worker.get('terminalState') != 'released'
-                       and (worker.get('resource') or {}).get('terminalHandle') == handle
-                       for worker in workers):
-            return None
+            if (not actual_home or Path(actual_home).resolve() != self.home / '.agyw' / 'homes' / route['profile']):
+                raise PlanError('backup_account_unavailable')
+        else:
+            prefix = b'CODEX_HOME='
+            env = (proc / 'environ').read_bytes().split(b'\0')
+            codex_home = next((os.fsdecode(item[len(prefix):]) for item in env if item.startswith(prefix)), '')
+            home = Path(codex_home) if codex_home else self.home / '.codex'
+            if not home.is_absolute() or self.codex_profile(home) != route['profile']:
+                raise PlanError('backup_account_unavailable')
+
+    def ready_backup(self, record, *, reader=None):
+        reader = reader or self.reader(record['spec']['runtime'])
+        row, endpoint = self._backup_endpoint(reader, record)
+        self._backup_process(row, record['route'])
+        view = reader.query('agent', 'list')
+        if view.get('truncated') is not False or (view.get('hostScope') or {}).get('omittedHostIds'):
+            raise PlanError('backup_start_unverified')
+        states = [item.get('state') for item in view.get('agents', []) if item.get('kind') == 'terminal'
+                  and item.get('worktreeId') == endpoint.workspace and
+                  item.get('paneKey') == row['tabId'] + ':' + row['leafId']]
+        screen = ready_screen(reader, endpoint, require_empty=True)
+        if (endpoint.waiting is not False or len(states) != 1 or _activity(states[0]) != 'idle'
+                or not screen or any(_SETUP_PROMPT.search(line) for line in screen[-8:])):
+            raise PlanError('backup_prompt_unready')
         return endpoint
 
-
     def backup_caller(self, record, pid):
-        spec, route = record['spec'], record['route']
+        spec = record['spec']
         caller = self.terminal(pid, spec['runtime'])
-        if not caller or caller[0] != record['replacement']:
+        if not caller or caller[0] != record.get('replacement'):
             raise PlanError('replacement_required')
-        endpoint = self.ready_backup(spec, record['id'], caller[0], route)
-        if endpoint is None or endpoint.incarnation != caller[1]:
+        reader = self.reader(spec['runtime'])
+        row, endpoint = self._backup_endpoint(reader, record)
+        if (endpoint.incarnation != caller[1] or endpoint.incarnation != record.get('backup_incarnation')):
             raise PlanError('replacement_unverified')
-        if record.get('backup_incarnation') != endpoint.incarnation:
-            raise PlanError('plan_changed')
+        self._backup_process(row, record['route'], caller_pid=pid)
         return endpoint
 
     def takeover_source(self, record):
@@ -295,7 +387,7 @@ class RootorcHost(RelocationHost):
                     if account.agent == 'claude' and account.tracked]
         if len(accounts) != 1 or accounts[0].id != spec['account'] or Path(spec['config']) != self.home / '.claude':
             raise PlanError('claude_account_unverified')
-        return _system_quota(self, accounts, reader, format_utc(), load_quota_rules().max_age_minutes)
+        return _system_quota(accounts, reader, format_utc(), load_quota_rules().max_age_minutes)
 
     def read_predecessor(self, spec, *, after, strict):
         from ..handoff.cli import format_continue
@@ -380,104 +472,156 @@ def start_backup(store, plan_id, host, route):
         store.require(record)
         if route not in record['spec']['routes']:
             raise PlanError('plan_changed')
-        record.update(route=route, phase='launch_pending')
+        millis = int(utc_now(store.clock()).timestamp() * 1000)
+        operation_id = f'{millis:013d}-{plan_id}'
+        prepared = host.prepare_launch(record['spec'], plan_id, route, operation_id)
+        store.require(record)
+        record.update(route=route, phase='launch_pending', launch_operation=operation_id)
         store.save(record)
-        try:
-            record['replacement'] = host.launch_backup(record['spec'], plan_id, route)
-        except PlanError as error:
-            if str(error) in ('target_unverified', 'backup_account_unavailable', 'unsupported_version'):
-                record['phase'] = 'planned'
-                record.pop('route', None)
-                store.save(record)
-            raise
-        record['phase'] = 'launched'
+        record.update(host.launch_backup(record['spec'], plan_id, prepared), phase='launched')
         store.save(record)
         return 'launched'
 
 
-def poll_backups(conn, *, root, snapshot, accounts, rows, quota_rules, now, runner):
+def _recover_launch(store, plan_id, host):
+    with store.locked(plan_id) as record:
+        if record['phase'] != 'launch_pending':
+            return record
+        store.require(record)
+        spec, route = record['spec'], record['route']
+        if route['agent'] == 'codex':
+            prepared = host.prepare_launch(spec, plan_id, route, record['launch_operation'])
+            store.require(record)
+            replacement = host.launch_backup(spec, plan_id, prepared)
+        else:
+            replacement = host.find_backup(spec, plan_id)
+        if replacement:
+            record.update(replacement, phase='launched')
+            store.save(record)
+        return record
+
+
+def _active_plan(record, now):
+    return (not record['revoked'] and record['phase'] not in ('taken_over', 'closed', 'conflict')
+            and utc_now(now) < utc_now(record['expires_at']))
+
+
+def _source_key(snapshot, spec):
+    return _key(snapshot.registry_config.secret, snapshot.runtime_id,
+                'terminal', spec['handle'], spec['incarnation'])
+
+
+def _backup_event(conn, snapshot, session_key, handle, code, evidence, now, condition):
+    with conn:
+        if condition:
+            _open(conn, code, 'session', session_key, evidence, now, runtime=snapshot.scope,
+                  agent='claude', session_ref=json.dumps({'terminal_handle': handle}))
+        else:
+            _close(conn, 'session', session_key, code, now, 'backup_state_changed')
+
+
+def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
     from ..daemon.service import LockBusy, private_lock
 
     store = OperationPlans(Path(root) / 'rootorc-backup')
     records = tuple(store.records())
-    if not records or not snapshot.registry_config:
+    configured = snapshot.registry_config
+    if not records or not configured:
         return
     emit_takeover_events(conn, records, snapshot, now)
-    if not snapshot.routing_ready or not snapshot.scope:
+    if not snapshot.runtime_id or not snapshot.scope or configured.environment != 'local' or not configured.directory:
         return
-    claude_accounts = [account for account in accounts if account.agent == 'claude' and account.tracked]
-    configured = snapshot.registry_config
-    if configured.environment != 'local' or configured.directory is None:
-        return
-    for record in records:
+    local = [record for record in records if record['spec']['runtime'] == snapshot.runtime_id]
+    active = [record for record in local if _active_plan(record, now)]
+    live_keys = {_source_key(snapshot, record['spec']) for record in active}
+    for record in local:
         spec = record['spec']
-        if (spec['runtime'] != snapshot.runtime_id or record['phase'] in ('taken_over', 'closed') or record['revoked']
-                or utc_now(now) >= utc_now(record['expires_at'])):
-            continue
-        owner_key = _key(configured.secret, 'recipient', *spec['registry'])
-        session = next((item for item in snapshot.sessions if item.owner == owner_key and item.agent == 'claude'
+        key = _source_key(snapshot, spec)
+        if key not in live_keys:
+            for code in _BACKUP_EVENTS:
+                _backup_event(conn, snapshot, key, spec['handle'], code, '', now, False)
+    if not snapshot.routing_ready or not active:
+        return
+    try:
+        accounts = load_accounts()
+    except AccountError:
+        accounts = []
+    claude_accounts = [account for account in accounts if account.agent == 'claude' and account.tracked]
+    for record in active:
+        spec, plan_id = record['spec'], record['id']
+        owner = _key(configured.secret, 'recipient', *spec['registry'])
+        session = next((item for item in snapshot.sessions if item.owner == owner and item.agent == 'claude'
                         and item.session_ref.get('terminal_handle') == spec['handle']), None)
         if session is None:
+            _backup_event(conn, snapshot, _source_key(snapshot, spec), spec['handle'], READY, '', now, False)
             continue
 
         def event(code, evidence, condition):
-            with conn:
-                if condition:
-                    _open(conn, code, 'session', session.key, evidence, now, runtime=snapshot.scope,
-                          agent='claude')
-                else:
-                    _close(conn, 'session', session.key, code, now, 'backup_state_changed')
+            _backup_event(conn, snapshot, session.key, spec['handle'], code, evidence, now, condition)
 
-        valid_account = len(claude_accounts) == 1 and claude_accounts[0].id == spec['account']
-        state = quota_threshold(rows, spec['account'], now, quota_rules.max_age_minutes) if valid_account else 'unverified'
-        event(STALE, 'claude_quota_unusable', state == 'stale')
-        event(THRESHOLD, 'claude_threshold', state in ('threshold', 'exhausted') and record['phase'] == 'planned')
+        attributed = len(claude_accounts) == 1 and claude_accounts[0].id == spec['account']
+        state = quota_threshold(rows, spec['account'], now, quota_rules.max_age_minutes) if attributed else 'unverified'
+        event(STALE, 'claude_quota_unusable' if attributed else 'claude_quota_unattributed',
+              state in ('stale', 'unverified'))
+        pending_threshold = state in ('threshold', 'exhausted') and record['phase'] == 'planned'
+        event(THRESHOLD, 'claude_threshold', pending_threshold and not record['approval'])
         if not record['approval']:
             continue
+        if not pending_threshold and record['phase'] not in ('launch_pending', 'launched', 'handoff_ready'):
+            continue
         try:
-            if record['phase'] == 'planned' and state in ('threshold', 'exhausted'):
+            host = RootorcHost(runner=runner)
+            host.runtime = snapshot.runtime_id
+            host.config = replace(host.config, directory=configured.directory, runtime_id=snapshot.runtime_id)
+            if pending_threshold:
                 with private_lock(store.root / 'allocation.lock', blocking=False):
-                    host = RootorcHost(runner=runner)
-                    host.runtime = snapshot.runtime_id
-                    host.config = replace(host.config, directory=configured.directory, runtime_id=snapshot.runtime_id)
-                    live = host.verify_claude(spec, claude_accounts, now, quota_rules.max_age_minutes)
-                    if live == 'stale':
-                        event(STALE, 'claude_quota_unusable', True)
-                    if live not in ('threshold', 'exhausted'):
+                    current = store.read(plan_id)
+                    if current['phase'] != 'planned' or not _active_plan(current, now):
                         continue
-                    route = select_route(conn, record, tuple(store.records()), rows, accounts, quota_rules, now)
-                    if route is None:
-                        event(REVIEW, 'backup_needs_review', True)
-                    else:
-                        start_backup(store, record['id'], host, route)
+                    store.require(current)
+                    if current['spec'] != spec:
+                        raise PlanError('plan_changed')
+                    live = host.verify_claude(spec, claude_accounts, now, quota_rules.max_age_minutes)
+                    if live not in ('threshold', 'exhausted'):
+                        event(STALE, 'claude_quota_unusable', live == 'stale')
                         event(REVIEW, 'backup_needs_review', False)
-            elif record['phase'] in ('launch_pending', 'launched', 'handoff_ready'):
-                host = RootorcHost(runner=runner)
-                host.runtime = snapshot.runtime_id
-                host.config = replace(host.config, directory=configured.directory, runtime_id=snapshot.runtime_id)
+                        continue
+                    event(THRESHOLD, 'claude_threshold', True)
+                    # Rebuild from the current labels and account configuration, preserving the
+                    # approved candidate order. A paused route can fall through to an approved one.
+                    current_accounts = load_accounts(host.account_path)
+                    available = catalog_routes(conn, current_accounts, now)
+                    route = select_route(conn, current, tuple(store.records()), rows, current_accounts,
+                                         quota_rules, now, eligible_routes=available)
+                    if route is not None:
+                        start_backup(store, plan_id, host, route)
+                        event(THRESHOLD, 'claude_threshold', False)
+                    event(REVIEW, 'backup_needs_review', route is None)
+                continue
+            if record['phase'] == 'launch_pending':
+                record = _recover_launch(store, plan_id, host)
                 if record['phase'] == 'launch_pending':
-                    replacement = host.find_backup(spec, record['id'])
-                    if replacement:
-                        with store.locked(record['id']) as updated:
-                            store.require(updated)
-                            updated.update(phase='launched', replacement=replacement)
-                            store.save(updated)
-                            record = updated
-                endpoint = (host.ready_backup(spec, record['id'], record['replacement'], record['route'])
-                            if record.get('replacement') else None)
-                if endpoint is not None:
-                    with store.locked(record['id']) as updated:
-                        if updated['phase'] == 'launched':
-                            updated.update(phase='handoff_ready', backup_incarnation=endpoint.incarnation)
-                            store.save(updated)
-                    event(READY, 'backup_handoff_ready', True)
-                    if state == 'exhausted' and not record.get('activation_notice'):
-                        from ..daemon.delivery import OrcaTransport
-                        notify_backup(store, record['id'], host, OrcaTransport(snapshot, None, runner=runner))
+                    event(REVIEW, 'backup_needs_review', True)
+                    continue
+            endpoint = host.ready_backup(record)
+            with store.locked(plan_id) as updated:
+                store.require(updated)
+                if updated['phase'] == 'launched':
+                    updated.update(phase='handoff_ready', backup_incarnation=endpoint.incarnation)
+                    store.save(updated)
+                record = updated
+            event(READY, 'backup_handoff_ready', record['phase'] == 'handoff_ready')
+            event(REVIEW, 'backup_needs_review', False)
+            if state == 'exhausted' and not record.get('activation_notice'):
+                from ..daemon.delivery import OrcaTransport
+                notify_backup(store, plan_id, host, OrcaTransport(snapshot, None, runner=runner))
         except LockBusy:
             continue
-        except (PlanError, RelocateError, CoordinationError, CommandError, SwitchError, OSError, QuotaSourceError):
+        except (PlanError, RelocateError, CoordinationError, CommandError, SwitchError, AccountError,
+                LaunchError, OSError, QuotaSourceError, ValueError, KeyError, TypeError):
             event(REVIEW, 'backup_needs_review', True)
+            if not pending_threshold:
+                event(READY, 'backup_handoff_ready', False)
 
 
 def notify_backup(store, plan_id, host, transport):
@@ -485,7 +629,7 @@ def notify_backup(store, plan_id, host, transport):
         store.require(record)
         if record['phase'] != 'handoff_ready' or record.get('activation_notice'):
             return
-        endpoint = host.ready_backup(record['spec'], plan_id, record['replacement'], record['route'])
+        endpoint = host.ready_backup(record)
         if endpoint is None or endpoint.incarnation != record['backup_incarnation']:
             return
         if host.takeover_source(record) != 'exhausted':

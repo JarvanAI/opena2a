@@ -82,7 +82,7 @@ class RelocationHost(LocalHost):
             raise RelocateError('split_tab')
         return row, endpoint
 
-    def claude(self, row, endpoint, *, require_idle=True):
+    def claude(self, row, endpoint, *, require_idle=True, check_restart=True):
         processes = self.processes()
         matches = []
         for process in processes.values():
@@ -128,6 +128,10 @@ class RelocationHost(LocalHost):
             raise RelocateError('claude_session_unverified')
         if require_idle and (session.get('backgroundTasks') or session.get('activeTool')):
             raise RelocateError('session_busy')
+        if not check_restart:
+            if self.processes().get(process.pid) != process:
+                raise RelocateError('claude_process_unverified')
+            return process, shell, config, session_id, None, None
         raw_argv = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
         argv = tuple(os.fsdecode(arg) for arg in raw_argv[1:])
         plugin = env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR')
@@ -189,7 +193,7 @@ class RelocationHost(LocalHost):
                                           and not launch_title.startswith('-')) else 'Claude',
                 'run': runs[0] if runs else None, 'registry': registry}
 
-    def registry_identity(self, reader, endpoint):
+    def registry_identity(self, reader, endpoint, *, run=None):
         from ..directory import read_directory
 
         if self.config.directory is None:
@@ -207,7 +211,12 @@ class RelocationHost(LocalHost):
                 or found[0]['orca_binding'].get('worktreeId') != endpoint.workspace
                 or found[0]['worktree_path'] != endpoint.path or found[0]['host_status'] != 'local'):
             raise RelocateError('registry_unverified')
-        return found[0]['key']
+        agent = found[0]
+        if run is not None and (directory.get('unresolved_assignments') or agent['role'] != 'rootorc'
+                                or not any((item.get('run') or {}).get('key') == ['orca', reader.runtime_id, run]
+                                           for item in agent['memberships'])):
+            raise RelocateError('registry_unverified')
+        return agent['key']
 
     def exit_source(self, spec, request_id):
         reader = self.reader(spec['runtime'])

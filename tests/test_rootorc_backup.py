@@ -32,7 +32,7 @@ class RootorcBackupTests(unittest.TestCase):
 
         rows = [
             dict(agent='antigravity', model='claude-opus-5-5', cli_model_id='opus-fixture',
-                 effort=None, pool='claude-gpt'),
+                 effort='high', pool='claude-gpt'),
             dict(agent='antigravity', model='gemini-4-carbon', cli_model_id='carbon-fixture',
                  effort='high', pool='gemini'),
         ]
@@ -55,7 +55,7 @@ class RootorcBackupTests(unittest.TestCase):
             plan_id = store.create({'runtime': 'fixture-runtime', 'routes': [route]})
             host = Mock()
             host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_owner', 'i', (2, 3))
-            host.launch_backup.return_value = 'term_backup'
+            host.launch_backup.return_value = {'replacement': 'term_backup', 'launch_incarnation': 'inc-backup'}
             store.authorize(plan_id, host, pid=10)
             self.assertEqual(start_backup(store, plan_id, host, route), 'launched')
             self.assertEqual(start_backup(store, plan_id, host, route), 'launched')
@@ -77,7 +77,7 @@ class RootorcBackupTests(unittest.TestCase):
             store = OperationPlans(root / 'rootorc-backup', clock=lambda: NOW)
             canonical = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
             spec = {'runtime': 'fixture-runtime', 'registry': canonical, 'handle': 'term_old',
-                    'account': CLAUDE.id, 'routes': []}
+                    'account': CLAUDE.id, 'routes': [], 'incarnation': 'fixture-incarnation'}
             plan = store.create(spec)
             operator = Mock()
             operator.operator.return_value = (tuple(canonical), 'term_old', 'fixture-incarnation', (4, 2))
@@ -90,8 +90,9 @@ class RootorcBackupTests(unittest.TestCase):
             snapshot = RuntimeSnapshot('active', True, scope, (session,), registry_config=registry,
                                        runtime_id=spec['runtime'], routing_ready=True)
             with (closing(open_db(root / 'fixture.sqlite')) as conn,
-                  patch('opena2a.ops.rootorc_handoff.RootorcHost') as host):
-                poll_backups(conn, root=root, snapshot=snapshot, accounts=[CLAUDE],
+                  patch('opena2a.ops.rootorc_handoff.RootorcHost') as host,
+                  patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[CLAUDE])):
+                poll_backups(conn, root=root, snapshot=snapshot,
                              rows=[replace(FIVE_HOURS, flags=('stale',))],
                              quota_rules=load_quota_rules(), now=NOW, runner=Mock())
                 event_id, = conn.execute("SELECT id FROM daemon_events WHERE code = 'claude_quota_stale'").fetchone()

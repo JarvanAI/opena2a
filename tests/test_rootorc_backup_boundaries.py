@@ -1,0 +1,352 @@
+"""Exercise backup routing and runtime fences with synthetic evidence."""
+
+from contextlib import closing
+from dataclasses import replace
+from datetime import date
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from opena2a.catalog.inventory import collect
+from opena2a.daemon.orca import RegistryConfig, RuntimeReader
+from opena2a.ops.operation_plan import OperationPlans
+from opena2a.quota.accounts import Account
+from opena2a.runner import CommandError
+from opena2a.store import open_db
+from test_rootorc_backup import AGY, CLAUDE, FIVE_HOURS, NOW, WEEKLY
+
+
+class BackupBoundaries(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root / 'data'),
+                                                  'OPENA2A_CONFIG_DIR': str(self.root / 'config')}))
+        self.conn = self.enterContext(closing(open_db(self.root / 'fixture.sqlite')))
+
+    def test_all_four_routes_use_real_catalog(self):
+        from opena2a.ops.rootorc_handoff import catalog_routes
+
+        codex = Account('<codex-fixture>', 'codex', 'plus', 'fixture-codex', None, True)
+        output = ('claude-opus-5-5-high\tClaude Opus 5.5 (High)\n'
+                  'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'
+                  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n')
+        cache = self.root / 'models.json'
+        cache.write_text(json.dumps({'models': [{'slug': 'gpt-6.2-astra', 'visibility': 'list',
+                                                'supported_reasoning_levels': ['xhigh']}]}))
+        collect(self.conn, agents=['antigravity', 'codex'], runner=lambda argv: output, now=NOW, codex_cache_path=cache)
+        routes = catalog_routes(self.conn, [AGY, codex], NOW)
+        self.assertEqual([row['model'] for row in routes[:4]],
+                         ['claude-opus-5-5', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gpt-6.2-astra'])
+        self.assertEqual(routes[0]['effort'], 'high')
+
+    def test_account_query_is_host_local_and_fenced(self):
+        calls = []
+        def run(argv, *, timeout):
+            calls.append(tuple(argv))
+            return json.dumps({'ok': True, '_meta': {'runtimeId': 'fixture-runtime'}, 'result': {'value': 1}})
+        config = RegistryConfig(None, 'local', 'fixture-runtime', b'')
+        with patch('opena2a.daemon.orca.resolve_orca', return_value='fixture-orca'):
+            reader = RuntimeReader(config, run, b'')
+            self.assertEqual(reader.local_accounts(), {'value': 1})
+        self.assertEqual(calls, [('fixture-orca', 'account', 'list', '--json')])
+        for bad, code in (({'ok': True, '_meta': {'runtimeId': 'wrong'}, 'result': {}}, 'orca_runtime_changed'),
+                          ({'ok': False}, 'orca_unavailable'), ('bad json', 'orca_schema')):
+            reader.runner = lambda *a, **kw: bad if isinstance(bad, str) else json.dumps(bad)
+            with self.assertRaisesRegex(CommandError, code):
+                reader.local_accounts()
+        reader.config = replace(config, environment='remote')
+        reader.runner = Mock()
+        with self.assertRaisesRegex(CommandError, 'local_runtime_required'):
+            reader.local_accounts()
+        reader.runner.assert_not_called()
+
+    def test_failed_preflight_is_not_a_claimed_launch(self):
+        from opena2a.ops.rootorc_handoff import start_backup
+        from opena2a.ops.session_relocate import RelocateError
+
+        store = OperationPlans(self.root / 'plans', clock=lambda: NOW)
+        route = {'agent': 'codex'}
+        plan_id = store.create({'runtime': 'fixture-runtime', 'routes': [route]})
+        host = Mock()
+        host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'inc', (3, 4))
+        store.authorize(plan_id, host, pid=3)
+        host.prepare_launch.side_effect = RelocateError('target_unverified')
+        with self.assertRaisesRegex(RelocateError, 'target_unverified'):
+            start_backup(store, plan_id, host, route)
+        self.assertEqual(store.read(plan_id)['phase'], 'planned')
+        host.launch_backup.assert_not_called()
+
+    def test_quota_window_boundaries(self):
+        from opena2a.ops.rootorc_handoff import quota_threshold
+
+        for short, weekly, expected in ((89, 94, 'below'), (90, 94, 'threshold'),
+                                        (89, 95, 'threshold'), (89, 100, 'exhausted')):
+            rows = [replace(FIVE_HOURS, used_percent=short), replace(WEEKLY, used_percent=weekly)]
+            self.assertEqual(quota_threshold(rows, CLAUDE.id, NOW), expected)
+        within = replace(FIVE_HOURS, observed_at='2031-05-01T11:50:00Z')
+        aged = replace(within, observed_at='2031-05-01T11:49:59Z')
+        self.assertEqual(quota_threshold([within], CLAUDE.id, NOW), 'threshold')
+        self.assertEqual(quota_threshold([aged], CLAUDE.id, NOW), 'stale')
+
+    def test_capacity_counts_only_active_local_peers_and_excludes_exhaustion(self):
+        from opena2a.ops.rootorc_handoff import backup_routes, select_route
+        from opena2a.quota.forecast import load_quota_rules
+
+        alt = replace(AGY, id='<agy-fallback>', agyw_profile='fixture-other')
+        model = dict(agent='antigravity', model='gemini-4-carbon', effort='high',
+                     cli_model_id='gemini-4-carbon-high', pool='gemini')
+        routes = backup_routes([model], [AGY, alt], date(2031, 5, 1))
+        route_a = next(route for route in routes if route['account'] == AGY.id)
+        route_b = next(route for route in routes if route['account'] == alt.id)
+        plan = {'id': 'root-plan', 'spec': {'runtime': 'fixture', 'routes': [route_a, route_b]}}
+        peer = {'id': 'peer-plan', 'spec': {'runtime': 'fixture'}, 'expires_at': '2031-05-02T00:00:00Z',
+                'phase': 'launched', 'revoked': False, 'route': route_a}
+        cap = SimpleNamespace(tasks_remaining=None, quality='insufficient_samples')
+        window = SimpleNamespace(status='ok', estimate=SimpleNamespace(period='5h'),
+                                 prediction=SimpleNamespace(status='lasts_to_reset'))
+        evidence = SimpleNamespace(capacity=cap, windows=[window], expected_periods=('5h',))
+
+        with patch('opena2a.ops.rootorc_handoff._quota_evidence', return_value=(evidence, [])):
+            def choose(peers, accounts=(AGY, alt)):
+                return select_route(self.conn, plan, peers, [], accounts, load_quota_rules(), NOW)
+            self.assertEqual(choose([peer]), route_b)
+            for prior in (dict(peer, phase='taken_over'), dict(peer, revoked=True),
+                          dict(peer, spec={'runtime': 'another-fixture'})):
+                self.assertEqual(choose([prior]), route_a)
+            self.assertEqual(choose([], (replace(AGY, paused_until=date(2031, 5, 2)), alt)), route_b)
+            self.assertIsNone(choose([], (replace(AGY, paused_until=date(2031, 5, 2)),)))
+            window.prediction.status = 'exhausts_before_reset'
+            self.assertIsNone(choose([]))
+        self.assertEqual(backup_routes([dict(model, status='forbidden')], [AGY], date(2031, 5, 1)), [])
+        self.assertEqual(backup_routes([model], [replace(AGY, reserved_pools=('gemini',))], date(2031, 5, 1)), [])
+
+    def test_launch_commands_use_provider_guards_and_pinned_native_retry(self):
+        from opena2a.ops.operation_plan import PlanError
+        from opena2a.ops.rootorc_handoff import RootorcHost, backup_title
+
+        codex = Account('<codex-fixture>', 'codex', 'plus', 'fixture-codex', None, True)
+        host = object.__new__(RootorcHost)
+        host.account_path = self.root / 'accounts.toml'
+        host.runner = Mock()
+        host.reader = Mock()
+        reader = host.reader.return_value
+        reader.capabilities = {'agent.launch.surface.v1', 'agent.launch.replay.v1'}
+        reader.local_accounts.return_value = {'codex': {'accounts': [], 'activeAccountId': None}}
+        host.codex_profile = Mock(return_value=codex.source_key)
+        host.target = Mock(return_value=('fixture-worktree', str(self.root)))
+        spec = {'workspace': 'fixture-worktree', 'worktree': str(self.root), 'runtime': 'fixture-runtime',
+                'handle': 'term_source'}
+        cid = '0' * 32
+        operation = '1920000000000-' + cid
+        route = {'agent': 'codex', 'account': codex.id, 'profile': codex.source_key, 'pool': 'default',
+                 'model': 'gpt-6.2-astra', 'cli_model': 'gpt-6.2-astra', 'effort': None}
+        agy = {'agent': 'antigravity', 'account': AGY.id, 'profile': AGY.agyw_profile, 'pool': 'gemini',
+               'model': 'gemini-4-carbon', 'cli_model': 'gemini-4-carbon-high', 'effort': 'high'}
+        versions = {'orca': '1.4.263', 'agy': '1.5.13', 'agyw': '0.3.0'}
+        with (patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[codex, AGY]) as accounts,
+              patch('opena2a.daemon.service._playbook_versions', return_value=versions) as tools):
+            prepared = host.prepare_launch(spec, cid, route, operation)
+            self.assertEqual(prepared[1][:2], ('agent', 'launch'))
+            self.assertEqual(prepared[1][prepared[1].index('--retry-launch') + 1], operation)
+            self.assertNotIn('--effort', prepared[1])
+            reader.query.side_effect = [{'outcome': {'kind': 'terminal', 'handle': 'term_new'},
+                                         'operationId': operation}, {}]
+            endpoint = SimpleNamespace(handle='term_new', path=str(self.root), workspace='fixture-worktree',
+                                       incarnation='inc-new')
+            host.endpoint = Mock(side_effect=[({'title': 'Codex'}, endpoint),
+                                              ({'title': backup_title(cid)}, endpoint)])
+            result = host.launch_backup(spec, cid, prepared)
+            self.assertEqual(result, {'replacement': 'term_new', 'launch_incarnation': 'inc-new'})
+            self.assertEqual(reader.query.call_args.args[:2], ('terminal', 'rename'))
+            self.assertNotIn('send', [call.args[1] for call in reader.query.call_args_list])
+            self.assertIn('opena2a agy-launch', host.prepare_launch(spec, cid, agy, operation)[1][-1])
+            self.assertIn('P-agyw-launch', [call.args[0] for call in tools.call_args_list])
+            accounts.return_value = [codex, replace(AGY, paused_until=date(2099, 1, 1))]
+            with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
+                host.prepare_launch(spec, cid, agy, operation)
+            host.codex_profile.return_value = 'fixture-other'
+            with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
+                host.prepare_launch(spec, cid, route, operation)
+
+    def test_launch_timeout_recovers_without_a_new_launch_id(self):
+        from opena2a.ops.rootorc_handoff import _recover_launch, start_backup
+
+        store = OperationPlans(self.root / 'plans', clock=lambda: NOW)
+        route = {'agent': 'codex'}
+        plan = store.create({'runtime': 'fixture-runtime', 'routes': [route]})
+        host = Mock()
+        host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'inc', (3, 4))
+        store.authorize(plan, host, pid=3)
+        host.launch_backup.side_effect = [CommandError('timeout'), {'replacement': 'term_new'}]
+        with self.assertRaisesRegex(CommandError, 'timeout'):
+            start_backup(store, plan, host, route)
+        operation = store.read(plan)['launch_operation']
+        self.assertEqual(store.read(plan)['phase'], 'launch_pending')
+        self.assertEqual(_recover_launch(store, plan, host)['phase'], 'launched')
+        self.assertEqual([call.args[-1] for call in host.prepare_launch.call_args_list], [operation, operation])
+
+    def test_poll_refreshes_accounts_and_handles_approval_and_lost_receipt(self):
+        from opena2a.daemon.orca import RuntimeSnapshot, Session, _key
+        from opena2a.daemon.service import private_lock
+        from opena2a.ops.rootorc_handoff import poll_backups
+        from opena2a.quota.forecast import load_quota_rules
+
+        identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+        runtime = 'fixture-runtime'
+        cfg = RegistryConfig({'fixture': True}, 'local', runtime, b'x' * 32)
+        scope = '1' * 64
+        spec = {'runtime': runtime, 'registry': identity, 'handle': 'term_source', 'account': CLAUDE.id,
+                'incarnation': 'inc-source', 'routes': [{'agent': 'antigravity'}]}
+        owner = _key(cfg.secret, 'recipient', *identity)
+        key = _key(cfg.secret, runtime, 'terminal', spec['handle'], spec['incarnation'])
+        session = Session(key, 'claude', owner=owner, scope=scope, session_ref={'terminal_handle': spec['handle']})
+        snapshot = RuntimeSnapshot('active', True, scope, (session,), registry_config=cfg,
+                                   runtime_id=runtime, routing_ready=True)
+        store = OperationPlans(self.root / 'rootorc-backup', clock=lambda: NOW)
+        plan = store.create(spec)
+        with (patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[CLAUDE]) as accounts,
+              patch('opena2a.ops.rootorc_handoff.RootorcHost') as construct,
+              patch('opena2a.ops.rootorc_handoff.catalog_routes', return_value=spec['routes']),
+              patch('opena2a.ops.rootorc_handoff.select_route', return_value=spec['routes'][0]) as select):
+            host = construct.return_value
+            from opena2a.daemon.service import DaemonConfig
+            host.config = DaemonConfig()
+            host.operator.return_value = (tuple(identity), 'term_operator', 'inc', (3, 4))
+            def poll(rows=(FIVE_HOURS,)):
+                return poll_backups(self.conn, root=self.root, snapshot=snapshot, rows=rows,
+                                    quota_rules=load_quota_rules(), now=NOW, runner=Mock())
+            def open_codes():
+                return {row[0] for row in self.conn.execute('SELECT code FROM daemon_events WHERE closed_at IS NULL')}
+
+            accounts.return_value = []
+            poll()
+            self.assertIn('claude_quota_stale', open_codes())
+            accounts.return_value = [CLAUDE]
+            poll()
+            construct.assert_not_called()
+            store.authorize(plan, host, pid=3)
+            host.verify_claude.return_value = 'stale'
+            poll()
+            self.assertEqual(open_codes(), {'claude_quota_stale'})
+            host.verify_claude.return_value = 'threshold'
+            with private_lock(store.root / 'allocation.lock', blocking=False):
+                poll()
+            host.launch_backup.assert_not_called()
+            host.verify_claude.side_effect = CommandError('orca_schema')
+            poll()
+            self.assertEqual(open_codes(), {'rootorc_backup_review'})
+            host.verify_claude.side_effect = None
+            accounts.return_value = [CLAUDE, replace(AGY, paused_until=date(2099, 1, 1))]
+            host.launch_backup.side_effect = CommandError('timeout')
+            poll()
+            self.assertEqual(select.call_args.args[4], accounts.return_value)
+            self.assertEqual(store.read(plan)['phase'], 'launch_pending')
+            host.find_backup.return_value = None
+            poll(rows=(WEEKLY,))
+            self.assertIn('rootorc_backup_review', open_codes())
+            host.find_backup.return_value = {'replacement': 'term_backup', 'launch_incarnation': 'inc-backup'}
+            host.ready_backup.return_value = SimpleNamespace(incarnation='inc-backup')
+            poll()
+            self.assertEqual(open_codes(), {'rootorc_backup_ready'})
+            self.assertEqual(store.read(plan)['backup_incarnation'], 'inc-backup')
+            self.assertEqual(host.launch_backup.call_count, 1)
+            ready = self.conn.execute("SELECT session_ref FROM daemon_events WHERE code = 'rootorc_backup_ready'").fetchone()[0]
+            self.assertEqual(json.loads(ready), {'terminal_handle': spec['handle']})
+            host.ready_backup.side_effect = CommandError('terminal_not_found')
+            poll()
+            self.assertEqual(open_codes(), {'rootorc_backup_review'})
+            store.authorize(plan, host, pid=3, revoke=True)
+            poll()
+            self.assertEqual(open_codes(), set())
+
+    def test_backup_cli_revokes_and_replaces_an_unapproved_plan(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from opena2a.cli_rootorc import main
+        from opena2a.store import open_db_readonly
+
+        host = Mock()
+        host.prepare_backup.return_value = {'runtime': 'fixture-runtime',
+                                           'registry': ['fixture', 'fixture', 'rootorc']}
+        host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'inc', (3, 4))
+        route = dict(agent='codex', model='gpt-6.2-astra', effort='xhigh', account='<codex-fixture>')
+        with (patch('opena2a.cli_rootorc.RootorcHost', return_value=host),
+              patch('opena2a.cli_rootorc.load_accounts', return_value=[CLAUDE]),
+              patch('opena2a.cli_rootorc.catalog_routes', return_value=[route]),
+              patch('opena2a.cli_rootorc.open_db_readonly', side_effect=lambda: open_db_readonly(self.root / 'fixture.sqlite'))):
+            def invoke(*args):
+                with redirect_stdout(StringIO()) as output:
+                    code = main(['backup', *args])
+                return code, json.loads(output.getvalue())
+            code, planned = invoke('--terminal', 'term_source')
+            self.assertEqual(code, 0)
+            self.assertEqual(invoke('--terminal', 'term_source')[1]['code'], 'backup_plan_exists')
+            self.assertEqual(invoke('--revoke', planned['plan_id'])[0], 0)
+            self.assertEqual(invoke('--confirm', planned['plan_id'])[1]['code'], 'approval_revoked')
+            self.assertNotEqual(invoke('--terminal', 'term_source')[1]['plan_id'], planned['plan_id'])
+            host.launch_backup.assert_not_called()
+
+    def test_prepare_and_verify_use_current_registry_worktree_and_no_restart_args(self):
+        from opena2a.ops.operation_plan import PlanError
+        from opena2a.ops.rootorc_handoff import RootorcHost
+
+        host = object.__new__(RootorcHost)
+        host.reader = Mock()
+        host.system_claude = Mock(return_value=True)
+        reader = host.reader.return_value
+        reader.runtime_id = 'fixture-runtime'
+        endpoint = SimpleNamespace(path=str(self.root), workspace='fixture-worktree', incarnation='fixture-inc')
+        host.endpoint = Mock(return_value=({}, endpoint))
+        host.claude = Mock(return_value=(SimpleNamespace(key=(2, 3)), None, self.root, 'fixture-session', None, None))
+        identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+        host.registry_identity = Mock(return_value=identity)
+        host.target = Mock(return_value=(endpoint.workspace, endpoint.path))
+        reader.query.return_value = {'run': {'id': 'run-fixture', 'coordinator_handle': 'term_src',
+                                             'consumer_generation': 1}}
+        spec = host.prepare_backup('term_src', CLAUDE, [])
+        self.assertEqual(spec['registry'], identity)
+        host.registry_identity.assert_called_with(reader, endpoint, run='run-fixture')
+        self.assertFalse(host.claude.call_args.kwargs['check_restart'])
+        with patch('opena2a.ops.rootorc_handoff._system_quota', return_value='threshold') as quota:
+            self.assertEqual(host.verify_claude(spec, [CLAUDE], NOW, 10), 'threshold')
+            endpoint.workspace = 'other-worktree'
+            with self.assertRaisesRegex(PlanError, 'plan_changed'):
+                host.verify_claude(spec, [CLAUDE], NOW, 10)
+            endpoint.workspace = spec['workspace']
+            host.registry_identity.return_value = ['other', 'other', 'other']
+            with self.assertRaisesRegex(PlanError, 'plan_changed'):
+                host.verify_claude(spec, [CLAUDE], NOW, 10)
+            quota.assert_called_once()
+
+    def test_run_cycle_routes_stale_evidence_without_launch_or_input(self):
+        from opena2a.daemon.orca import Recipient, RuntimeSnapshot, Session, _key
+        from opena2a.daemon.service import DaemonRules, run_cycle
+        from opena2a.quota.forecast import load_quota_rules
+        from test_daemon_delivery import Transport
+
+        key = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+        cfg = RegistryConfig({'fixture': True}, 'local', 'fixture-runtime', b'x' * 32)
+        owner = _key(cfg.secret, 'recipient', *key)
+        sid = _key(cfg.secret, cfg.runtime_id, 'terminal', 'term_fixture', 'inc-fixture')
+        recipient = Recipient(owner, tuple(key), 'run:run-fixture')
+        session = Session(sid, 'claude', scope='1' * 64, owner=owner, session_ref={'terminal_handle': 'term_fixture'})
+        snapshot = RuntimeSnapshot('active', True, '1' * 64, (session,), recipients=(recipient,),
+                                   registry_config=cfg, runtime_id=cfg.runtime_id, routing_ready=True)
+        store = OperationPlans(self.root / 'rootorc-backup', clock=lambda: NOW)
+        store.create({'registry': key, 'runtime': cfg.runtime_id, 'handle': 'term_fixture',
+                      'incarnation': 'inc-fixture', 'account': CLAUDE.id})
+        transport = Transport()
+        runner = Mock()
+        with (patch('opena2a.daemon.service.observe_runtime', return_value=snapshot),
+              patch('opena2a.daemon.service.latest_quota', return_value=[]),
+              patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[])):
+            outcome = run_cycle(self.conn, root=self.root, registry=cfg, accounts=[], rules=DaemonRules(),
+                                quota_rules=load_quota_rules(), now=NOW, runner=runner, transport=transport)
+        self.assertIn('mail_accepted', outcome.delivery)
+        self.assertEqual(self.conn.execute('SELECT code, evidence FROM daemon_events').fetchone()[:],
+                         ('claude_quota_stale', 'claude_quota_unattributed'))
+        runner.assert_not_called()

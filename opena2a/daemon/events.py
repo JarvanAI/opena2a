@@ -28,7 +28,7 @@ _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
-    'cached_catalog_delta', 'claude_quota_unusable', 'claude_threshold',
+    'cached_catalog_delta', 'claude_quota_unusable', 'claude_quota_unattributed', 'claude_threshold',
     'backup_handoff_ready', 'backup_needs_review', 'handoff_missing',
     'takeover_mail_unverified', 'takeover_unconfirmed', 'takeover_verified'))
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
