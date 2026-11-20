@@ -100,13 +100,63 @@ class A2AOpsTests(unittest.TestCase):
             self.assertEqual(self.run_agent(self.event(), failure), expected)
         self.assertEqual((self.root / 'a2aops-session').read_text().strip(), SESSION)
 
-    def test_unknown_first_start_does_not_keep_creating_sessions(self):
-        def failed(*args):
+    def test_failed_first_start_removes_marker_and_allows_next_event_to_create_session(self):
+        marker = self.root / 'a2aops-session'
+        for failure, expected in (
+            (CommandError('timeout'), 'a2aops_timeout'),
+            (CommandError('stopped'), 'a2aops_failed'),
+            (ValueError('fixture error'), 'a2aops_failed'),
+            (KeyboardInterrupt(), None),
+            (None, 'a2aops_session_unknown'),
+        ):
+            with self.subTest(failure=failure):
+                marker.unlink(missing_ok=True)
+
+                def failed(view, session, request):
+                    self.assertIsNone(session)
+                    self.assertEqual(marker.read_text(), 'starting\n')
+                    if failure is not None:
+                        raise failure
+                    return 'invalid-session', None
+
+                if expected is None:
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_agent(self.event(), failed)
+                else:
+                    self.assertEqual(self.run_agent(self.event(), failed), expected)
+                self.assertFalse(marker.exists())
+
+                def retry(view, session, request):
+                    self.assertIsNone(session)
+                    return SESSION, None
+
+                self.assertEqual(self.run_agent(self.event(), retry), 'a2aops_no_result')
+                self.assertEqual(marker.read_text().strip(), SESSION)
+
+    def test_first_timeout_retains_session_if_native_harness_proved_its_id(self):
+        from opena2a.ops.a2aops import NativeDsh
+
+        def runner(argv, *, env, timeout, max_bytes):
+            if argv == ['dsh', '--version']:
+                return '0.2.2-rc.3\n'
+            turn = Path(env['OPENA2A_A2AOPS_TURN'])
+            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}))
             raise CommandError('timeout')
 
-        self.assertEqual(self.run_agent(self.event(), failed), 'a2aops_timeout')
-        self.assertEqual(self.run_agent(self.event(), lambda *args: self.fail('created another session')),
-                         'a2aops_session_unknown')
+        status = self.run_agent(self.event(), NativeDsh(self.root, runner=runner))
+        self.assertEqual(status, 'a2aops_timeout')
+        self.assertEqual((self.root / 'a2aops-session').read_text().strip(), SESSION)
+
+    def test_abandoned_start_marker_allows_session_creation_after_restart(self):
+        marker = self.root / 'a2aops-session'
+        marker.write_text('starting\n')
+
+        def harness(view, session, request):
+            self.assertIsNone(session)
+            return SESSION, None
+
+        self.assertEqual(self.run_agent(self.event(), harness), 'a2aops_no_result')
+        self.assertEqual(marker.read_text().strip(), SESSION)
 
     def test_dsh_call_uses_native_profile_and_event_only_prompt(self):
         from opena2a.ops.a2aops import NativeDsh

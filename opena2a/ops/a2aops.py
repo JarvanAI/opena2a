@@ -1,6 +1,6 @@
 """Run one scoped event in a persistent, service-owned DSH session."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib.resources import files
 import json
 import os
@@ -18,6 +18,7 @@ from .playbooks import load_playbooks, read_body
 
 
 _SESSION_ID = re.compile(r'session-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+_STARTING = 'starting\n'
 _VERSION = '0.2.2-rc.3'
 _FAILURE = {
     'not_installed': 'a2aops_unavailable',
@@ -95,8 +96,12 @@ def run_event(conn, root, event_id, *, now, harness):
             return 'a2aops_event_unavailable'
         session_path = root / 'a2aops-session'
         try:
-            session = session_path.read_text(encoding='utf-8').strip()
-            if not _session_id(session):
+            contents = session_path.read_text(encoding='utf-8')
+            if contents == _STARTING:
+                # The turn lock proves no other caller is still starting this session.
+                session_path.unlink(missing_ok=True)
+                session = None
+            elif not _session_id(session := contents.strip()):
                 return 'a2aops_session_unknown'
         except FileNotFoundError:
             session = None
@@ -108,7 +113,7 @@ def run_event(conn, root, event_id, *, now, harness):
         result = 'a2aops_failed'
         try:
             if session is None:
-                atomic_private_text(session_path, 'starting\n')
+                atomic_private_text(session_path, _STARTING)
             adopted, intent = harness(view, session, request)
             if not _session_id(adopted) or session is not None and session != adopted:
                 result = 'a2aops_session_unknown'
@@ -124,16 +129,21 @@ def run_event(conn, root, event_id, *, now, harness):
                                                claim=('a2aops_runs', request))
         except CommandError as error:
             result = _FAILURE.get(error.code, 'a2aops_failed')
-            if session is None and error.code in ('not_installed', 'harness_unverified'):
-                session_path.unlink(missing_ok=True)
         except (OSError, ValueError, TypeError):
             result = 'a2aops_failed'
         finally:
-            with conn:
-                conn.execute("""
-                    UPDATE a2aops_runs SET state = 'finished', finished_at = ?, result_code = ?
-                    WHERE request_id = ? AND state = 'running'
-                """, (format_utc(), result, request))
+            try:
+                if session is None:
+                    # NativeDsh can persist a proved ID even if the turn fails.
+                    with suppress(FileNotFoundError):
+                        if session_path.read_bytes() == _STARTING.encode('ascii'):
+                            session_path.unlink(missing_ok=True)
+            finally:
+                with conn:
+                    conn.execute("""
+                        UPDATE a2aops_runs SET state = 'finished', finished_at = ?, result_code = ?
+                        WHERE request_id = ? AND state = 'running'
+                    """, (format_utc(), result, request))
         return result
 
 

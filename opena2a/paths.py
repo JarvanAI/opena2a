@@ -44,11 +44,12 @@ def _parse_secret_value(value: str) -> str:
     return val
 
 
-def read_secret(name: str) -> str | None:
-    """Read a secret from the environment first, then config_dir()/secrets.env."""
-    env_val = os.environ.get(name)
-    if env_val:
-        return env_val
+def read_secret(name: str, *, file_only: bool = False) -> str | None:
+    """Read config_dir()/secrets.env, with an optional environment override."""
+    if not file_only:
+        env_val = os.environ.get(name)
+        if env_val:
+            return env_val
     secrets_file = config_dir() / 'secrets.env'
     if not secrets_file.is_file():
         return None

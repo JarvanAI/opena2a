@@ -35,7 +35,7 @@ def main(argv=None) -> int:
     try:
         args = parser.parse_args(argv)
         if (args.dry_run and not args.once or args.json and not (args.health or args.summary)
-                or args.config and (args.ack or args.health or args.summary)):
+                or args.config and (args.ack or args.health)):
             raise DaemonError('invalid_arguments')
         rules = load_daemon_rules()
         if args.health:
@@ -50,7 +50,8 @@ def main(argv=None) -> int:
                     print(source, evidence['status'], evidence['at'])
             return code
         if args.summary:
-            summary = HumanChannel(data_dir(), mode='file').latest_summary()
+            channel_mode = load_daemon_config(args.config).human_channel if args.config is not None else None
+            summary = HumanChannel(data_dir(), mode=channel_mode or 'file').latest_summary()
             if summary is None:
                 print('summary_unavailable')
                 return 1

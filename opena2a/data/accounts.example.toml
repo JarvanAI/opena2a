@@ -9,6 +9,7 @@ id = "<codex-plus>"
 agent = "codex"
 plan = "plus"
 codex_profile = "<profile directory under ~/.codex/accounts/profiles>"
+# renews_on = 2030-01-02  # Subscription renewal date, if known.
 
 [[account]]
 id = "<agy-ultra>"
@@ -18,6 +19,7 @@ agy_account = "<agy-auth alias or id>"
 # Optional isolated agy HOME name, separate from the agy-auth identity.
 # agyw_profile = "<agyw-profile>"
 # reserved_pools = ["gemini"]  # Prefer other pools in the same capacity group.
+# paused_until = "2030-01-02"  # Resume recommendations on this local date.
 
 [[account]]
 id = "<grok-main>"

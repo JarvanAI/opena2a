@@ -33,7 +33,7 @@ from ..router.rules import load_route_rules
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
-from .delivery import HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
+from .delivery import FEISHU_FAILED, HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
 from .events import (
     ACCOUNT_OPERATIONS, CONTINUATION_STATES, DetectionRules, _close, _open, detect_events, event_view, playbook_for,
     prune_closed_events, valid_event_id,
@@ -64,14 +64,14 @@ _DEGRADED = frozenset({
     'delivery_degraded', 'cycle_failed', 'cycle_failed:unexpected',
     'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
     'a2aops_invalid_intent', 'a2aops_no_result',
-    'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified',
+    'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified', FEISHU_FAILED,
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
     'simulated_mail', 'simulated_human', 'target_unknown', 'owner_unknown', 'recorded', 'desktop_unavailable', 'write_failed',
     'mail_accepted', 'mail_unknown', 'mail_unreachable', 'nudge_accepted', 'nudge_unknown', 'nudge_unsafe',
     'nudge_unreachable', 'nudge_unsupported', 'acknowledged', 'event_closed',
-    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',
+    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected', FEISHU_FAILED,
 })
 
 
@@ -145,7 +145,7 @@ def load_daemon_config(path=None) -> DaemonConfig:
     human = values.get('human_channel')
     a2aops = values.get('a2aops', False)
     if (not isinstance(environment, str) or not environment.strip() or '\x00' in environment or len(environment) > 256
-            or runtime_id is not None and not _identifier(runtime_id) or human not in (None, 'auto', 'file')
+            or runtime_id is not None and not _identifier(runtime_id) or human not in (None, 'auto', 'file', 'feishu')
             or type(a2aops) is not bool):
         raise DaemonError('config_invalid')
     recipients = []
@@ -417,7 +417,7 @@ def _daily_summary(conn, channel, now):
     """).fetchone()
     result = channel.summary(dict(type='daily_summary', day=day, at=now, automatic_completed=completed,
                                   ongoing_failures=open_events[0], human_required=open_events[1]))
-    if result in ('recorded', 'desktop_unavailable'):
+    if result in ('recorded', 'desktop_unavailable', FEISHU_FAILED):
         with conn:
             conn.execute('INSERT OR IGNORE INTO daemon_summary_days VALUES (?, ?)', (day, now))
     return result
@@ -527,8 +527,10 @@ def run_cycle(
                 codes.add('a2aops_unavailable')
             else:
                 schedule_ops(candidate.id, now)
-        if summary_channel is not None and _daily_summary(conn, summary_channel, now) != 'recorded':
-            codes.add('summary_delivery_failed')
+        if summary_channel is not None:
+            summary = _daily_summary(conn, summary_channel, now)
+            if summary != 'recorded':
+                codes.add(FEISHU_FAILED if summary == FEISHU_FAILED else 'summary_delivery_failed')
     codes.update(code for code in delivery if code in _DEGRADED)
     if any(code in ('write_failed', 'desktop_unavailable', 'target_unknown', 'mail_unknown', 'nudge_unknown')
            for code in delivery):

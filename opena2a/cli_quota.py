@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import timedelta
 import json
 import sqlite3
@@ -94,11 +94,15 @@ def _show(conn, accounts, args, rules) -> int:
 
     sources, warnings = _latest_sources(conn)
     current = utc_now()
+    today = current.astimezone().date()
     now = format_utc(current)
     cutoff = format_utc(current - timedelta(hours=rules.lookback_hours))
     if args.agent:
         accounts = [account for account in accounts if account.agent in args.agent]
+    paused = {account.id: f'account_paused:{account.id}' for account in accounts if account.is_paused(today)}
+    warnings.extend(paused.values())
     rows = latest_quota(conn, accounts, now, rules.max_age_minutes)
+    rows = [replace(row, flags=(*row.flags, 'paused')) if row.account in paused else row for row in rows]
     forecasts = []
     for row in rows:
         samples = []
@@ -110,7 +114,6 @@ def _show(conn, accounts, args, rules) -> int:
 
     tracked_ids = {account.id for account in accounts if account.tracked}
     credits = [item for item in latest_credits(conn, rules.max_age_minutes) if item.account in tracked_ids]
-    today = current.astimezone().date()
     notes = [
         f'{account.id} subscription ends {account.expires.isoformat()}'
         for account in accounts
@@ -138,7 +141,7 @@ def _show(conn, accounts, args, rules) -> int:
                 row.account, row.agent, row.pool or '-', row.period or '-', _percent(row.used_percent),
                 _local_time(row.resets_at), _local_time(row.observed_at), row.source or '-',
                 _format_forecast(value),
-                (','.join(row.flags) or '-') if row.status == 'ok' else row.status,
+                ','.join(row.flags if row.status == 'ok' else (row.status, *row.flags)) or '-',
             )
             for row, value in zip(rows, forecasts)
         ],
@@ -215,8 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             print('accounts_missing: copy opena2a/data/accounts.example.toml to ~/.config/opena2a/accounts.toml and fill it',
                   file=sys.stderr)
         else:
-            entry = f' (account entry {error.index + 1})' if error.index is not None else ''
-            print(f'accounts_{error.code}{entry}', file=sys.stderr)
+            print(error.cli_message(), file=sys.stderr)
     except StoreError as error:
         print(f'store_{error.code}', file=sys.stderr)
     except (OSError, sqlite3.Error):

@@ -17,7 +17,9 @@ SOURCE_KEYS = {'codex': 'codex_profile', 'antigravity': 'agy_account', 'grok': '
 SINGLE_ACCOUNT_AGENTS = frozenset({'claude', 'cursor'})
 _ID_RE = re.compile(r'^<[a-z0-9][a-z0-9-]*>$')
 _AGYW_PROFILE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
-_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked', 'agyw_profile', 'reserved_pools'})
+_BASE_KEYS = frozenset({
+    'id', 'agent', 'plan', 'expires', 'tracked', 'agyw_profile', 'reserved_pools', 'paused_until', 'renews_on',
+})
 _ALL_SOURCE_KEYS = frozenset(SOURCE_KEYS.values())
 
 
@@ -33,6 +35,10 @@ class AccountError(Exception):
         self.path = path
         self.index = index
 
+    def cli_message(self) -> str:
+        entry = f' (account entry {self.index + 1})' if self.index is not None else ''
+        return f'accounts_{self.code}{entry}'
+
 
 @dataclass(frozen=True)
 class Account:
@@ -44,6 +50,11 @@ class Account:
     tracked: bool
     agyw_profile: str | None = field(default=None, repr=False)
     reserved_pools: tuple[str, ...] = field(default=(), repr=False)
+    paused_until: date | None = None
+    renews_on: date | None = None
+
+    def is_paused(self, today: date) -> bool:
+        return self.paused_until is not None and today < self.paused_until
 
 
 def is_account_id(value: object) -> bool:
@@ -79,6 +90,9 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     expires = item.get('expires')
     if expires is not None and (not isinstance(expires, date) or isinstance(expires, datetime)):
         raise AccountError('expires', path, idx)
+    renews_on = item.get('renews_on')
+    if renews_on is not None and (not isinstance(renews_on, date) or isinstance(renews_on, datetime)):
+        raise AccountError('renews_on', path, idx)
     tracked = item.get('tracked', True)
     if not isinstance(tracked, bool):
         raise AccountError('field', path, idx)
@@ -88,7 +102,17 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     reserved_pools = item.get('reserved_pools', [])
     if not isinstance(reserved_pools, list) or any(pool not in POOLS for pool in reserved_pools):
         raise AccountError('reserved_pools', path, idx)
-    return Account(account_id, agent, plan, source_key, expires, tracked, agyw_profile, tuple(reserved_pools))
+    paused_until = None
+    if 'paused_until' in item:
+        raw_date = item['paused_until']
+        try:
+            paused_until = date.fromisoformat(raw_date)
+            if paused_until.isoformat() != raw_date:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise AccountError('invalid_paused_until', path, idx) from None
+    return Account(account_id, agent, plan, source_key, expires, tracked, agyw_profile, tuple(reserved_pools),
+                   paused_until=paused_until, renews_on=renews_on)
 
 
 def load_accounts(path: Path | None = None) -> list[Account]:

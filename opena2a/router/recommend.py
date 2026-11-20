@@ -129,6 +129,13 @@ class Exclusion:
     effort: str | None
     rule: str
     fact: str
+    paused_until: str | None = None
+
+    def to_payload(self) -> dict:
+        payload = asdict(self)
+        if self.paused_until is None:
+            del payload['paused_until']
+        return payload
 
 
 @dataclass(frozen=True)
@@ -148,7 +155,7 @@ class Recommendation:
             'posture': self.primary.posture if self.primary else None,
             'primary': self.primary.to_payload() if self.primary else None,
             'fallbacks': [candidate.to_payload() for candidate in self.fallbacks],
-            'excluded': [asdict(exclusion) for exclusion in self.excluded],
+            'excluded': [exclusion.to_payload() for exclusion in self.excluded],
             'warnings': list(self.warnings), 'facts_as_of': self.facts_as_of,
         }
 
@@ -386,6 +393,12 @@ def recommend(
         result = []
         for agent in agents:
             agent_accounts = [account for account in accounts if account.agent == agent]
+            if excluded is not None:
+                excluded.extend(
+                    Exclusion(agent, account.id, None, None, 'R-account-paused', 'account_paused',
+                              paused_until=account.paused_until.isoformat())
+                    for account in agent_accounts if account.is_paused(today)
+                )
             rows = [row for row in catalog.rows if row['agent'] == agent
                     and valid_model_id(row['model']) and valid_model_id(row['cli_model_id'], allow_space=True)
                     and (row['effort'] is None or row['effort'] in EFFORTS)]
@@ -396,6 +409,8 @@ def recommend(
                 continue
 
             for account in agent_accounts:
+                if account.is_paused(today):
+                    continue
                 isolate, identity_error, identity_warning = _identity(account, active)
                 expiry_rule, expiry_warnings = account_rule(account, today, rules)
                 if identity_error is None:
