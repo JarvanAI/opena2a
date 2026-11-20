@@ -1,0 +1,340 @@
+"""Advance the receipt-driven delivery ladder through narrowly scoped adapters."""
+
+from dataclasses import dataclass
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from uuid import uuid4
+
+from ..quota.accounts import is_account_id
+from ..runner import CommandError, run_command
+from ..timeutil import format_utc, utc_now
+from .orca import (
+    RuntimeReader, _endpoint, _identifier, _object, _registry_owners, _same_endpoint,
+    match_screen, read_directory,
+)
+
+_RECEIPT = re.compile(r'receipt_[a-f0-9]{32}')
+_EVENT = re.compile(r'evt_[a-f0-9]{32}')
+_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+_RECIPIENT_KEY = re.compile(r'[a-f0-9]{64}')
+_TITLE = 'OpenA2A runtime alert'
+_MAIL_STATES = ('accepted', 'unknown', 'unreachable')
+_NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
+_READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
+                  'claude': {'❯'}, 'antigravity': {'›'}}
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    codes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AckResult:
+    status: str
+    at: str | None = None
+
+
+def _valid(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def ack_delivery(conn, receipt_id, *, now) -> AckResult:
+    if not _valid(_RECEIPT, receipt_id):
+        return AckResult('unknown_receipt')
+    now = format_utc(now)
+    with conn:
+        conn.execute('UPDATE daemon_deliveries SET ack_at = coalesce(ack_at, ?) WHERE receipt_id = ?',
+                     (now, receipt_id))
+        row = conn.execute('SELECT ack_at FROM daemon_deliveries WHERE receipt_id = ?', (receipt_id,)).fetchone()
+    return AckResult('acknowledged', row['ack_at']) if row else AckResult('unknown_receipt')
+
+
+def _open_event(conn, event):
+    row = conn.execute('SELECT closed_at, human_at FROM daemon_events WHERE id = ?', (event.id,)).fetchone()
+    return row if row and row['closed_at'] is None else None
+
+
+def _delivery(conn, event, key):
+    return conn.execute('SELECT * FROM daemon_deliveries WHERE event_id = ? AND recipient_key = ?',
+                        (event.id, key)).fetchone()
+
+
+def _claim(conn, event, key, stage, now):
+    column = {'mail': 'mail_at', 'nudge': 'nudge_at'}[stage]
+    with conn:
+        return bool(conn.execute(f"""
+            UPDATE daemon_deliveries SET {column} = ?
+            WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL AND human_at IS NULL AND {column} IS NULL
+              AND EXISTS (SELECT 1 FROM daemon_events WHERE id = ? AND closed_at IS NULL)
+        """, (now, event.id, key, event.id)).rowcount)
+
+
+def _record(conn, event, key, stage, status):
+    column = {'mail': 'mail_status', 'nudge': 'nudge_status'}[stage]
+    with conn:
+        conn.execute(f'UPDATE daemon_deliveries SET {column} = ? WHERE event_id = ? AND recipient_key = ?',
+                     (status, event.id, key))
+
+
+def _human(conn, event, transport, now, key=None):
+    current = _open_event(conn, event)
+    if current is None:
+        return 'event_closed'
+    if key is not None:
+        row = _delivery(conn, event, key)
+        if row is None or row['ack_at'] is not None:
+            return 'acknowledged'
+    result = 'recorded' if current['human_at'] else transport.notify_human(event, now)
+    if result in ('recorded', 'desktop_unavailable'):
+        with conn:
+            conn.execute('UPDATE daemon_events SET human_at = coalesce(human_at, ?) WHERE id = ?', (now, event.id))
+            if key is not None:
+                conn.execute("""
+                    UPDATE daemon_deliveries SET human_at = coalesce(human_at, ?)
+                    WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL
+                """, (now, event.id, key))
+    return result if result in ('recorded', 'desktop_unavailable', 'write_failed') else 'write_failed'
+
+
+def _elapsed(now, then, timeout):
+    return utc_now(now) - utc_now(then) > timedelta(minutes=timeout)
+
+
+def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) -> DeliveryResult:
+    now = format_utc(now)
+    current = _open_event(conn, event)
+    if current is None or event.severity == 'automatic':
+        return DeliveryResult()
+    recipients = tuple(dict.fromkeys(r for r in recipients if _valid(_RECIPIENT_KEY, r.key)))
+    if dry_run:
+        return DeliveryResult(('simulated_mail',) * len(recipients) or (
+            'simulated_human' if transport.targets_known else 'target_unknown',
+        ))
+    if not recipients:
+        if not transport.targets_known:
+            return DeliveryResult(('target_unknown',))
+        if current['human_at']:
+            return DeliveryResult()
+        return DeliveryResult((_human(conn, event, transport, now),))
+
+    codes = []
+    wait_minutes = getattr(transport, 'wait_minutes', 15)
+    for recipient in recipients:
+        key = recipient.key
+        with conn:
+            conn.execute("""
+                INSERT OR IGNORE INTO daemon_deliveries(event_id, recipient_key, receipt_id)
+                SELECT id, ?, ? FROM daemon_events WHERE id = ? AND closed_at IS NULL
+            """, (key, 'receipt_' + uuid4().hex, event.id))
+        row = _delivery(conn, event, key)
+        if row is None or row['ack_at'] is not None or row['human_at'] is not None:
+            continue
+        receipt = row['receipt_id']
+        if _claim(conn, event, key, 'mail', now):
+            state = transport.send_mail(recipient, event, receipt)
+            state = state if state in _MAIL_STATES else 'unknown'
+            _record(conn, event, key, 'mail', state)
+            codes.append('mail_' + state)
+            if state == 'unreachable':
+                codes.append(_human(conn, event, transport, now, key))
+            continue
+
+        row = _delivery(conn, event, key)
+        if row['ack_at'] is not None or row['human_at'] is not None:
+            continue
+        if row['mail_status'] == 'unreachable':
+            codes.append(_human(conn, event, transport, now, key))
+            continue
+        if not _elapsed(now, row['mail_at'], wait_minutes):
+            continue
+        if row['mail_status'] in (None, 'unknown') and transport.status(recipient, event, receipt) == 'accepted':
+            _record(conn, event, key, 'mail', 'accepted')
+        if _claim(conn, event, key, 'nudge', now):
+            state = transport.send_nudge(recipient, event, receipt)
+            state = state if state in _NUDGE_STATES else 'unknown'
+            _record(conn, event, key, 'nudge', state)
+            codes.append('nudge_' + state)
+            if state in ('unsafe', 'unreachable', 'unsupported'):
+                codes.append(_human(conn, event, transport, now, key))
+            continue
+        row = _delivery(conn, event, key)
+        if row['ack_at'] is not None or row['human_at'] is not None:
+            continue
+        if row['nudge_at'] and (row['nudge_status'] in ('unsafe', 'unreachable', 'unsupported')
+                                or _elapsed(now, row['nudge_at'], wait_minutes)):
+            codes.append(_human(conn, event, transport, now, key))
+    return DeliveryResult(tuple(codes))
+
+
+def atomic_private_text(path: Path, content: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
+            staging = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staging, path)
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
+
+
+class HumanChannel:
+    def __init__(self, root, *, mode='auto', env=None, runner=run_command):
+        self.path = Path(root) / 'human-alerts.jsonl'
+        self.mode = mode
+        self.env = os.environ if env is None else env
+        self.runner = runner
+
+    def notify(self, event, now):
+        if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code):
+            return 'write_failed'
+        try:
+            if self.path.exists():
+                content = self.path.read_text(encoding='utf-8')
+                if any(json.loads(line).get('event_id') == event.id for line in content.splitlines()):
+                    return 'recorded'
+            else:
+                content = ''
+            record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
+                      'scope': event.scope if event.scope in ('account', 'session', 'local') else 'local'}
+            if is_account_id(event.account):
+                record['account'] = event.account
+            atomic_private_text(self.path, content + json.dumps(record) + '\n')
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return 'write_failed'
+        if self.mode == 'auto' and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
+            try:
+                self.runner(['notify-send', _TITLE, event.id], timeout=5)
+            except (CommandError, OSError):
+                return 'desktop_unavailable'
+        return 'recorded'
+
+
+def _body(event, receipt):
+    if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code) or not _valid(_RECEIPT, receipt):
+        raise CommandError('delivery_invalid')
+    scope = event.account if is_account_id(event.account) else 'session' if event.scope == 'session' else 'local'
+    return f'OpenA2A {event.code} {event.id} {scope} receipt {receipt}'
+
+
+class OrcaTransport:
+    def __init__(self, snapshot, channel, *, runner=run_command, wait_minutes=15, budget=15):
+        self.snapshot = snapshot
+        self.channel = channel
+        self.targets_known = snapshot.complete and 'registry_unavailable' not in snapshot.codes
+        self.wait_minutes = wait_minutes
+        self.reader = None
+        if snapshot.registry_config is not None and snapshot.runtime_id is not None:
+            config = snapshot.registry_config
+            self.reader = RuntimeReader(config, runner, config.secret, budget=budget)
+            self.reader.runtime_id = snapshot.runtime_id
+
+    def _verified(self, recipient):
+        if not self.targets_known or self.reader is None or not recipient.mailbox.startswith('run:'):
+            raise CommandError('target_unknown')
+        run = recipient.mailbox[4:]
+        if not _identifier(run):
+            raise CommandError('target_unknown')
+        reader = self.reader
+        reader.fence()
+        result = reader.query('orchestration', 'run-show', '--id', run, '--full')
+        current = _object(result.get('run'))
+        if current.get('id') != run:
+            raise CommandError('target_unknown')
+        config = reader.config
+        endpoint = None
+        if recipient.endpoint:
+            handle = recipient.endpoint.handle
+            if current.get('coordinator_handle') != handle:
+                raise CommandError('target_unknown')
+            endpoint = _endpoint(_object(reader.query('terminal', 'show', '--terminal', handle).get('terminal')))
+            if not _same_endpoint(recipient.endpoint, endpoint):
+                raise CommandError('target_unknown')
+        directory = (read_directory(config.directory, runner=reader.run, private_binding=True)
+                     if config.directory is not None else None)
+        owners = _registry_owners(reader, config, directory, {run: current},
+                                  {endpoint.handle: endpoint} if endpoint else {}, set())
+        if run not in owners or owners[run].key != recipient.key:
+            raise CommandError('target_unknown')
+        return endpoint
+
+    def status(self, recipient, event, receipt):
+        try:
+            self._verified(recipient)
+            result = self.reader.query('orchestration', 'inbox', '--terminal', recipient.mailbox, '--limit', '50', '--full')
+            for row in result.get('messages', ()):
+                if row.get('type') != 'escalation' or row.get('to_handle') != recipient.mailbox:
+                    continue
+                payload = json.loads(row.get('payload', '{}'))
+                if isinstance(payload, dict) and payload.get('receiptId') == receipt and payload.get('eventId') == event.id:
+                    return 'accepted'
+        except (CommandError, AttributeError, ValueError, TypeError, RecursionError):
+            pass
+        return 'unknown'
+
+    def send_mail(self, recipient, event, receipt):
+        try:
+            self._verified(recipient)
+            result = self.reader.query(
+                'orchestration', 'send', '--type', 'escalation', '--to', recipient.mailbox,
+                '--from', 'opena2a-daemon', '--subject', _TITLE, '--body', _body(event, receipt),
+                '--payload', json.dumps({'eventId': event.id, 'receiptId': receipt}),
+                '--retry-request', 'opena2a-mail-' + receipt, '--full',
+            )
+            message = result.get('message')
+            if isinstance(message, dict) and _identifier(message.get('id')):
+                return 'accepted'
+        except CommandError:
+            pass
+        return 'unknown'
+
+    def send_nudge(self, recipient, event, receipt):
+        try:
+            endpoint = self._verified(recipient)
+            if endpoint is None:
+                return 'unreachable'
+            if 'terminal.prompt-delivery.v1' not in self.reader.capabilities:
+                return 'unsupported'
+            if (not endpoint.connected or not endpoint.writable or endpoint.waiting is not False
+                    or endpoint.agent not in _READY_PROMPTS):
+                return 'unsafe'
+            screen = _object(self.reader.query('terminal', 'read', '--terminal', endpoint.handle,
+                                               '--screen', '--limit', '80').get('terminal'))
+            if (screen.get('handle') != endpoint.handle or screen.get('source') != 'screen'
+                    or screen.get('status') != 'running' or screen.get('truncated') is not False
+                    or screen.get('limited') is True or 'draft' not in screen or screen['draft'] not in ('', None)):
+                return 'unsafe'
+            tail = screen.get('tail')
+            if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
+                    or match_screen(endpoint.agent, tail, waiting=True)
+                    or not any(line.strip() in _READY_PROMPTS[endpoint.agent] for line in tail[-8:])):
+                return 'unsafe'
+            current = self._verified(recipient)
+            if (current is None or not _same_endpoint(current, endpoint) or current.waiting is not False
+                    or not current.connected or not current.writable or current.agent != endpoint.agent
+                    or 'terminal.prompt-delivery.v1' not in self.reader.capabilities):
+                return 'unsafe'
+            result = self.reader.query(
+                'terminal', 'send', '--terminal', endpoint.handle, '--text', _body(event, receipt),
+                '--enter', '--wait-submit', '1', '--retry-request', 'opena2a-nudge-' + receipt,
+            )
+            send = _object(result.get('send'))
+            prompt = send.get('prompt')
+            if (send.get('accepted') is True and isinstance(prompt, dict) and prompt.get('provider') != 'old-host'
+                    and prompt.get('processIncarnation') == endpoint.incarnation):
+                return 'accepted'
+        except CommandError as error:
+            if error.code == 'target_unknown':
+                return 'unsafe'
+        return 'unknown'
+
+    def notify_human(self, event, now):
+        return self.channel.notify(event, now)

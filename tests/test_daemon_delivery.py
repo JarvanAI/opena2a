@@ -1,0 +1,201 @@
+from contextlib import closing
+from dataclasses import replace
+import json
+from pathlib import Path
+import stat
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from opena2a.daemon.events import DetectionRules, detect_events
+from opena2a.daemon.orca import Recipient, RuntimeSnapshot, Session
+from opena2a.store import open_db
+
+START = '2031-05-01T12:00:00Z'
+AT_15 = '2031-05-01T12:15:00Z'
+AFTER_15 = '2031-05-01T12:15:01Z'
+AFTER_30 = '2031-05-01T12:30:02Z'
+KEY = '1' * 64
+SCOPE = '2' * 64
+RECIPIENT = Recipient('3' * 64, ('first-rootorc',), 'run:fixture-1')
+SECOND = Recipient('4' * 64, ('second-rootorc',), 'run:fixture-2')
+
+
+class Transport:
+    targets_known = True
+
+    def __init__(self):
+        self.calls = []
+        self.mail = 'accepted'
+        self.nudge = 'accepted'
+        self.human = 'recorded'
+
+    def status(self, recipient, event, receipt):
+        self.calls.append(('status', recipient.key, receipt))
+        return 'unknown'
+
+    def send_mail(self, recipient, event, receipt):
+        self.calls.append(('mail', recipient.key, receipt))
+        return self.mail
+
+    def send_nudge(self, recipient, event, receipt):
+        self.calls.append(('nudge', recipient.key, receipt))
+        return self.nudge
+
+    def notify_human(self, event, now):
+        self.calls.append(('human', event.id, now))
+        return self.human
+
+
+class DeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.path = self.root / 'db.sqlite'
+        self.conn = self.enterContext(closing(open_db(self.path)))
+        snapshot = RuntimeSnapshot('active', True, SCOPE, (Session(KEY, 'codex', scope=SCOPE, waiting=True),))
+        self.event = detect_events(self.conn, snapshot, (), now=START, rules=DetectionRules())[0]
+        self.transport = Transport()
+
+    def advance(self, at, recipients=(RECIPIENT,), *, dry_run=False, conn=None):
+        from opena2a.daemon.delivery import advance_delivery
+        return advance_delivery(conn or self.conn, self.event, recipients, now=at,
+                                transport=self.transport, dry_run=dry_run)
+
+    def row(self, recipient=RECIPIENT):
+        return self.conn.execute('SELECT * FROM daemon_deliveries WHERE recipient_key = ?', (recipient.key,)).fetchone()
+
+    def ack(self, receipt, at):
+        from opena2a.daemon.delivery import ack_delivery
+        return ack_delivery(self.conn, receipt, now=at)
+
+    def test_mail_acceptance_is_not_delivery_and_nudge_waits_past_fifteen_minutes(self):
+        self.advance(START)
+        self.assertEqual(self.row()['mail_status'], 'accepted')
+        self.advance(AT_15)
+        self.assertFalse(any(call[0] == 'nudge' for call in self.transport.calls))
+        self.advance(AFTER_15)
+        self.assertEqual(self.row()['nudge_status'], 'accepted')
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'nudge']), 1)
+        receipt = self.row()['receipt_id']
+        self.assertEqual(self.ack(receipt, AFTER_15).status, 'acknowledged')
+        self.advance(AFTER_30)
+        self.assertFalse(any(call[0] == 'human' for call in self.transport.calls))
+
+    def test_unacknowledged_or_unreachable_escalates_to_human(self):
+        self.advance(START)
+        self.advance(AFTER_15)
+        self.advance(AFTER_30)
+        self.assertEqual(self.row()['human_at'], AFTER_30)
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'human']), 1)
+
+    def test_verified_unreachable_fast_tracks_human_but_unknown_does_not(self):
+        self.transport.mail = 'unknown'
+        self.advance(START)
+        self.assertIsNone(self.row()['human_at'])
+        self.transport.nudge = 'unsafe'
+        self.advance(AFTER_15)
+        self.assertEqual(self.row()['human_at'], AFTER_15)
+
+    def test_human_channel_auto_writes_private_file_and_adds_graphical_notice(self):
+        from opena2a.daemon.delivery import HumanChannel
+        calls = []
+        channel = HumanChannel(self.root / 'private', env={'DISPLAY': ':77'},
+                               runner=lambda argv, **kwargs: calls.append(argv))
+        self.assertEqual(channel.notify(self.event, START), 'recorded')
+        self.assertEqual(calls, [['notify-send', 'OpenA2A runtime alert', self.event.id]])
+        self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(channel.path.parent.stat().st_mode), 0o700)
+
+    def test_human_file_channel_is_configurable_private_and_idempotent(self):
+        from opena2a.daemon.delivery import HumanChannel
+        for now in (START, AFTER_15):
+            channel = HumanChannel(self.root / 'private', mode='file', env={'WAYLAND_DISPLAY': 'fixture'},
+                                   runner=lambda *args, **kwargs: self.fail('desktop call'))
+            self.assertEqual(channel.notify(self.event, now), 'recorded')
+        rows = channel.path.read_text().splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(json.loads(rows[0]), {'event_id': self.event.id, 'code': 'confirmation_wait',
+                                               'at': START, 'scope': 'session'})
+        with patch('os.replace', side_effect=OSError('invented private path')):
+            self.assertEqual(channel.notify(replace(self.event, id='evt_' + 'b' * 32), AFTER_15), 'write_failed')
+
+    def test_account_recipients_advance_independently_and_human_notice_is_coalesced(self):
+        self.advance(START, (RECIPIENT, SECOND))
+        self.ack(self.row()['receipt_id'], AT_15)
+        self.advance(AFTER_15, (RECIPIENT, SECOND))
+        self.assertIsNone(self.row()['nudge_at'])
+        self.assertEqual(self.row(SECOND)['nudge_at'], AFTER_15)
+        self.advance(AFTER_30, (RECIPIENT, SECOND))
+        self.assertIsNone(self.row()['human_at'])
+        self.assertEqual(self.row(SECOND)['human_at'], AFTER_30)
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'human']), 1)
+
+    def test_restart_late_ack_and_ambiguous_send_prevent_duplicate_input(self):
+        self.advance(START)
+        self.transport.nudge = 'unknown'
+        self.advance(AFTER_15)
+        receipt = self.row()['receipt_id']
+        with closing(open_db(self.path)) as new:
+            self.advance(AFTER_30, conn=new)
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'nudge']), 1)
+        self.assertEqual(self.ack(receipt, AFTER_30).status, 'acknowledged')
+        self.assertEqual(self.ack(receipt, AFTER_30).status, 'acknowledged')
+        self.assertEqual(self.ack('receipt_' + 'f' * 32, AFTER_30).status, 'unknown_receipt')
+
+    def test_dry_run_publishes_no_messages_and_uncertain_target_gets_no_input(self):
+        result = self.advance(START, dry_run=True)
+        self.assertEqual(result.codes, ('simulated_mail',))
+        self.assertIsNone(self.row())
+        self.assertEqual(self.transport.calls, [])
+        self.transport.targets_known = False
+        result = self.advance(START, ())
+        self.assertEqual(result.codes, ('target_unknown',))
+        self.assertEqual(self.transport.calls, [])
+
+    def test_orca_adapter_checks_composer_and_binds_native_prompt_to_current_instance(self):
+        from opena2a.daemon import orca
+        from opena2a.daemon.delivery import OrcaTransport
+        from test_daemon_orca import SyntheticRuntime
+
+        receipt = 'receipt_' + 'b' * 32
+        runtime = SyntheticRuntime()
+
+        def command(argv, *, timeout):
+            args = argv[1:-3]
+            if args[:2] == ['terminal', 'read']:
+                result = {'terminal': {'handle': args[3], 'source': 'screen', 'status': 'running',
+                                       'truncated': False, 'draft': draft, 'tail': ['›']}}
+            elif args[:2] == ['terminal', 'send']:
+                sent.append(args)
+                result = {'send': {'accepted': True, 'prompt': {
+                    'provider': 'native', 'processIncarnation': 'process-owner-1',
+                }}}
+            elif args[:2] == ['orchestration', 'run-show']:
+                result = {'run': {'id': 'run-1', 'coordinator_handle': 'term_owner-1'}}
+            elif args == ['status']:
+                result = {'runtime': {'runtimeId': 'runtime-test', 'state': 'ready', 'reachable': True,
+                                      'capabilities': ['terminal.prompt-delivery.v1']}}
+            else:
+                return runtime(argv, timeout=timeout)
+            return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': 'runtime-test'}})
+
+        with (
+            patch.object(orca, 'resolve_orca', return_value='/fixture/orca-ide'),
+            patch.object(orca, 'read_directory', side_effect=lambda *args, **kwargs: runtime.directory()),
+            patch('opena2a.daemon.delivery.read_directory', side_effect=lambda *args, **kwargs: runtime.directory()),
+        ):
+            snapshot = orca.observe_runtime(orca.RegistryConfig({}, 'local', 'runtime-test', b'x' * 32),
+                                            runner=runtime, now=START)
+            target = next(r for r in snapshot.recipients if r.mailbox == 'run:run-1')
+            transport = OrcaTransport(snapshot, None, runner=command)
+            draft, sent = 'invented live draft', []
+            self.assertEqual(transport.send_nudge(target, self.event, receipt), 'unsafe')
+            self.assertEqual(sent, [])
+            draft = ''
+            self.assertEqual(transport.send_nudge(target, self.event, receipt), 'accepted')
+            self.assertIn('--wait-submit', sent[0])
+            self.assertIn('--retry-request', sent[0])
+            self.assertNotIn('invented live draft', repr(sent))
+            runtime.changed_terminal = True
+            self.assertEqual(transport.send_nudge(target, self.event, receipt), 'unsafe')
+            self.assertEqual(len(sent), 1)
