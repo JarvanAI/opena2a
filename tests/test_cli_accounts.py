@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -59,7 +60,7 @@ class CliAccountsTests(unittest.TestCase):
         self.assertEqual({window['next_reset_source'] for window in windows.values()}, {'projected'})
         self.assertEqual(windows['monthly']['last_recorded_reset_at'], '2031-03-28T00:00:00Z')
         self.assertEqual(windows['monthly']['used_percent'], 31)
-        self.assertIn('2031-05-25T00:00:00Z (projected)', display)
+        self.assertRegex(display, r'2031-05-\d\d \d\d:\d\d [+-]\d\d:\d\d \(projected\)')
 
     def test_accounts_show_has_no_private_fields(self):
         source_value, profile_value = 'fixture-source-value', 'FixtureProfileABC'
@@ -95,3 +96,31 @@ class CliAccountsTests(unittest.TestCase):
         self.assertEqual(agy['paused_until'], '2099-05-01')
         self.assertIsNone(agy['active'])
         self.assertIsNone(agy['renews_on'])
+
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'requires process-local timezone configuration')
+    def test_accounts_show_uses_local_text_times_and_keeps_json_utc(self):
+        self.config.write_text('[[account]]\nid = "<fixture-codex>"\nagent = "codex"\n')
+        observed, reset, expires = '2031-05-01T11:58:00Z', '2031-05-01T18:00:00Z', '2031-05-02T16:00:00Z'
+        with closing(open_db()) as conn, conn:
+            run = conn.execute('INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, 1)',
+                               ('orca', observed)).lastrowid
+            conn.execute('INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                         (run, '<fixture-codex>', 'codex', 'default', '5h', 40, reset, observed))
+            conn.execute('INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
+                         (run, '<fixture-codex>', observed, 1, json.dumps([expires])))
+
+        self.addCleanup(time.tzset)
+        self.enterContext(patch.dict(os.environ, TZ='UTC-8'))
+        time.tzset()
+        with patch('opena2a.timeutil.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2031, 5, 1, 12, tzinfo=timezone.utc)
+            text_code, display, text_errors = self.invoke()
+            json_code, output, json_errors = self.invoke('--json')
+        self.assertEqual((text_code, text_errors, json_code, json_errors), (0, '', 0, ''))
+        for stamp in ('2031-05-01 19:58 +08:00', '2031-05-02 02:00 +08:00', '2031-05-03 00:00 +08:00'):
+            self.assertIn(stamp, display)
+        account, = json.loads(output)['accounts']
+        window, = account['windows']
+        self.assertEqual((window['observed_at'], window['last_recorded_reset_at'], window['next_reset_at']),
+                         (observed, reset, reset))
+        self.assertEqual(account['reset_credits']['expiries'], [expires])
