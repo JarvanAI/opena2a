@@ -405,3 +405,21 @@ class CliRecommendTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, '', 'launch_opena2a_missing\n'))
+
+    def test_recommend_renders_unused_tasks_and_persists_new_route(self):
+        from opena2a.quota.forecast import Forecast
+        from opena2a.router import recommend as routing
+        from opena2a.router.capacity import TaskDelta
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW, 20)
+        with (patch.object(routing, 'forecast', return_value=Forecast('lasts_to_reset', unused_at_reset=18)),
+              patch.object(routing, 'load_task_deltas', return_value=[TaskDelta('weekly', 6)] * 3),
+              patch.object(cli_recommend, 'collect_quota', side_effect=AssertionError('external call'))):
+            route = self.read_route()
+            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('about 3.0 tasks unused at reset', out)
+        self.assertEqual(next(w for w in route['primary']['quota']['windows'] if w['period'] == 'weekly')
+                         ['unused_tasks_at_reset'], 3)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 2)
+        self.assertEqual(self.report(route, 'start', '--cached')[0], 0)

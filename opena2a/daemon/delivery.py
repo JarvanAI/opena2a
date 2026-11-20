@@ -10,6 +10,7 @@ import tempfile
 from uuid import uuid4
 
 from ..quota.accounts import is_account_id
+from ..quota.model import PERIODS, POOLS, valid_percent
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc, utc_now
 from .orca import (
@@ -218,11 +219,17 @@ class HumanChannel:
         return 'recorded'
 
 
-def _body(event, receipt):
+def _body(event, receipt, *, detail=False):
     if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code) or not _valid(_RECEIPT, receipt):
         raise CommandError('delivery_invalid')
     scope = event.account if is_account_id(event.account) else 'session' if event.scope == 'session' else 'local'
-    return f'OpenA2A {event.code} {event.id} {scope} receipt {receipt}'
+    body = f'OpenA2A {event.code} {event.id} {scope} receipt {receipt}'
+    if (detail and event.code == 'unused_quota_at_reset' and valid_percent(event.unused_points)
+            and event.resets_at and event.pool in POOLS and event.period in PERIODS):
+        remaining = max(0, round((utc_now(event.resets_at) - utc_now(event.last_at)).total_seconds() / 60))
+        estimate = f'about {event.unused_tasks:.1f} tasks' if event.unused_tasks is not None else 'task estimate unavailable'
+        body += f'. {event.pool} {event.period} resets in about {remaining} min, {event.unused_points:.1f} points forecast unused, {estimate}.'
+    return body
 
 
 class OrcaTransport:
@@ -285,7 +292,7 @@ class OrcaTransport:
             self._verified(recipient)
             result = self.reader.query(
                 'orchestration', 'send', '--type', 'escalation', '--to', recipient.mailbox,
-                '--from', 'opena2a-daemon', '--subject', _TITLE, '--body', _body(event, receipt),
+                '--from', 'opena2a-daemon', '--subject', _TITLE, '--body', _body(event, receipt, detail=True),
                 '--payload', json.dumps({'eventId': event.id, 'receiptId': receipt}),
                 '--retry-request', 'opena2a-mail-' + receipt, '--full',
             )

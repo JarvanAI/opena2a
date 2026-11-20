@@ -128,3 +128,24 @@ class EventsTests(unittest.TestCase):
         self.assertEqual(self.codes(rows=(), active=active, at=RESET), set())
         reason = self.conn.execute("SELECT close_reason FROM daemon_events WHERE code='quota_limit'").fetchone()[0]
         self.assertEqual(reason, 'window_reset')
+
+    def test_unused_quota_notice_deduplicates_by_reset_window(self):
+        from opena2a.daemon.events import DetectionRules, detect_events
+        from opena2a.quota.forecast import Forecast
+        from opena2a.router.capacity import WindowCapacity
+        from opena2a.router.recommend import WindowEvidence
+        row = QuotaRow('<agy-test>', 'antigravity', 'gemini', 'weekly', 56, RESET, LATEST, 'orca', 0, (), 'ok')
+        active = {'antigravity': ActiveAccount(row.account, LATEST, 'known')}
+        snap = RuntimeSnapshot('active', True, SCOPE)
+        detection = DetectionRules()
+
+        def observe(forecast):
+            window = WindowEvidence(WindowCapacity('weekly', 3, 6, 7), row, 'ok', forecast)
+            return detect_events(self.conn, snap, [row], now=LATEST, rules=detection,
+                                 active_accounts=active, unused_windows=(window,))
+
+        self.assertEqual(observe(Forecast('insufficient')), [])
+        notice = observe(Forecast('lasts_to_reset', unused_at_reset=18))[0]
+        self.assertEqual((notice.code, notice.unused_tasks, notice.unused_points),
+                         ('unused_quota_at_reset', 3, 18))
+        self.assertEqual(observe(Forecast('lasts_to_reset', unused_at_reset=18))[0].id, notice.id)

@@ -398,3 +398,66 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(route['primary']['account'], CODEX.id)
         self.assertEqual(route['posture'], 'push')
         self.assertIn('fast_review', reason_codes(route['primary']))
+
+    def test_unused_tasks_uses_same_account_pool_period_median(self):
+        from opena2a.router.capacity import TaskDelta
+        self.active('agy-auth', AGY)
+        self.usage(AGY, 'gemini', 70)
+        self.usage(AGY, 'gemini', 80, period='5h')
+        models = [combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini')]
+        deltas = [TaskDelta('weekly', 6), TaskDelta('5h', 9)] * 3
+        with (patch.object(routing, 'load_task_deltas', return_value=deltas),
+              patch.object(routing, 'forecast', return_value=Forecast('lasts_to_reset', unused_at_reset=18))):
+            windows = self.route(models, [AGY])['primary']['quota']['windows']
+        self.assertEqual({w['period']: w['unused_tasks_at_reset'] for w in windows}, {'weekly': 3, '5h': 2})
+
+    def test_unused_tasks_is_unknown_without_comparable_fresh_evidence(self):
+        from opena2a.router.capacity import TaskDelta
+        self.active('codex-auth', CODEX)
+        models = [combo('codex', 'gpt-6.2-sol', 'high', 'high')]
+        fresh = Forecast('lasts_to_reset', unused_at_reset=18)
+        samples = [TaskDelta('weekly', 6)] * 3
+        for observed, reset, deltas, prediction in (
+            (NOW, RESET, samples[:2], fresh),
+            (NOW, RESET, [TaskDelta('weekly', 6, 'concurrent')] * 3, fresh),
+            ('2030-01-01T11:40:00Z', RESET, samples, fresh),
+            (NOW, NOW, samples, fresh),
+            (NOW, RESET, samples, Forecast('insufficient')),
+        ):
+            with self.subTest(observed=observed, reset=reset, deltas=deltas, prediction=prediction):
+                with self.conn:
+                    self.conn.execute('DELETE FROM quota_observations')
+                self.usage(CODEX, 'default', 52, at=observed, reset=reset)
+                with (patch.object(routing, 'load_task_deltas', return_value=deltas),
+                      patch.object(routing, 'forecast', return_value=prediction)):
+                    window = self.route(models, [CODEX])['primary']['quota']['windows'][0]
+                self.assertIsNone(window['unused_tasks_at_reset'])
+
+    def test_unused_tasks_does_not_change_posture_or_order(self):
+        from opena2a.router.capacity import TaskDelta
+        self.active('codex-auth', CODEX)
+        self.usage(CODEX, 'default', 50, reset='2030-01-01T13:30:00Z')
+        models = [combo('codex', 'gpt-6.2-sol', 'high', 'high'),
+                  combo('codex', 'gpt-6.2-sol', 'medium', 'high')]
+        routes = []
+        with patch.object(routing, 'load_task_deltas', return_value=[TaskDelta('weekly', 7)] * 3):
+            for points in (0, 28):
+                with patch.object(routing, 'forecast', return_value=Forecast('lasts_to_reset', unused_at_reset=points)):
+                    routes.append(self.route(models, [CODEX]))
+        self.assertEqual(routes[0]['primary']['quota']['windows'][0]['unused_tasks_at_reset'], 0)
+        self.assertEqual([r['posture'] for r in routes], ['push', 'push'])
+        self.assertEqual(routes[0]['primary']['effort'], routes[1]['primary']['effort'])
+
+    def test_runtime_auth_alert_does_not_hard_filter_recommendation(self):
+        from opena2a.daemon.events import DetectionRules, detect_events
+        from opena2a.daemon.orca import RuntimeSnapshot, Session
+        self.active('codex-auth', CODEX)
+        models = [combo('codex', 'gpt-6.2-sol', 'high', 'high')]
+        baseline = self.route(models, [CODEX])['primary']
+        key = 'e' * 64
+        snapshot = RuntimeSnapshot('active', True, key, (
+            Session(key, 'codex', scope=key, markers=('authentication_failed',), screen_known=True),
+        ))
+        self.assertEqual(detect_events(self.conn, snapshot, (), now=NOW, rules=DetectionRules())[0].code,
+                         'authentication_failed')
+        self.assertEqual(self.route(models, [CODEX])['primary'], baseline)

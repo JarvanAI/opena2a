@@ -63,17 +63,18 @@ def _event(row):
 
 
 def _open(conn, code, scope, key, evidence, now, *, severity='rootorc', runtime=None,
-          account=None, agent=None, pool=None, period=None, resets_at=None):
+          account=None, agent=None, pool=None, period=None, resets_at=None, unused_points=None, unused_tasks=None):
     signature = _digest(code, scope, key)
     conn.execute("""
         INSERT INTO daemon_events (
             id, fingerprint, code, severity, scope, scope_key, runtime_key,
-            account, agent, pool, period, resets_at, evidence, first_at, last_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            account, agent, pool, period, resets_at, evidence, first_at, last_at, unused_points, unused_tasks
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(fingerprint) WHERE closed_at IS NULL DO UPDATE SET
-            last_at = max(last_at, excluded.last_at), evidence = excluded.evidence
+            last_at = max(last_at, excluded.last_at), evidence = excluded.evidence,
+            unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks
     """, ('evt_' + uuid4().hex, signature, code, severity, scope, key, runtime,
-          account, agent, pool, period, resets_at, evidence, now, now))
+          account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks))
 
 
 def _close(conn, scope, key, code, now, reason):
@@ -195,12 +196,27 @@ def _account_signals(conn, rows, credits, active, now, rules):
     return limited
 
 
-def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=None, credits=()) -> list[Event]:
+def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=None, credits=(),
+                  unused_windows=()) -> list[Event]:
     now = format_utc(now)
     runtime = snapshot.scope if _private_key(snapshot.scope) else None
+    active = active_accounts or {}
     conn.execute('BEGIN IMMEDIATE')
     with conn:
-        limited = _account_signals(conn, quota_rows, credits, active_accounts or {}, now, rules)
+        limited = _account_signals(conn, quota_rows, credits, active, now, rules)
+        for evidence in unused_windows:
+            row = evidence.row
+            points = evidence.prediction.unused_at_reset
+            if (row is None or evidence.status != 'ok' or evidence.prediction.status != 'lasts_to_reset'
+                    or not valid_percent(points) or points <= 0):
+                continue
+            window = _window(row, now, active, rules)
+            if window is None:
+                continue
+            key, reset = window
+            _open(conn, 'unused_quota_at_reset', 'account', key, 'limiting_reset_near', now,
+                  account=row.account, agent=row.agent, pool=row.pool, period=row.period, resets_at=reset,
+                  unused_points=points, unused_tasks=evidence.unused_tasks_at_reset)
         if runtime is not None:
             seen = set()
             for session in snapshot.sessions:

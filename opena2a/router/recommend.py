@@ -48,6 +48,15 @@ class WindowEvidence:
     status: str
     prediction: Forecast
 
+    @property
+    def unused_tasks_at_reset(self) -> float | None:
+        points, typical = self.prediction.unused_at_reset, self.estimate.median_points
+        if (self.status == 'ok' and self.row is not None and self.row.resets_at is not None
+                and self.prediction.status == 'lasts_to_reset'
+                and points is not None and 0 <= points <= 100 and typical is not None and typical > 0):
+            return points / typical
+        return None
+
     def to_payload(self) -> dict:
         row = self.row
         return {
@@ -58,6 +67,7 @@ class WindowEvidence:
             'resets_at': row.resets_at if row else None,
             'flags': [flag for flag in UNCERTAIN_FLAGS if flag == self.status or (row and flag in row.flags)],
             'forecast': asdict(self.prediction),
+            'unused_tasks_at_reset': self.unused_tasks_at_reset,
         }
 
 
@@ -266,6 +276,30 @@ def _quota_evidence(
             push_evidence.append('valid_reset_credits')
     evidence = QuotaEvidence(pool, capacity, tuple(windows), required, valid_credits, tuple(push_evidence), open_count)
     return evidence, warnings
+
+
+def unused_quota_windows(conn, accounts, rows, credits, active, rules, quota_rules, now):
+    """Yield the limiting-window forecasts that meet the existing reset-near rule."""
+    groups = {}
+    for row in rows:
+        if row.pool in POOLS and row.period in PERIODS and row.source in SOURCES:
+            groups.setdefault((row.account, row.pool), []).append(row)
+    tracked = {item.id: item for item in accounts if item.tracked}
+    credits = {item.account: item for item in credits}
+    for (account_id, pool), readings in groups.items():
+        account = tracked.get(account_id)
+        identity = active.get(account.agent) if account else None
+        if account is None or identity is None or identity.status != 'known' or identity.account != account_id:
+            continue
+        evidence, _ = _quota_evidence(conn, account, pool, readings, credits.get(account_id),
+                                      rules, quota_rules, now)
+        if 'limiting_reset_near' in evidence.push_evidence:
+            for window in evidence.windows:
+                if (window.estimate.period == evidence.capacity.limiting_period
+                        and window.prediction.status == 'lasts_to_reset'
+                        and window.prediction.unused_at_reset is not None
+                        and window.prediction.unused_at_reset > 0):
+                    yield window
 
 
 def _capacity_rank(capacity: PoolCapacity, save_below: float) -> tuple[int, float]:

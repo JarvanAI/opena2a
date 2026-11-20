@@ -64,6 +64,9 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
         source = window['source'] or '—'
         print(f"{indent}  {window['period']} {window['status']} {source} @ {observed} "
               f"({window['sample_count']} samples, forecast {window['forecast']['status']})")
+        if window['unused_tasks_at_reset'] is not None:
+            print(f"{indent}    about {window['unused_tasks_at_reset']:.1f} tasks unused at reset "
+                  "(shared pool estimate, workload varies)")
     for entry in candidate['reasons']:
         print(f"{indent}  {entry['rule']} {entry['fact']}")
     for step in candidate['launch']['steps']:
