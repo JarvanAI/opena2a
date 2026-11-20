@@ -229,7 +229,7 @@ def _quota_evidence(
     required = rules.expected_periods(account, pool)
     open_count, stale_open = count_open_outcomes(conn, account.id, pool, now, rules)
     warnings = []
-    if not required:
+    if account.tracked and not required:
         warnings.append(f'capacity_windows_unconfigured:{account.id}')
     if stale_open:
         warnings.append(f'open_outcome_stale:{account.id}')
@@ -400,8 +400,9 @@ def recommend(
                         continue
 
                     capacity_group, remaining_rank = _capacity_rank(quota.capacity, rules.save_below)
+                    capacity_limited = capacity_group == 2
                     posture = 'normal'
-                    if capacity_group == 2:
+                    if capacity_limited:
                         posture = 'save'
                     elif quota.push_evidence:
                         posture = 'push'
@@ -450,7 +451,7 @@ def recommend(
                         elif model == 'composer-2.5':
                             cursor_rank = 1
                     order = (
-                        capacity_group, reserved, priority, cursor_rank, remaining_rank, *model_order,
+                        capacity_limited, reserved, capacity_group, priority, cursor_rank, remaining_rank, *model_order,
                         _limiting_used_percent(quota),
                         agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )

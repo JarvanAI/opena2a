@@ -204,8 +204,6 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(route['fallbacks'][0]['quota']['limiting_period'], 'weekly')
 
     def test_reserved_pool_ranks_last_in_group(self):
-        from opena2a.router.capacity import TaskDelta
-
         config = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'accounts.toml'
         config.write_text(
             '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\nplan = "pro"\n'
@@ -228,11 +226,29 @@ class RecommendTests(unittest.TestCase):
         self.assertNotIn('reserved_pools', repr(route))
         self.assertEqual(self.route(models[:1], [account])['primary']['quota']['pool'], 'gemini')
 
+    def test_reserved_pool_ranks_after_usable_unreserved_even_with_samples(self):
+        from opena2a.router.capacity import TaskDelta
+
+        account = replace(AGY, reserved_pools=('gemini',))
+        self.active('agy-auth', account)
+        for period in ('5h', 'weekly'):
+            self.usage(account, 'gemini', 50, period=period)
+            self.usage(account, 'claude-gpt', 95, period=period)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt'),
+        ]
         points = [TaskDelta('5h', 10), TaskDelta('weekly', 10)] * 3
-        with patch.object(routing, 'load_task_deltas', side_effect=[points, []]):
-            route = self.route(models, [account])
-        self.assertEqual(route['primary']['quota']['pool'], 'gemini')
-        self.assertEqual(route['primary']['quota']['tasks_remaining'], 5)
+        cases = (
+            ([], [('claude-gpt', None), ('gemini', 5)]),
+            (points, [('gemini', 5), ('claude-gpt', 0.5)]),
+        )
+        for unreserved_samples, expected in cases:
+            with self.subTest(unreserved_has_samples=bool(unreserved_samples)):
+                with patch.object(routing, 'load_task_deltas', side_effect=[points, unreserved_samples]):
+                    route = self.route(models, [account])
+                candidates = [route['primary'], *route['fallbacks']]
+                self.assertEqual([(c['quota']['pool'], c['quota']['tasks_remaining']) for c in candidates], expected)
 
     def test_stale_agy_identity_with_profile_uses_agyw(self):
         self.active('agy-auth', ULTRA, '2030-01-01T11:30:00Z')
@@ -271,6 +287,12 @@ class RecommendTests(unittest.TestCase):
         self.assertIn('capacity_windows_unconfigured:<codex-a>', route['warnings'])
         route = self.route(models, [CODEX])
         self.assertNotIn('capacity_windows_unconfigured:<codex-a>', route['warnings'])
+
+    def test_untracked_account_has_no_window_warning(self):
+        route = self.route([combo('dsh', 'deepseek-flash')], [DSH], role='worker')
+        self.assertEqual(route['primary']['account'], DSH.id)
+        self.assertEqual(route['primary']['quota']['expected_periods'], [])
+        self.assertNotIn(f'capacity_windows_unconfigured:{DSH.id}', route['warnings'])
 
     def test_capacity_group_precedes_role_priority(self):
         from opena2a.router.capacity import TaskDelta
