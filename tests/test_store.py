@@ -133,6 +133,7 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(conn.close)
         self.assertIn('warning:', stderr.getvalue().lower())
         self.assertIn('0o700', stderr.getvalue())
+        self.assertNotIn(str(self.data), stderr.getvalue())
         self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o755)
 
     def test_copy_database_creates_partial_with_0600_before_backup(self):
@@ -213,13 +214,32 @@ class StoreTests(unittest.TestCase):
                     "INSERT INTO quota_observations VALUES (?, '<a>', 'codex', 'default', 'weekly', 40, NULL, 'x')",
                     (run,),
                 )
-        conn = open_db()
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:3]):
+            conn = open_db()
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 3)
         row = conn.execute(
             'SELECT source, warnings, account, used_percent FROM quota_runs JOIN quota_observations ON id = run_id',
         ).fetchone()
         self.assertEqual(tuple(row), ('orca', '[]', '<a>', 40))
+
+    def test_migration_4_adds_routing_tables_and_keeps_p2_data(self):
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:3]):
+            with contextlib.closing(open_db()) as conn, conn:
+                run = conn.execute(
+                    'INSERT INTO quota_runs(source, started_at, ok, warnings) VALUES (?, ?, ?, ?)',
+                    ('codex-auth', '2026-09-09T12:00:00Z', 1, '["window_unknown"]'),
+                ).lastrowid
+                conn.execute('INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (
+                    run, '<codex-a>', 'codex', 'default', 'weekly', 23, None, '2026-09-09T12:00:00Z',
+                ))
+        with contextlib.closing(open_db()) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 4)
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue({'quota_active_accounts', 'decisions', 'outcomes'} <= tables)
+            self.assertEqual(conn.execute('SELECT count(*) FROM quota_active_accounts').fetchone()[0], 0)
+            row = conn.execute('SELECT warnings, used_percent FROM quota_runs JOIN quota_observations ON id = run_id')
+            self.assertEqual(tuple(row.fetchone()), ('["window_unknown"]', 23))
 
 
 if __name__ == '__main__':

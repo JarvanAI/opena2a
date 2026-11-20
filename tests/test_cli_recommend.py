@@ -1,0 +1,369 @@
+import contextlib
+from datetime import date
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from opena2a.__main__ import main
+from opena2a.catalog.aa import save_snapshot
+from opena2a.catalog.inventory import collect
+from opena2a.quota.collect import CollectResult, SOURCES, _save_run
+from opena2a.quota.model import Observation, ParseResult
+from opena2a.router.records import load_task_deltas
+from opena2a.store import open_db
+
+from opena2a import cli_recommend
+
+
+NOW = '2030-01-01T12:00:00Z'
+END = '2030-01-01T12:07:00Z'
+OLD = '2030-01-01T11:30:00Z'
+RESET = '2030-01-01T16:00:00Z'
+ACCOUNT = '<agy-test>'
+PROFILE = 'Fixture_Home-01'
+SOURCE_ID = 'fixture-source-id'
+SECRET = 'fixture@example.com'
+CONFIG = f'''
+[[account]]
+id = "{ACCOUNT}"
+agent = "antigravity"
+plan = "ultra"
+agy_account = "{SOURCE_ID}"
+agyw_profile = "{PROFILE}"
+'''
+LAUNCH_SCRIPT = Path(__file__).resolve().parents[1] / 'skills' / 'opena2a' / 'scripts' / 'launch_route.py'
+LABELS = f'''
+schema_version = 1
+[[labels]]
+id = "fixture-label"
+agent = "antigravity"
+model = "gemini-4-neon"
+effort = "high"
+value = "recommended"
+reason = "other"
+evidence = "{SECRET}"
+source = "human"
+set_by = "fixture author"
+set_at = 2029-12-01
+premise = "fixture private advice text"
+'''
+
+
+class CliRecommendTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.config = Path(temp) / 'fixture-private-config'
+        self.config.mkdir()
+        self.enterContext(patch.dict(os.environ, {
+            'OPENA2A_CONFIG_DIR': str(self.config), 'OPENA2A_DATA_DIR': str(Path(temp) / 'data'),
+        }))
+        (self.config / 'accounts.toml').write_text(CONFIG, encoding='utf-8')
+        (self.config / 'labels.toml').write_text(LABELS, encoding='utf-8')
+        (self.config / 'advice.toml').write_text(f'[[advice]]\nid = "A-01"\ntext = "{SECRET}"\n')
+        unexpected_collect = self.enterContext(patch.object(
+            cli_recommend, 'collect_quota', side_effect=AssertionError('use a fixture for quota collection'),
+        ))
+        self.addCleanup(unexpected_collect.assert_not_called)
+        self.conn = self.enterContext(contextlib.closing(open_db()))
+        self.clock = NOW
+
+    def invoke(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              patch.object(cli_recommend, '_clock', side_effect=lambda: (self.clock, date(2030, 1, 1)))):
+            code = main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def prepare(self):
+        collect(
+            self.conn, runner=lambda argv: 'gemini-4-neon-high\tFixture model\n',
+            agents=['antigravity'], now=NOW,
+        )
+        save_snapshot(self.conn, 5, [{
+            'slug': 'gemini-4-neon-high', 'name': 'Fixture Neon',
+            'evaluations': {'artificial_analysis_intelligence_index': 58.0},
+            'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 1.4}},
+        }], NOW)
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(active={'antigravity': ACCOUNT}), 'no_data')
+
+    def observation(self, conn, period, minute, used=23, source='agy-auth', started=None):
+        _save_run(conn, source, started or minute, ParseResult([
+            Observation(ACCOUNT, 'antigravity', 'gemini', period, used, RESET, minute),
+        ], active={'antigravity': ACCOUNT} if source == 'agy-auth' else {}), None)
+
+    def read_route(self, role='suborc'):
+        code, out, err = self.invoke('recommend', '--role', role, '--task', 'design', '--json')
+        self.assertEqual((code, err), (0, ''))
+        return json.loads(out)
+
+    def report(self, route, phase, *options, candidate=None):
+        candidate = candidate if candidate is not None else route['primary']['candidate_id']
+        return self.invoke(
+            'report', '--route-id', route['route_id'], '--candidate-id', candidate, '--phase', phase, '--json', *options,
+        )
+
+    def test_recommend_and_report_roundtrip_without_external_calls(self):
+        self.prepare()
+        forbidden = ['subprocess.Popen', 'urllib.request.urlopen', 'socket.create_connection',
+                     'opena2a.__main__.create_server', 'opena2a.cli_recommend.collect_quota']
+        with contextlib.ExitStack() as stack:
+            for name in forbidden:
+                stack.enter_context(patch(name, side_effect=AssertionError(name)))
+            route = self.read_route()
+        candidate = route['primary']
+        self.assertEqual(candidate['account'], ACCOUNT)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM label_history').fetchone()[0], 0)
+        self.assertEqual(
+            json.loads(self.conn.execute('SELECT payload FROM decisions').fetchone()[0]), route,
+        )
+
+        def refresh(conn, **kwargs):
+            self.observation(conn, 'weekly', self.clock, 22 if self.clock == NOW else 29)
+            self.observation(conn, '5h', self.clock, 44 if self.clock == NOW else 48)
+            return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [])
+
+        with patch.object(cli_recommend, 'collect_quota', side_effect=refresh):
+            self.assertEqual(self.report(route, 'start')[0], 0)
+            self.clock = END
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed')[0], 0)
+        next_route = self.read_route()
+        windows = next_route['primary']['quota']['windows']
+        self.assertEqual({window['period']: window['sample_count'] for window in windows}, {'5h': 1, 'weekly': 1})
+        self.assertEqual(len(list(self.conn.execute('SELECT * FROM outcomes'))), 1)
+
+    def test_report_refreshes_stale_quota_once(self):
+        self.prepare()
+        for source in SOURCES:
+            _save_run(self.conn, source, OLD, ParseResult(), None)
+        for phase, extra in [('start', ()), ('finish', ('--status', 'completed'))]:
+            self.clock = NOW if phase == 'start' else '2030-01-01T12:22:00Z'
+            route = self.read_route()
+
+            def refresh(conn, **kwargs):
+                self.assertNotIn('sources', kwargs)
+                for source in SOURCES:
+                    _save_run(conn, source, self.clock, ParseResult(), None)
+                self.observation(conn, 'weekly', self.clock, 32)
+                return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [])
+
+            if phase == 'finish':
+                self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
+            with patch.object(cli_recommend, 'collect_quota', side_effect=refresh) as runner:
+                self.assertEqual(self.report(route, phase, *extra)[0], 0)
+                self.assertEqual(runner.call_count, 1)
+                self.assertEqual(self.report(route, phase, *extra)[0], 0)
+                self.assertEqual(runner.call_count, 1)
+        windows = self.conn.execute('SELECT end_windows FROM outcomes WHERE finished_at IS NOT NULL').fetchone()[0]
+        self.assertEqual(json.loads(windows)[0]['observed_at'], self.clock)
+
+    def test_report_cached_skips_refresh(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', OLD)
+        route = self.read_route()
+        with patch.object(cli_recommend, 'collect_quota', side_effect=AssertionError('unexpected refresh')):
+            self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
+            self.clock = END
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed', '--cached')[0], 0)
+        row = self.conn.execute('SELECT start_windows, end_windows FROM outcomes').fetchone()
+        for payload in row:
+            self.assertEqual(json.loads(payload)[0]['flags'], ['stale'])
+
+    def test_report_skips_refresh_for_duplicate_or_missing_start(self):
+        self.prepare()
+        route = self.read_route()
+        with (patch.object(cli_recommend, 'needs_refresh', return_value=True) as refresh,
+              patch.object(cli_recommend, 'collect_quota', return_value=CollectResult({}, {}, [])) as collect):
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed'), (2, '', 'start_missing\n'))
+            start = self.report(route, 'start', '--cached')
+            self.assertEqual(start[0], 0)
+            self.assertEqual(self.report(route, 'start'), start)
+            self.clock = END
+            finish = self.report(route, 'finish', '--status', 'completed', '--cached')
+            self.assertEqual(finish[0], 0)
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed'), finish)
+            self.assertEqual(self.report(route, 'finish', '--status', 'failed'), (2, '', 'finish_conflict\n'))
+            refresh.assert_not_called()
+            collect.assert_not_called()
+
+    def test_report_any_refresh_error_still_records(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW)
+        for error in (KeyError(SECRET), TypeError(SECRET), sqlite3.OperationalError(SECRET)):
+            with self.subTest(error=type(error)):
+                route = self.read_route()
+                with patch.object(cli_recommend, 'collect_quota', side_effect=error):
+                    code, out, err = self.report(route, 'start')
+                self.assertEqual((code, err), (0, ''))
+                self.assertEqual(json.loads(out)['warnings'], ['refresh_failed'])
+                windows = self.conn.execute(
+                    'SELECT start_windows FROM outcomes WHERE route_id = ?', (route['route_id'],),
+                ).fetchone()[0]
+                self.assertIn('refresh_failed', json.loads(windows)[0]['flags'])
+                self.assertNotIn(SECRET, out)
+
+    def test_recommend_reports_open_pool_outcomes_and_warns_when_stale(self):
+        self.prepare()
+        self.clock = '2029-12-31T11:00:00Z'
+        old = self.read_route()
+        self.assertEqual(self.report(old, 'start', '--cached')[0], 0)
+        self.clock = NOW
+        current = self.read_route()
+        self.assertEqual(current['primary']['quota']['open_outcome_count'], 1)
+        self.assertIn(f'open_outcome_stale:{ACCOUNT}', current['warnings'])
+        self.assertEqual(self.report(current, 'start', '--cached')[0], 0)
+        self.assertEqual(self.read_route()['primary']['quota']['open_outcome_count'], 2)
+        self.assertEqual(self.report(old, 'finish', '--status', 'cancelled', '--cached')[0], 0)
+        next_route = self.read_route()
+        self.assertEqual(next_route['primary']['quota']['open_outcome_count'], 1)
+        self.assertNotIn(f'open_outcome_stale:{ACCOUNT}', next_route['warnings'])
+
+    def test_report_refresh_failure_warns_and_records_outcome(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW, 32, source='orca')
+        self.observation(self.conn, '5h', NOW, 14)
+        route = self.read_route()
+        self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
+        self.clock = END
+
+        def partial(conn, **kwargs):
+            self.observation(conn, '5h', END, 19)
+            return CollectResult({'orca': 'timeout', 'agy-auth': 'ok'}, {}, ['fixture@example.com'])
+
+        with patch.object(cli_recommend, 'collect_quota', side_effect=partial):
+            code, out, err = self.report(route, 'finish', '--status', 'completed')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('refresh_failed', json.loads(out)['warnings'])
+        row = self.conn.execute('SELECT end_windows FROM outcomes').fetchone()[0]
+        windows = {item['period']: item for item in json.loads(row)}
+        self.assertIn('refresh_failed', windows['weekly']['flags'])
+        self.assertNotIn('refresh_failed', windows['5h']['flags'])
+        deltas = load_task_deltas(self.conn, ACCOUNT, 'gemini', OLD, END)
+        self.assertEqual([(delta.period, delta.points) for delta in deltas], [('5h', 5)])
+
+        other_route = self.read_route('rootorc')
+        self.assertIsNone(other_route['primary'])
+        no_windows = self.read_route()
+        with self.conn:
+            self.conn.execute('DELETE FROM quota_observations')
+        with patch.object(cli_recommend, 'collect_quota', return_value=CollectResult({'orca': 'timeout'}, {}, [])):
+            code, out, err = self.report(no_windows, 'start')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(set(json.loads(out)['warnings']), {'refresh_failed', 'quota_no_data'})
+
+    def test_empty_route_has_reasons_and_is_persisted(self):
+        route = self.read_route()
+        self.assertIsNone(route['primary'])
+        self.assertIsNone(route['posture'])
+        self.assertTrue(route['excluded'])
+        self.assertEqual(self.conn.execute('SELECT route_id FROM decisions').fetchone()[0], route['route_id'])
+        bad, out, err = self.report(route, 'start', candidate='c-1')
+        self.assertEqual((bad, out, err), (2, '', 'candidate_unknown\n'))
+
+    def test_freshness_is_independent_of_latest_source_attempt(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', OLD, 72, started=NOW)
+        with patch.object(cli_recommend, 'collect_quota', side_effect=AssertionError('unexpected refresh')):
+            route = self.read_route()
+        self.assertEqual(route['primary']['posture'], 'normal')
+        self.assertIn('quota_stale', {reason['fact'] for reason in route['primary']['reasons']})
+        self.assertIn('quota_stale', self.conn.execute('SELECT payload FROM decisions').fetchone()[0])
+
+    def test_text_json_errors_and_db_only_show_placeholders(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW, 25)
+        with self.conn:
+            self.conn.execute('INSERT INTO inventory_runs(agent, observed_at, ok, error, source) VALUES (?, ?, ?, ?, ?)',
+                              ('antigravity', NOW, 0, SECRET, 'agy models'))
+        snapshots = [json.dumps(self.read_route())]
+        code, stdout, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(ACCOUNT, stdout)
+        self.assertIn('<worktree>', stdout)
+        snapshots.append(stdout)
+        for argv in [
+            ('recommend', '--role', SECRET, '--task', 'design'),
+            ('recommend', '--role', 'suborc', '--task', str(self.config)),
+            ('report', '--route-id', str(self.config), '--candidate-id', SECRET, '--phase', 'start'),
+        ]:
+            code, out, err = self.invoke(*argv)
+            self.assertEqual((code, out), (2, ''))
+            snapshots.append(err)
+        snapshots.extend(payload for (payload,) in self.conn.execute('SELECT payload FROM decisions'))
+        for marker in (PROFILE, SOURCE_ID, SECRET, str(self.config), 'fixture private advice text'):
+            self.assertTrue(all(marker not in output for output in snapshots))
+
+    def test_report_exit_and_retry_contract(self):
+        self.prepare()
+        route = self.read_route()
+        for phase, args in [('finish', ('--status', 'completed')), ('finish', ()), ('start', ('--status', 'failed',)),
+                            ('start', ('--human-rating', 'positive'))]:
+            self.assertEqual(self.report(route, phase, *args, '--cached')[0], 2)
+        foreign = self.read_route('rootorc')
+        self.assertEqual(self.report(foreign, 'start', '--cached', candidate=route['primary']['candidate_id'])[0], 2)
+        first = self.report(route, 'start', '--cached')
+        self.assertEqual(first[0], 0)
+        self.clock = END
+        self.assertEqual(first, self.report(route, 'start', '--cached'))
+        first = self.report(route, 'finish', '--status', 'completed', '--cached')
+        self.assertEqual(first[0], 0)
+        self.assertEqual(first, self.report(route, 'finish', '--status', 'completed', '--cached'))
+        self.assertEqual(self.report(route, 'finish', '--status', 'failed', '--cached')[0], 2)
+
+    def test_launch_script_only_emits_receipt_fields(self):
+        self.prepare()
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
+        route = self.read_route()
+        self.assertEqual(route['primary']['launch']['method'], 'agyw')
+        self.assertTrue(LAUNCH_SCRIPT.is_file(), 'shared launch script is missing')
+        entry = runpy.run_path(str(LAUNCH_SCRIPT))['main']
+        argv = [
+            '--route-id', route['route_id'], '--candidate-id', route['primary']['candidate_id'],
+            '--account', ACCOUNT, '--worktree', 'path:/fixture path', '--spec-file', '/fixture private task',
+        ]
+        response = {'ok': True, 'result': {'terminal': {'handle': 'term_fixture', 'preview': PROFILE}}}
+        out, err = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca-fixture', 'ORCA_TERMINAL_HANDLE': 'term_caller'}),
+              patch('shutil.which', return_value='/fixture/orca'), contextlib.redirect_stdout(out),
+              contextlib.redirect_stderr(err), patch('subprocess.run') as run):
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(response), SECRET)
+            self.assertEqual(entry(argv), 0)
+            self.assertEqual(run.call_args.args[0][:3], ['/fixture/orca', 'terminal', 'create'])
+            self.assertEqual(json.loads(out.getvalue())['terminal'], 'term_fixture')
+            response['result'] = {'dispatchId': 'ctx_fixture', 'taskId': 'task_fixture', 'state': 'ready', 'raw': SOURCE_ID}
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(response), SECRET)
+            self.assertEqual(entry([*argv, '--terminal', 'term_fixture']), 0)
+            self.assertEqual(run.call_args.args[0][3:7],
+                             ['--terminal', 'term_fixture', '--spec-file', '/fixture private task'])
+            self.assertNotIn('--worktree', run.call_args.args[0])
+            self.assertEqual(json.loads(out.getvalue().splitlines()[-1])['dispatch_id'], 'ctx_fixture')
+            self.assertEqual(entry([*argv, '--terminal', 'term_fixture', '--account', '<other>']), 2)
+            self.assertEqual(run.call_count, 2)
+        for marker in (PROFILE, SOURCE_ID, SECRET, '/fixture private task'):
+            self.assertNotIn(marker, out.getvalue() + err.getvalue())
+
+    def test_text_agyw_launch_puts_command_on_its_own_line(self):
+        self.prepare()
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
+        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        self.assertEqual((code, err), (0, ''))
+        steps = [line.strip() for line in out.splitlines()
+                 if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
+        self.assertEqual(steps, [
+            "orca terminal create --worktree '<worktree>' --json \\",
+            '--command "agyw exec \'<agyw-profile>\' --dangerously-skip-permissions --model gemini-4-neon-high"',
+            "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
+        ])
+
+    def test_launch_script_reports_missing_package_without_traceback(self):
+        proc = subprocess.run(
+            [sys.executable, '-I', '-S', str(LAUNCH_SCRIPT)], capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, '', 'launch_opena2a_missing\n'))

@@ -139,9 +139,13 @@ def parse_agy_auth(payload: dict, accounts: list[Account]) -> ParseResult:
     result = ParseResult()
     configured = _configured(accounts, 'antigravity')
     unknown = 0
+    active_entries = 0
+    active_account = None
     for entry in entries:
         if not isinstance(entry, dict):
             continue
+        is_active = entry.get('active') is True
+        active_entries += is_active
         matches = {
             configured[key] for key in (entry.get('alias'), entry.get('id'))
             if isinstance(key, str) and key in configured
@@ -155,8 +159,8 @@ def parse_agy_auth(payload: dict, accounts: list[Account]) -> ParseResult:
         account, = matches
         if not account.tracked:
             continue
-        if entry.get('active') is True:
-            result.active['antigravity'] = account.id
+        if is_active:
+            active_account = account.id
         if entry.get('usage_error'):
             result.warnings.append(f'agy_usage_error:{account.id}')
             continue
@@ -192,6 +196,10 @@ def parse_agy_auth(payload: dict, accounts: list[Account]) -> ParseResult:
                 _observation(result, account, pool, period, 100 - remaining, bucket.get('reset_time'), observed, 'agy')
     if unknown:
         result.warnings.append(f'agy_unconfigured={unknown}')
+    if active_entries > 1:
+        result.warnings.append('agy_ambiguous_active')
+    elif active_account is not None:
+        result.active['antigravity'] = active_account
     return result
 
 

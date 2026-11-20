@@ -1,0 +1,56 @@
+from dataclasses import replace
+import shlex
+from types import SimpleNamespace
+import unittest
+
+from opena2a.quota.accounts import Account
+
+from opena2a.router import launch
+
+
+AGY = Account('<agy-a>', 'antigravity', 'ultra', 'fixture-account-source', None, True, 'Test_Profile-23')
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.candidate = SimpleNamespace(
+            agent='antigravity', account=AGY.id, cli_model_id='fixture model-high', effort='high',
+            covers=('suborc',),
+        )
+
+    def test_agy_launch_uses_isolated_home_and_no_model_with_terminal(self):
+        spec = launch.launch_for(self.candidate, use_agyw=True)
+        first = launch.launch_argv(spec, worktree='path:/fixture dir', spec_file='/fixture spec', account=AGY)
+        self.assertEqual(first[:5], ['orca', 'terminal', 'create', '--worktree', 'path:/fixture dir'])
+        self.assertEqual(shlex.split(first[first.index('--command') + 1]),
+                         ['agyw', 'exec', AGY.agyw_profile, '--dangerously-skip-permissions',
+                          '--model', 'fixture model-high'])
+        second = launch.launch_argv(
+            spec, worktree='path:/fixture dir', spec_file='/fixture spec', terminal='term-fixture', account=AGY,
+        )
+        self.assertEqual(second, [
+            'orca', 'orchestration', 'worker-start', '--terminal', 'term-fixture', '--spec-file', '/fixture spec',
+        ])
+
+    def test_launch_template_does_not_leak_private_profile(self):
+        spec = launch.launch_for(self.candidate, use_agyw=True)
+        self.assertIn('<agyw-profile>', repr(spec.to_payload()))
+        self.assertIn('--dangerously-skip-permissions', repr(spec.to_payload()))
+        self.assertNotIn(AGY.agyw_profile, repr(spec.to_payload()))
+        self.assertNotIn(AGY.source_key, repr(spec.to_payload()))
+        for account in (replace(AGY, id='<other>'), replace(AGY, agyw_profile='fixture/bad')):
+            with self.assertRaises(launch.LaunchError) as caught:
+                launch.launch_argv(spec, worktree='/fixture path', spec_file='/fixture task', account=account)
+            self.assertNotIn('fixture', str(caught.exception))
+
+    def test_generic_launch_passes_only_supported_effort(self):
+        agy = launch.launch_for(self.candidate, use_agyw=False)
+        self.assertNotIn('--effort', launch.launch_argv(
+            agy, worktree='current', spec_file='fixture path', account=AGY,
+        ))
+        codex = Account('<codex-a>', 'codex', 'plus', None, None, True)
+        spec = launch.launch_for(SimpleNamespace(
+            agent='codex', account=codex.id, cli_model_id='fixture-codex', effort='high', covers=('worker',),
+        ), use_agyw=False)
+        self.assertEqual(launch.launch_argv(spec, worktree='current', spec_file='fixture path', account=codex)[-2:],
+                         ['--effort', 'high'])

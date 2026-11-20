@@ -1,0 +1,82 @@
+---
+name: opena2a
+description: >-
+  Use when the caller asks for a local Orca role recommendation, a quota-aware
+  dispatch for a chosen candidate, or a report for that dispatch.
+---
+
+# OpenA2A routing
+
+- Use rootorc for Human communication and orchestration. Continue in the existing Claude rootorc session.
+- Use suborc for design, review, investigation, research, frontier work, or 3D. A suborc recommendation can include a paired worker with its own candidate ID and quota pool.
+- Use worker for execution. Match the task to its configured kind. Ordinary research of existing information is `investigation`. Scientific research is `research`.
+
+## Choose
+
+Run one recommendation for the requested role and task. Use the specialty tag only when the task requires it.
+
+```sh
+opena2a recommend --role suborc --task design --json
+```
+
+Read the primary, paired worker, fallbacks, exclusions, and observation times. Confirm the candidate, account placeholder, worktree and task file before dispatching. Recheck the active Codex, Grok or default-HOME agy account when activation evidence is stale or somebody may have switched accounts. Stop and recommend again when the account changes or its identity is unclear.
+
+An empty primary includes exclusion reasons. For an unavailable frontier candidate, the caller can choose to wait, split the task, or lower its requirements. Forecasts, weaker workers, `/fast`, reset cards, account switches and concurrency are decisions for the caller.
+
+## Dispatch and report
+
+Use `orca orchestration run-current` to check the caller's Run binding before dispatching. If there is no binding, create a Run for the confirmed work in the same Orca runtime.
+
+Run the script from a terminal in the intended Orca runtime using the Python interpreter that has OpenA2A installed. On Linux, make `orca-ide` available on PATH or set `ORCA_CLI_COMMAND` to the intended Orca executable.
+
+The launch script checks the cached activation for Codex and default-HOME agy. Run the start report without `--cached` so stale sources can refresh. If the account may have switched since the latest observation, run `opena2a quota refresh` first and confirm the account before dispatch.
+
+### Isolated agy launch
+
+1. Complete startup, login, and directory trust for the isolated HOME in a temporary terminal, then close that terminal. Run the shared script to create the work terminal and confirm the returned handle and readiness in Orca. The script resolves the profile locally and starts agy with permission prompts disabled, matching Orca's native worker startup.
+
+   ```sh
+   python ~/.agents/skills/opena2a/scripts/launch_route.py \
+     --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
+     --worktree '<worktree>' --spec-file '<task-file>'
+   ```
+
+2. Record start with the selected route and candidate IDs.
+
+   ```sh
+   opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
+   ```
+
+3. Run the script again with the confirmed terminal handle and check the Orca dispatch receipt. If reusing an existing isolated terminal, confirm its account and model.
+
+   ```sh
+   python ~/.agents/skills/opena2a/scripts/launch_route.py \
+     --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
+     --worktree '<worktree>' --spec-file '<task-file>' --terminal '<handle>'
+   ```
+
+### Standard Orca launch
+
+Record start immediately before dispatch and run the script once. Check the dispatch receipt.
+
+```sh
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
+python ~/.agents/skills/opena2a/scripts/launch_route.py \
+  --route-id '<route-id>' --candidate-id '<candidate-id>' --account '<account>' \
+  --worktree '<worktree>' --spec-file '<task-file>'
+```
+
+For `launch_unverified`, confirm a supported local launch path before starting a worker. For `existing_rootorc`, continue the work in the existing session.
+
+### Finish the report
+
+If the launch outcome is unknown, verify the dispatch state in Orca before attempting another launch. After recording start, you must record `report --phase finish --status cancelled` if launch fails or you abandon it. When an accepted dispatch settles, record its actual result.
+
+```sh
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' \
+  --phase finish --status completed
+```
+
+Status is `completed`, `failed`, or `cancelled`. Use `--human-rating` only for a rating the Human supplied. A paired worker uses its own candidate ID for start and finish. Each new phase refreshes stale source caches once by default. Use `--cached` for a cache-only report. A refresh warning can accompany a successfully recorded outcome. Pool samples reflect shared pool usage and have limited attribution.
+
+Keep task text, local paths and private account identities out of reports. Use the existing Orca escalation or worker completion flow for dispatch exceptions.

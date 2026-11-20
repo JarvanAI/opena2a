@@ -44,8 +44,28 @@ class QuotaAccountsTests(unittest.TestCase):
         self.assertFalse(by_id['<dsh>'].tracked)
         self.assertTrue(by_id['<codex-plus>'].tracked)
         self.assertEqual(by_id['<codex-plus>'].plan, 'plus')
-        self.assertIsNotNone(by_id['<grok-main>'].expires)
+        self.assertIsNone(by_id['<grok-main>'].expires)
+        self.assertEqual(by_id['<agy-ultra>'].reserved_pools, ())
         self.assertEqual(SOURCE_KEYS['codex'], 'codex_profile')
+
+    def test_agyw_profile_is_private_optional_and_agy_only(self):
+        agy = '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\nagy_account = "fixture-agy-id"\n'
+        codex = '[[account]]\nid = "<codex-a>"\nagent = "codex"\n'
+        field = 'agyw_profile = "Fixture_home-1"\n'
+        old, = load_accounts(self._write(agy))
+        self.assertIsNone(getattr(old, 'agyw_profile', 'missing field'))
+        new, = load_accounts(self._write(agy + field))
+        self.assertEqual(new.agyw_profile, 'Fixture_home-1')
+        self.assertEqual(new.source_key, 'fixture-agy-id')
+        self.assertNotIn(new.agyw_profile, repr(new))
+        self.assertEqual(self._code(codex + field).code, 'agyw_profile')
+        other = '[[account]]\nid = "<agy-b>"\nagent = "antigravity"\n'
+        self.assertEqual(self._code(agy + field + other + field).code, 'duplicate_agyw_profile')
+        for value in ('-option', 'contains space', '../outside', r'bad\tname', 'a' * 33):
+            with self.subTest(value=value):
+                error = self._code(agy + f'agyw_profile = "{value}"\n')
+                self.assertEqual(error.code, 'agyw_profile')
+                self.assertNotIn(value, str(error))
 
     def test_rejects_bad_placeholder(self):
         err = self._code('[[account]]\nid = "realname"\nagent = "codex"\n')
@@ -98,6 +118,14 @@ class QuotaAccountsTests(unittest.TestCase):
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "codex"\nemail = "x"\n').code, 'unknown_key')
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "agy"\n').code, 'agent')
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "grok"\nexpires = "2026-12-01"\n').code, 'expires')
+
+    def test_reserved_pools_rejects_invalid_values_without_echoing_them(self):
+        account = '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\n'
+        for value in ('"gemini"', '[42]', '["fixture@example.com"]'):
+            with self.subTest(value=value):
+                error = self._code(account + f'reserved_pools = {value}\n')
+                self.assertEqual(error.code, 'reserved_pools')
+                self.assertNotIn('fixture@example.com', str(error))
 
     def test_missing_file(self):
         with self.assertRaises(AccountError) as ctx:

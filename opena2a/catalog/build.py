@@ -121,9 +121,11 @@ def build_catalog(
     rules: TierRules,
     today: date,
     include_unmapped: bool = False,
+    record_label_history: bool = True,
 ) -> Catalog:
     """Build the current model catalog on the fly from SQLite facts, mappings, and labels."""
-    sync_history(conn, labels, today.isoformat())
+    if record_label_history:
+        sync_history(conn, labels, today.isoformat())
 
     warnings: list[str] = []
     seen_warnings: set[str] = set()

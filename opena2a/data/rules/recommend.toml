@@ -1,0 +1,131 @@
+version = 3
+
+[rootorc]
+agents = ["claude"]
+
+[daily]
+tasks = ["design", "review", "investigation"]
+tiers = ["medium", "high"]
+models = ["codex/gpt-6.2-sol", "antigravity/gemini-4-neon"]
+defaults = ["antigravity/gemini-4-neon/high"]
+exclude_models = ["codex/gpt-6.2-astra", "codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
+
+[super]
+tasks = ["research", "frontier", "3d"]
+tiers = ["frontier"]
+models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"]
+defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]
+allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]
+specialty_models = ["antigravity/gemini-4-carbon"]
+
+[worker]
+agents = ["grok", "cursor", "codex", "antigravity", "dsh"]
+tiers = ["low"]
+weak_models = ["codex/gpt-6-luna", "antigravity/gemini-4-hydrogen", "dsh/deepseek-flash", "dsh/deepseek-v4-pro"]
+cursor_models = ["cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5"]
+
+[blocked]
+models = [
+  "antigravity/gemini-pro-orchestrator",
+  "antigravity/gemini-pro-orchestrator-neon",
+  "antigravity/gemini-pro-orchestrator-argon",
+]
+
+[expiry]
+grok_review_days = 30
+
+[capacity]
+sample_days = 30
+min_samples = 3
+min_unknown_remaining_points = 5
+max_open_outcome_hours = 24
+
+[windows.codex.plus]
+default = ["5h", "weekly"]
+
+[windows.codex.prolite]
+default = ["weekly"]
+
+[windows.codex.free]
+default = ["monthly"]
+
+[windows.antigravity.pro]
+gemini = ["5h", "weekly"]
+claude-gpt = ["5h", "weekly"]
+argon = ["weekly"]
+
+[windows.antigravity.ultra]
+gemini = ["5h", "weekly"]
+claude-gpt = ["5h", "weekly"]
+
+[windows.claude.pro]
+default = ["5h", "weekly"]
+
+[windows.grok."*"]
+default = ["weekly"]
+
+[windows.cursor.legacy]
+cursor-models = ["monthly"]
+other = ["monthly"]
+
+[posture]
+save_below = 1
+push_at_least = 3
+push_reset_minutes = 120
+push_min_credits = 2
+
+[rules.R-rootorc-claude]
+basis = "0010 section 6"
+premise = "Claude can serve the existing rootorc session."
+
+[rules.R-daily-medium]
+basis = "0010 sections 6 and 8.1"
+premise = "Sol and Neon meet the daily task requirements at the current P1 tiers."
+
+[rules.R-super-pool]
+basis = "0010 sections 6 and 8.1 and decision D7"
+premise = "Research, frontier work and 3D require the frontier tier."
+
+[rules.R-specialty]
+basis = "0010 section 8.1"
+premise = "The model has the requested specialty and the account supports it."
+
+[rules.R-agy-no-orchestrator]
+basis = "0010 section 6"
+premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
+
+[rules.R-worker-order]
+basis = "0010 section 8.3"
+premise = "The Grok subscription and separate legacy Cursor pools are available."
+
+[rules.R-cursor-composer]
+basis = "0010 section 8.1"
+premise = "Composer 2.5 is in the local inventory and on the legacy Cursor Models pool."
+
+[rules.R-subscription-expiry]
+basis = "Decision D5 and 0011 task 21"
+premise = "A dated subscription is valid through its last usable day."
+
+[rules.R-pool-capacity]
+basis = "Decisions D1, D2, D3, D11 and D12"
+premise = "Recent windows inform pool ranking. Account configuration marks pools reserved for human use."
+
+[rules.R-quota-posture]
+basis = "Decision D4"
+premise = "Current capacity, reset time and reset credits support the suggested posture."
+
+[rules.R-active-account]
+basis = "0011 task 19"
+premise = "A switch tool confirmed the active account or the account has an isolated agy profile."
+
+[rules.R-catalog-availability]
+basis = "0011 tasks 17 and 19"
+premise = "The current inventory, pool mapping and inherited labels allow the combination."
+
+[rules.R-pareto-knee]
+basis = "0010 section 8.1"
+premise = "Current P1 facts show the higher effort gains enough capability for its cost."
+
+[rules.R-launch]
+basis = "Decision D6"
+premise = "The implementation has a verified local launch path for the selected combination."

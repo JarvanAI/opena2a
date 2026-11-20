@@ -214,6 +214,14 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/accounts.example.toml',
         'opena2a/data/rules/quota.toml',
         'opena2a/quota/collect.py',
+        'opena2a/cli_recommend.py',
+        'opena2a/data/rules/recommend.toml',
+        'opena2a/router/__init__.py',
+        'opena2a/router/rules.py',
+        'opena2a/router/records.py',
+        'opena2a/router/capacity.py',
+        'opena2a/router/recommend.py',
+        'opena2a/router/launch.py',
     ]
     missing = [name for name in required if name not in members]
     if missing:
@@ -430,6 +438,8 @@ def check_package():
         if 'site-packages' not in module_path.parts:
             raise CheckFailure(f'Installed module is outside site-packages: {module_path}')
         _run([str(entrypoint), '--help'], cwd=temp, env=env, timeout=15)
+        for command in ('recommend', 'report'):
+            _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
 
         config_path = _write_fixture(temp)
         server_process, port = _start_installed_server(
