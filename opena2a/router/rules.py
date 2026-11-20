@@ -22,7 +22,7 @@ ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
 _RULE_IDS = frozenset({
     'R-rootorc-claude', 'R-daily-medium', 'R-super-pool', 'R-specialty',
-    'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-grok-expiry',
+    'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-subscription-expiry',
     'R-pool-capacity', 'R-quota-posture',
     'R-active-account', 'R-catalog-availability', 'R-pareto-knee', 'R-launch',
 })
@@ -78,6 +78,7 @@ class RouteRules:
     capacity_sample_days: int
     capacity_min_samples: int
     min_unknown_remaining_points: float
+    max_open_outcome_hours: int
     windows: dict[tuple[str, str, str], tuple[str, ...]]
     save_below: float
     push_at_least: float
@@ -226,7 +227,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     worker = _section(data, 'worker', 'agents tiers weak_models cursor_models')
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days')
-    capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points')
+    capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points max_open_outcome_hours')
     posture = _section(data, 'posture', 'save_below push_at_least push_reset_minutes push_min_credits')
     daily_tasks, super_tasks = _tasks(daily['tasks']), _tasks(frontier['tasks'])
     if daily_tasks & super_tasks:
@@ -270,6 +271,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         capacity_sample_days=_positive(capacity['sample_days']),
         capacity_min_samples=_positive(capacity['min_samples']),
         min_unknown_remaining_points=min_unknown_remaining,
+        max_open_outcome_hours=_positive(capacity['max_open_outcome_hours']),
         windows=_windows(data['windows']),
         save_below=save_below,
         push_at_least=push_at_least,
@@ -279,15 +281,14 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
 
 
 def account_rule(account: Account, today: date, rules: RouteRules) -> tuple[str | None, tuple[str, ...]]:
-    if account.agent != 'grok':
-        return None, ()
     if not is_account_id(account.id):
         raise RouteRulesError('account_id')
+    if account.expires is not None and account.expires < today:
+        return 'R-subscription-expiry', ()
+    if account.agent != 'grok':
+        return None, ()
     if account.expires is None:
         return None, (f'grok_expiry_unknown:{account.id}',)
-    days = (account.expires - today).days
-    if days < 0:
-        return 'R-grok-expiry', ()
-    if days <= rules.grok_review_days:
+    if (account.expires - today).days <= rules.grok_review_days:
         return None, (f'grok_expiry_review:{account.id}',)
     return None, ()

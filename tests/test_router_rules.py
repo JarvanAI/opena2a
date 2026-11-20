@@ -31,7 +31,8 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'codex', 'antigravity', 'dsh'))
-        self.assertEqual(rules.metadata['R-grok-expiry'].version, rules.version)
+        self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
+        self.assertEqual(rules.max_open_outcome_hours, 24)
 
     def test_grok_expiry_is_per_account(self):
         rules = routing.load_route_rules()
@@ -42,7 +43,7 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(routing.account_rule(grok, date(2030, 6, 24), rules),
                          (None, ('grok_expiry_review:<grok-a>',)))
         self.assertEqual(routing.account_rule(grok, expires, rules), (None, ('grok_expiry_review:<grok-a>',)))
-        self.assertEqual(routing.account_rule(grok, date(2030, 7, 25), rules), ('R-grok-expiry', ()))
+        self.assertEqual(routing.account_rule(grok, date(2030, 7, 25), rules), ('R-subscription-expiry', ()))
         self.assertEqual(routing.account_rule(undated, date(2030, 7, 25), rules),
                          (None, ('grok_expiry_unknown:<grok-b>',)))
 
@@ -75,10 +76,11 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 1', 'version = "fixture@example.com"', 'field'),
+            ('version = 2', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
-            ('[rules.R-grok-expiry]', '[rules.R-fixture]', 'rule_reference'),
+            ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
+            ('max_open_outcome_hours = 24', 'max_open_outcome_hours = 0', 'field'),
         )
         for before, after, code in changes:
             with self.subTest(code=code, after=after):

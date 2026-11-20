@@ -14,7 +14,7 @@ from ..quota.forecast import QuotaRules, load_quota_rules
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, TaskDelta
-from .rules import ROLES
+from .rules import ROLES, RouteRules, load_route_rules
 
 if TYPE_CHECKING:
     from .recommend import Recommendation
@@ -173,15 +173,37 @@ def _comparable_delta(start: dict, end: dict, row, rules: QuotaRules) -> TaskDel
     return TaskDelta(start['period'], points) if points > 0 else None
 
 
+def _open_outcome_cutoff(now: str, rules: RouteRules) -> str:
+    return format_utc(utc_now(now) - timedelta(hours=rules.max_open_outcome_hours))
+
+
+def count_open_outcomes(conn, account: str, pool: str, now: str, rules: RouteRules) -> tuple[int, bool]:
+    count, oldest = conn.execute(
+        'SELECT count(*), min(started_at) FROM outcomes '
+        'WHERE account = ? AND pool = ? AND started_at <= ? AND finished_at IS NULL',
+        (account, pool, now),
+    ).fetchone()
+    return count, oldest is not None and oldest < _open_outcome_cutoff(now, rules)
+
+
 def load_task_deltas(
     conn, account: str, pool: str, since: str, now: str, *, quota_rules: QuotaRules | None = None,
+    route_rules: RouteRules | None = None,
 ) -> list[TaskDelta]:
     rules = quota_rules if quota_rules is not None else load_quota_rules()
-    cutoff = format_utc(utc_now(since) - timedelta(minutes=rules.max_age_minutes))
+    earliest_start = conn.execute(
+        "SELECT min(started_at) FROM outcomes WHERE account = ? AND pool = ? AND status = 'completed' "
+        'AND finished_at BETWEEN ? AND ?',
+        (account, pool, since, now),
+    ).fetchone()[0]
+    if earliest_start is None:
+        return []
+    cutoff = format_utc(utc_now(earliest_start) - timedelta(minutes=rules.max_age_minutes))
+    open_cutoff = _open_outcome_cutoff(now, route_rules if route_rules is not None else load_route_rules())
     rows = conn.execute(
         'SELECT * FROM outcomes WHERE account = ? AND pool = ? AND started_at <= ? '
-        'AND (finished_at IS NULL OR finished_at >= ?) ORDER BY started_at',
-        (account, pool, now, cutoff),
+        'AND (finished_at >= ? OR (finished_at IS NULL AND started_at >= ?)) ORDER BY started_at',
+        (account, pool, now, cutoff, open_cutoff),
     )
 
     deltas = []

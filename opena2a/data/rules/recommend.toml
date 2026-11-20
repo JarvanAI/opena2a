@@ -1,4 +1,4 @@
-version = 1
+version = 2
 
 [rootorc]
 agents = ["claude"]
@@ -38,6 +38,7 @@ grok_review_days = 30
 sample_days = 30
 min_samples = 3
 min_unknown_remaining_points = 5
+max_open_outcome_hours = 24
 
 [windows.codex.plus]
 default = ["5h", "weekly"]
@@ -101,9 +102,9 @@ premise = "The Grok subscription and separate legacy Cursor pools are available.
 basis = "0010 section 8.1"
 premise = "Composer 2.5 is in the local inventory and on the legacy Cursor Models pool."
 
-[rules.R-grok-expiry]
-basis = "Decision D5"
-premise = "The active Grok account remains within its subscription period."
+[rules.R-subscription-expiry]
+basis = "Decision D5 and 0011 task 21"
+premise = "A dated subscription is valid through its last usable day."
 
 [rules.R-pool-capacity]
 basis = "Decisions D1, D2 and D3"

@@ -155,3 +155,29 @@ class RouteRecordsTests(unittest.TestCase):
         self.decision('r-three')
         records.record_start(self.conn, 'r-three', 'c-1', at(8), [reading('<one>', 'default', 4, 14)])
         self.assertEqual(records.load_task_deltas(self.conn, '<one>', 'default', at(-50), at(9)), [])
+
+    def test_open_start_older_than_limit_stops_blocking_samples(self):
+        records.record_start(self.conn, 'r-one', 'c-1', at(0), [])
+        day = 24 * 60
+        for i in range(3):
+            route = f'r-sample-{i}'
+            started = day - 50 + 10 * i
+            self.decision(route)
+            records.record_start(self.conn, route, 'c-1', at(started), [
+                reading('<one>', 'default', started, 10, reset=day + 500),
+            ])
+            records.record_finish(self.conn, route, 'c-1', at(started + 5), [
+                reading('<one>', 'default', started + 5, 15, reset=day + 500),
+            ], 'completed')
+        self.assertEqual(records.load_task_deltas(self.conn, '<one>', 'default', at(-50), at(day)), [])
+        self.assertEqual([delta.points for delta in records.load_task_deltas(
+            self.conn, '<one>', 'default', at(-50), at(day + 1),
+        )], [5, 5, 5])
+
+    def test_long_sample_checks_overlaps_before_lookback(self):
+        records.record_start(self.conn, 'r-one', 'c-1', at(-100), [reading('<one>', 'default', -100, 10)])
+        records.record_finish(self.conn, 'r-one', 'c-1', at(10), [reading('<one>', 'default', 9, 15)], 'completed')
+        self.decision('r-conflict')
+        records.record_start(self.conn, 'r-conflict', 'c-1', at(-90), [])
+        records.record_finish(self.conn, 'r-conflict', 'c-1', at(-80), [], 'failed')
+        self.assertEqual(records.load_task_deltas(self.conn, '<one>', 'default', at(0), at(12)), [])

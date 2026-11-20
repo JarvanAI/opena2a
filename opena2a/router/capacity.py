@@ -42,10 +42,10 @@ def current_window(row: QuotaRow, now: str) -> bool:
     )
 
 
-def _usage_lower_bound(row: QuotaRow, now: str) -> bool:
+def _stale_window(row: QuotaRow, now: str) -> bool:
     return (
         row.status == 'ok' and 'stale' in row.flags and row.observed_at is not None and row.observed_at <= now
-        and row.resets_at is not None and row.resets_at > now and valid_percent(row.used_percent)
+        and valid_percent(row.used_percent)
         and 'reset_passed' not in row.flags and 'refresh_failed' not in row.flags
     )
 
@@ -71,7 +71,8 @@ def estimate_capacity(
         remaining = None
         if row is not None:
             current = current_window(row, now)
-            if current or _usage_lower_bound(row, now):
+            stale = _stale_window(row, now)
+            if current or (stale and row.resets_at is not None and row.resets_at > now):
                 points_left = 100 - row.used_percent
                 if points_left == 0:
                     exhausted.append(('exhausted' if current else 'stale_exhausted', period))
@@ -80,6 +81,8 @@ def estimate_capacity(
                     remaining = points_left / typical
                 if points_left < rules.min_unknown_remaining_points:
                     nearly_exhausted = True
+            elif stale and row.resets_at is None and row.used_percent == 100:
+                nearly_exhausted = True
         windows.append(WindowCapacity(period, len(points), typical, remaining))
 
     if exhausted:

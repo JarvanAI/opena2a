@@ -45,7 +45,7 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual((windows['weekly'].sample_count, windows['weekly'].tasks_remaining), (3, 12))
         self.assertEqual(windows['5h'].sample_count, 0)
         for flags, reset, expected in [
-            (('stale',), None, 'insufficient_samples'),
+            (('stale',), None, 'nearly_exhausted'),
             ((), NOW, 'insufficient_samples'),
             ((), None, 'exhausted'),
         ]:

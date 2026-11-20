@@ -17,7 +17,7 @@ from ..quota.model import PERIODS, POOLS, ResetCredits
 from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, PoolCapacity, WindowCapacity, current_window, estimate_capacity
 from .launch import LaunchSpec, launch_for, valid_model_id
-from .records import load_task_deltas
+from .records import count_open_outcomes, load_task_deltas
 from .rules import ROLES, TIERS, ModelSelector, RouteRules, RouteRulesError, account_rule
 
 
@@ -69,6 +69,7 @@ class QuotaEvidence:
     expected_periods: tuple[str, ...]
     valid_reset_credits: int
     push_evidence: tuple[str, ...]
+    open_outcome_count: int
 
     def to_payload(self) -> dict:
         return {
@@ -77,6 +78,7 @@ class QuotaEvidence:
             'expected_periods': list(self.expected_periods), 'windows': [window.to_payload() for window in self.windows],
             'valid_reset_credits': self.valid_reset_credits, 'push_evidence': list(self.push_evidence),
             'fast_hint': '/fast' if self.push_evidence else None,
+            'open_outcome_count': self.open_outcome_count,
         }
 
 
@@ -202,7 +204,8 @@ def _identity(account: Account, active: dict[str, ActiveAccount]) -> tuple[bool,
         return False, None, None
     if state.account == account.id:
         warning = f'active_account_stale:{account.id}' if state.status == 'stale' else None
-        return False, None, warning
+        isolate = state.status == 'stale' and account.agent == 'antigravity' and account.agyw_profile is not None
+        return isolate, None, warning
     if account.agent == 'antigravity':
         if account.agyw_profile is not None:
             return True, None, None
@@ -222,10 +225,16 @@ def _valid_credits(credits: ResetCredits | None, now: str, rules: QuotaRules) ->
 def _quota_evidence(
     conn, account: Account, pool: str, rows: list[QuotaRow], credits: ResetCredits | None,
     rules: RouteRules, quota_rules: QuotaRules, now: str,
-) -> QuotaEvidence:
+) -> tuple[QuotaEvidence, list[str]]:
     required = rules.expected_periods(account, pool)
+    open_count, stale_open = count_open_outcomes(conn, account.id, pool, now, rules)
+    warnings = []
+    if not required:
+        warnings.append(f'capacity_windows_unconfigured:{account.id}')
+    if stale_open:
+        warnings.append(f'open_outcome_stale:{account.id}')
     delta_since = format_utc(utc_now(now) - timedelta(days=rules.capacity_sample_days))
-    deltas = load_task_deltas(conn, account.id, pool, delta_since, now, quota_rules=quota_rules)
+    deltas = load_task_deltas(conn, account.id, pool, delta_since, now, quota_rules=quota_rules, route_rules=rules)
     capacity = estimate_capacity(rows, deltas, rules, now, expected_periods=required)
     lookback = format_utc(utc_now(now) - timedelta(hours=quota_rules.lookback_hours))
     windows = []
@@ -255,7 +264,8 @@ def _quota_evidence(
                 push_evidence.append('limiting_reset_near')
         if valid_credits >= rules.push_min_credits:
             push_evidence.append('valid_reset_credits')
-    return QuotaEvidence(pool, capacity, tuple(windows), required, valid_credits, tuple(push_evidence))
+    evidence = QuotaEvidence(pool, capacity, tuple(windows), required, valid_credits, tuple(push_evidence), open_count)
+    return evidence, warnings
 
 
 def _capacity_rank(capacity: PoolCapacity, save_below: float) -> tuple[int, float]:
@@ -326,6 +336,7 @@ def recommend(
             'rootorc': rules.rootorc_agents, 'suborc': ('codex', 'antigravity'), 'worker': rules.worker_agents,
         }[role]
         role_rule = {'rootorc': 'R-rootorc-claude', 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
+        daily_suborc = role == 'suborc' and request.task_kind in rules.daily_tasks
         if role == 'suborc' and request.task_kind in rules.super_tasks:
             role_rule = 'R-super-pool'
         result = []
@@ -367,19 +378,20 @@ def recommend(
                     pool = _pool(account, model, row['pool'])
                     key = (account.id, pool)
                     if key not in pools:
-                        pools[key] = _quota_evidence(
+                        pools[key], pool_warnings = _quota_evidence(
                             conn, account, pool, quota_rows.get(key, []), credits.get(account.id), rules, quota_rules, now,
                         )
+                        warnings.update(dict.fromkeys(pool_warnings))
                     quota = pools[key]
-                    remaining = quota.capacity.tasks_remaining
                     if quota.capacity.quality in ('exhausted', 'stale_exhausted'):
                         if excluded is not None:
                             fact = 'quota_exhausted' if quota.capacity.quality == 'exhausted' else 'stale_exhausted'
                             excluded.append(Exclusion(agent, account.id, model, effort, 'R-pool-capacity', fact))
                         continue
 
+                    capacity_group, remaining_rank = _capacity_rank(quota.capacity, rules.save_below)
                     posture = 'normal'
-                    if remaining is not None and remaining < rules.save_below:
+                    if capacity_group == 2:
                         posture = 'save'
                     elif quota.push_evidence:
                         posture = 'push'
@@ -412,18 +424,21 @@ def recommend(
                     if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
                         reasons.append(reason(rule, 'task_cost_unknown'))
                         cost = math.inf
-                    tier_index = TIERS.index(tier) if tier in TIERS else -1
-                    tier_rank = tier_index if posture == 'save' else -tier_index
+                    if daily_suborc:
+                        model_order = (not default, cost)
+                    else:
+                        tier_index = TIERS.index(tier) if tier in TIERS else -1
+                        tier_rank = tier_index if posture == 'save' else -tier_index
+                        model_order = (tier_rank, cost, not default)
                     cursor_rank = 0
                     if agent == 'cursor' and plan == 'legacy' and pool == 'cursor-models':
                         if not _matches(rules.cursor_models, combo):
                             cursor_rank = 2
                         elif model == 'composer-2.5':
                             cursor_rank = 1
-                    capacity_rank = _capacity_rank(quota.capacity, rules.save_below)
                     order = (
-                        capacity_rank[0] == 2, priority, cursor_rank, capacity_rank, tier_rank, cost,
-                        not default, agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
+                        capacity_group, priority, cursor_rank, remaining_rank, *model_order,
+                        agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )
                     candidate = Candidate(
                         '', agent, account.id, model, row['cli_model_id'], effort, (role,), posture, None,
