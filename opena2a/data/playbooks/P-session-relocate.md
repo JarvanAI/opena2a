@@ -11,10 +11,13 @@ Any verified Registry rootorc may run `opena2a session relocate --confirm
 After explicit consent, use the same terminal to confirm with
 `--approved-by human --asked-at <UTC-time>`.
 
-The plan covers backup, one guarded `/exit` of the identified Agent only,
-movement, native resume, verification, and recovery. D24 applies to other
-terminal traffic. Operators handle workspace trust in the replacement tab.
-The a2aops service may report this playbook for operator action.
+The plan covers backup, movement, native resume, verification, and recovery.
+After approval the executor may submit one guarded `/exit` to the identified
+Registry Agent, including a registered rootorc. Run `--apply` from a separate
+terminal. For an unregistered tab, `operator_exit_required` directs its
+operator to exit Claude manually and leave the shell open. Operators also
+handle workspace trust in the replacement tab. The a2aops service may report
+this playbook for operator action.
 
 After approval run `opena2a session relocate --apply <plan-id>`. Reissue it
 after the exit finishes and the replacement reaches an idle prompt.

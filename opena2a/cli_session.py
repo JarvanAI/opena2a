@@ -52,8 +52,10 @@ def main(argv=None):
             if not args.to or args.approved_by or args.asked_at:
                 raise PlanError('invalid_arguments')
             spec = RelocationHost().inspect(args.terminal, args.to)
+            memory = spec.get('memory', {})
             view = dict(code='preview', files=['session_jsonl', 'project_memory'],
                         retained=['file_history', 'session_env', 'history_index'],
+                        memory={key: len(memory.get(key, ())) for key in ('files', 'conflicts')},
                         steps=['backup', 'exit', 'move', 'resume', 'verify', 'rebind', 'close'],
                         rollback=['restore_files', 'restore_binding', 'preserve_original_tab'])
             if not args.dry_run:

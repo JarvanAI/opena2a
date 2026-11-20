@@ -87,12 +87,11 @@ class OperationPlans:
         with self.locked(plan_id) as record:
             runtime = record['spec']['runtime']
             if revoke:
-                if record['approval'] is None:
-                    raise PlanError('approval_required')
                 operator = host.operator(pid, runtime)
                 if not operator:
                     terminal = host.terminal(pid, runtime)
-                    if not terminal or list(terminal[:2]) != record['approval']['endpoint']:
+                    if (record['approval'] is None or not terminal
+                            or list(terminal[:2]) != record['approval']['endpoint']):
                         raise PlanError('approval_required')
                 record['revoked'] = True
             else:

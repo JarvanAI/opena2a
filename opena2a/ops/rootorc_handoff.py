@@ -168,7 +168,7 @@ class RootorcHost(RelocationHost):
     def prepare_backup(self, handle, account, routes):
         reader = self.reader()
         row, endpoint = self.endpoint(reader, handle)
-        process, _, config, sid, _ = self.claude(row, endpoint, require_idle=False)
+        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False)
         if not self.system_claude(process, config):
             raise PlanError('claude_account_unverified')
         identity = self.registry_identity(reader, endpoint)
@@ -184,7 +184,7 @@ class RootorcHost(RelocationHost):
     def verify_claude(self, spec, accounts, now, max_age):
         reader = self.reader(spec['runtime'])
         row, endpoint = self.endpoint(reader, spec['handle'])
-        process, _, config, sid, _ = self.claude(row, endpoint, require_idle=False)
+        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False)
         if (endpoint.incarnation != spec['incarnation'] or list(process.key) != spec['process']
                 or sid != spec['session'] or str(config) != spec['config'] or not self.system_claude(process, config)
                 or run_record(reader, spec['run']).get('coordinator_handle') != spec['handle']):

@@ -69,14 +69,18 @@ class RelocateExecutionTests(unittest.TestCase):
         (self.source.parent / 'memory' / 'collision.md').write_text('synthetic old')
         (self.destination.parent / 'memory' / 'collision.md').write_text('synthetic target')
         self.plan = {'runtime': 'fixture-runtime', 'handle': 'term_old', 'files': str(self.source),
-                     'destination': str(self.destination), 'registry': None, 'run': None}
+                     'destination': str(self.destination), 'registry': ['fixture', 'fixture', 'agent'],
+                     'run': None, 'session': 'fixture-session', 'target': 'fixture-target',
+                     'memory': {'files': ['collision.md', 'unique.md'], 'conflicts': ['collision.md']}}
         self.plan_id = self.store.create(self.plan)
         from unittest.mock import Mock
         self.host = Mock()
         self.host.inspect.return_value = self.plan
         self.host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'i', (100, 1))
         self.host.source_exited.return_value = True
-        self.host.launch_replacement.return_value = 'term_new'
+        self.host.launch_replacement.return_value = {
+            'handle': 'term_new', 'incarnation': 'fixture-incarnation', 'shell': [20, 1],
+        }
         self.host.replacement_ready.return_value = True
         self.store.authorize(self.plan_id, self.host, pid=10)
 
