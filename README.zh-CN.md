@@ -127,7 +127,16 @@ OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
 
 Human 告警写入权限为 `0600` 的 `~/.local/share/opena2a/human-alerts.jsonl`。用 `human_channel = "file"` 只写文件。默认 `"auto"` 在有 `DISPLAY` 或 `WAYLAND_DISPLAY` 且可连接桌面通知时也会尝试 `notify-send`。
 
-要把 Human 告警和每日汇总发到飞书群，请添加群自定义机器人，并在 `daemon.toml` 中设置 `human_channel = "feishu"`。将机器人的 HTTPS webhook 以 `FEISHU_WEBHOOK_URL` 写入权限为 `0600` 的 `~/.config/opena2a/secrets.env`。机器人启用签名校验时，在同一文件中设置 `FEISHU_SECRET`。两项均使用 `KEY=value` 格式。
+要通过飞书机器人私信接收 Human 告警和每日汇总，请在服务账号下配置好 `lark-cli` 的机器人权限，并确保服务的 `PATH` 能找到 `lark-cli`。在 `daemon.toml` 中加入以下配置。
+
+```toml
+human_channel = "feishu"
+transport = "lark-cli"
+```
+
+在 `~/.config/opena2a/secrets.env` 中将 `FEISHU_USER_OPEN_ID` 设为收件人的飞书 open ID。该文件使用 `KEY=value` 格式，权限设为 `0600`。
+
+要发送到飞书群，请添加群自定义机器人，保留上述 `human_channel` 设置并改用 `transport = "webhook"`。省略 `transport` 时默认使用 webhook。将机器人的 HTTPS webhook 以 `FEISHU_WEBHOOK_URL` 写入 `secrets.env`。机器人启用签名校验时，在同一文件中设置 `FEISHU_SECRET`。
 
 飞书告警包含范围或账号占位符、事件代码、回执号和确认命令。会话告警和 `opena2a events show` 还会显示可用的 Orca 派活 ID、任务 ID、终端句柄及通过隐私检查的任务标题。每日汇总包含各类计数，也可用 `opena2a daemon --summary` 查看。飞书发送失败时，服务记录 `human_channel_feishu_failed`，并写入私有 Human 告警文件。
 

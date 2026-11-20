@@ -304,16 +304,42 @@ def _post_feishu(message):
                         return True
     except (OSError, ValueError, http.client.HTTPException, RecursionError):
         pass
-    logging.getLogger(__name__).warning(FEISHU_FAILED)
     return False
 
 
+def _send_feishu_cli(message, receipt, runner):
+    try:
+        recipient = read_secret('FEISHU_USER_OPEN_ID', file_only=True)
+        if not recipient:
+            return False
+        result = json.loads(runner([
+            'lark-cli', 'im', '+messages-send', '--as', 'bot', '--user-id', recipient,
+            '--text', message, '--idempotency-key', receipt,
+        ], timeout=60))
+    except (CommandError, OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(result, dict) or result.get('ok') is not True:
+        return False
+    data = result.get('data')
+    message_id = data.get('message_id') if isinstance(data, dict) else None
+    return isinstance(message_id, str) and bool(message_id.strip())
+
+
 class HumanChannel:
-    def __init__(self, root, *, mode='auto', env=None, runner=run_command):
+    def __init__(self, root, *, mode='auto', transport='webhook', env=None, runner=run_command):
         self.path = Path(root) / 'human-alerts.jsonl'
         self.mode = mode
+        self.transport = transport
         self.env = os.environ if env is None else env
         self.runner = runner
+
+    def _send_feishu(self, message, receipt):
+        delivered = (
+            _send_feishu_cli(message, receipt, self.runner) if self.transport == 'lark-cli' else _post_feishu(message)
+        )
+        if not delivered:
+            logging.getLogger(__name__).warning(FEISHU_FAILED)
+        return delivered
 
     def notify(self, event, now, *, receipt=None):
         if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code):
@@ -336,7 +362,7 @@ class HumanChannel:
             record.update(receipt_id=receipt, ack_command=command)
             scope = record.get('account', f'<{record["scope"]}>')
             codes = ' '.join(code for code in (event.code, record.get('disposition')) if code)
-            if _post_feishu(f'{scope} {codes} {receipt}\n{reference_lines}{command}'):
+            if self._send_feishu(f'{scope} {codes} {receipt}\n{reference_lines}{command}', receipt):
                 return 'recorded'
             return 'write_failed' if self._record(record) == 'write_failed' else FEISHU_FAILED
         message = (event.id + '\n' + reference_lines).rstrip()
@@ -353,7 +379,8 @@ class HumanChannel:
                 return 'recorded' if status == 'duplicate' else status
             text = (f'daily_summary automatic_completed={record["automatic_completed"]} '
                     f'ongoing_failures={record["ongoing_failures"]} human_required={record["human_required"]}')
-            return 'recorded' if _post_feishu(text) else FEISHU_FAILED
+            receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:daily-summary:{record["day"]}').hex
+            return 'recorded' if self._send_feishu(text, receipt) else FEISHU_FAILED
         return self._publish(record, 'OpenA2A daily runtime summary', message)
 
     def latest_summary(self):
