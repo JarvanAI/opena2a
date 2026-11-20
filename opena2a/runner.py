@@ -85,7 +85,7 @@ def _await_output(process, timeout, stop, max_bytes):
 
 def run_command(
     argv: list[str], *, timeout: float = 30, stop=None, max_bytes: int | None = None,
-    discard_stdout: bool = False, env=None, known_json_errors=(),
+    discard_stdout: bool = False, env=None, cwd=None, known_json_errors=(),
 ) -> str:
     """Run a CLI with DEVNULL stdin, bounded waiting, and fixed error codes."""
     if stop is not None and stop.is_set():
@@ -100,6 +100,7 @@ def run_command(
             errors='replace',
             start_new_session=True,
             env=env,
+            cwd=cwd,
         ) as process:
             try:
                 stdout = _await_output(process, timeout, stop, max_bytes)

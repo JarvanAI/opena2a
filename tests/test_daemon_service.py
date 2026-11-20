@@ -154,6 +154,130 @@ class ServiceTests(unittest.TestCase):
                 thread.join(4)
         self.assertFalse(thread.is_alive())
 
+    def test_dsh_scheduling_follows_p4_delivery_and_dry_run_skips_it(self):
+        from opena2a.daemon.events import _open
+        from opena2a.daemon.service import DaemonRules, run_cycle
+        from test_daemon_delivery import Transport
+
+        observed = []
+
+        class Hook(Transport):
+            def send_mail(self, recipient, event, receipt):
+                observed.append('mail')
+                return super().send_mail(recipient, event, receipt)
+
+        with self.conn:
+            _open(self.conn, 'catalog_unmapped', 'local', KEY, 'cached_catalog_delta', NOW)
+        snapshot = replace(self.snapshot, recipients=(Recipient('3' * 64, ('fixture',), 'run:fixture'),))
+        options = dict(root=self.root, registry=self.registry, accounts=[], rules=DaemonRules(),
+                       quota_rules=self.quota, now=NOW, transport=Hook(),
+                       schedule_ops=lambda *_: observed.append('ops'))
+        with patch('opena2a.daemon.service.observe_runtime', return_value=snapshot):
+            run_cycle(self.conn, **options, dry_run=True)
+            self.assertEqual(observed, [])
+            run_cycle(self.conn, **options)
+        self.assertEqual(observed, ['mail', 'ops'])
+
+    def test_daily_summary_is_once_after_restart_and_dry_run_is_read_only(self):
+        from opena2a.daemon.delivery import HumanChannel
+        from opena2a.daemon.events import _open
+        from opena2a.daemon.service import DaemonRules, run_cycle
+
+        def refuse_desktop(argv, *, timeout):
+            self.fail('unconfigured Human channel invoked desktop delivery')
+
+        channel = HumanChannel(self.root, mode='file', env={'DISPLAY': ':77'}, runner=refuse_desktop)
+        with self.conn:
+            _open(self.conn, 'reset_card_available', 'local', KEY, 'verified_reset_credit', NOW, severity='human')
+        options = dict(root=self.root, registry=self.registry, accounts=[], rules=DaemonRules(),
+                       quota_rules=self.quota, now=NOW, summary_channel=channel)
+        with patch('opena2a.daemon.service.observe_runtime', return_value=self.snapshot):
+            run_cycle(self.conn, **options, dry_run=True)
+            self.assertFalse(channel.path.exists())
+            run_cycle(self.conn, **options)
+            with closing(open_db(self.path)) as restarted:
+                run_cycle(restarted, **options)
+        rows = [json.loads(line) for line in channel.path.read_text().splitlines()]
+        self.assertEqual(sum(row.get('type') == 'daily_summary' for row in rows), 1)
+        summary = next(row for row in rows if row.get('type') == 'daily_summary')
+        self.assertEqual(summary['human_required'], 1)
+        self.assertEqual(summary['automatic_completed'], 0)
+
+    def test_known_playbook_records_one_anonymous_manual_recommendation(self):
+        from opena2a.daemon.events import _open, event_view
+        from opena2a.daemon.service import record_playbook_advice
+
+        account = '<grok-fixture>'
+        with self.conn:
+            _open(self.conn, 'quota_limit', 'account', KEY, 'fresh_quota', NOW,
+                  account=account, agent='grok', pool='default')
+        event_id = self.conn.execute('SELECT id FROM daemon_events').fetchone()[0]
+        args = dict(now=NOW, tool_versions={'grok-switch': '0.5.0', 'grok': '1.0.89'})
+        self.assertEqual(record_playbook_advice(self.conn, event_id, **args), 'advice_only')
+        self.assertEqual(record_playbook_advice(self.conn, event_id, **args), 'already_claimed')
+        view = event_view(self.conn, event_id)
+        self.assertEqual(view['advice']['code'], 'advice_only')
+        self.assertEqual(view['advice']['evidence'], 'fresh_quota')
+        self.assertNotIn('request_id', view['advice'])
+
+    def test_unknown_tool_version_stops_at_advice(self):
+        from opena2a.daemon.events import _open, event_view
+        from opena2a.daemon.service import record_playbook_advice
+
+        with self.conn:
+            _open(self.conn, 'quota_limit', 'account', KEY, 'fresh_quota', NOW,
+                  agent='codex', pool='default')
+        event_id = self.conn.execute('SELECT id FROM daemon_events').fetchone()[0]
+        self.assertEqual(record_playbook_advice(self.conn, event_id, now=NOW, tool_versions={}),
+                         'unsupported_version')
+        self.assertEqual(event_view(self.conn, event_id)['advice']['code'], 'unsupported_version')
+
+    def test_continue_claim_is_persisted_before_mail_and_unknown_is_not_replayed(self):
+        from opena2a.daemon.events import DetectionRules, detect_events, event_view
+        from opena2a.daemon.service import advance_401_mail
+
+        session = Session(KEY, 'antigravity', scope=SCOPE, state='idle', live=True, waiting=False,
+                          dispatched=True, screen_known=True, markers=('agy_unauthorized',), tab_key='4' * 64)
+        events = detect_events(self.conn, replace(self.snapshot, sessions=(session,)), (),
+                               now=NOW, rules=DetectionRules())
+        event, = events
+        calls = []
+
+        def send(session, event, nonce):
+            row = self.conn.execute('SELECT request_id, mail_status FROM agy_401_attempts').fetchone()
+            self.assertEqual(tuple(row), (nonce, None))
+            calls.append(nonce)
+            return 'unknown'
+
+        transport = SimpleNamespace(send_401_continue=send)
+        self.assertEqual(advance_401_mail(self.conn, event, session, transport, now=NOW), 'agy_continue_unverified')
+        with closing(open_db(self.path)) as restarted:
+            self.assertEqual(advance_401_mail(restarted, event, session, transport, now=NOW), 'already_claimed')
+            self.assertEqual(event_view(restarted, event.id)['continuation'], 'unknown')
+        self.assertEqual(len(calls), 1)
+
+    def test_account_approval_is_case_specific_audited_and_revocable(self):
+        from opena2a.daemon.events import _open, event_view
+        from opena2a.daemon.service import account_write_status, record_account_authorization
+
+        with self.conn:
+            _open(self.conn, 'quota_limit', 'account', KEY, 'fresh_quota', NOW, agent='grok')
+        event_id = self.conn.execute('SELECT id FROM daemon_events').fetchone()[0]
+        self.assertEqual(account_write_status(self.conn, event_id, 'grok_isolated_run'), 'approval_required')
+        self.assertEqual(record_account_authorization(self.conn, event_id, 'grok_isolated_run', 'approved', NOW),
+                         'approved')
+        self.assertEqual(record_account_authorization(self.conn, event_id, 'grok_isolated_run', 'approved', NOW),
+                         'approved')
+        self.assertEqual(account_write_status(self.conn, event_id, 'grok_isolated_run'), 'approved')
+        self.assertEqual(account_write_status(self.conn, event_id, 'grok_switch'), 'approval_required')
+        self.assertEqual(account_write_status(self.conn, event_id, 'codex_switch'), 'advice_only')
+        self.assertEqual(account_write_status(self.conn, event_id, 'login'), 'human_required')
+        self.assertEqual(record_account_authorization(self.conn, event_id, 'grok_isolated_run', 'revoked', NOW),
+                         'revoked')
+        self.assertEqual(account_write_status(self.conn, event_id, 'grok_isolated_run'), 'revoked')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM daemon_authorizations').fetchone()[0], 2)
+        self.assertEqual(event_view(self.conn, event_id)['authorizations'], {'grok_isolated_run': 'revoked'})
+
     def test_cycle_exception_is_recorded_and_loop_continues(self):
         from opena2a.daemon.service import DaemonConfig, DaemonRules, health, serve
         states = []

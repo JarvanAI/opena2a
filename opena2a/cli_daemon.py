@@ -8,7 +8,7 @@ import sqlite3
 import sys
 from threading import Event
 
-from .daemon.delivery import ack_delivery
+from .daemon.delivery import HumanChannel, ack_delivery
 from .daemon.service import DaemonError, LockBusy, health, load_daemon_config, load_daemon_rules, serve
 from .paths import data_dir, db_path
 from .quota.accounts import AccountError, load_accounts
@@ -27,13 +27,15 @@ def main(argv=None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--once', action='store_true', help='run one observation and collection cycle')
     mode.add_argument('--health', action='store_true', help='read local health without collecting')
+    mode.add_argument('--summary', action='store_true', help='read the latest local Human summary')
     mode.add_argument('--ack', metavar='RECEIPT_ID', help='acknowledge one alert receipt')
     parser.add_argument('--dry-run', action='store_true', help='simulate delivery during a one-cycle run')
     parser.add_argument('--json', action='store_true', help='format health as JSON')
     parser.add_argument('--config', help='private daemon configuration TOML')
     try:
         args = parser.parse_args(argv)
-        if args.dry_run and not args.once or args.json and not args.health or args.config and (args.ack or args.health):
+        if (args.dry_run and not args.once or args.json and not (args.health or args.summary)
+                or args.config and (args.ack or args.health)):
             raise DaemonError('invalid_arguments')
         rules = load_daemon_rules()
         if args.health:
@@ -47,6 +49,18 @@ def main(argv=None) -> int:
                 for source, evidence in payload.get('sources', {}).items():
                     print(source, evidence['status'], evidence['at'])
             return code
+        if args.summary:
+            channel_mode = load_daemon_config(args.config).human_channel if args.config is not None else None
+            summary = HumanChannel(data_dir(), mode=channel_mode or 'file').latest_summary()
+            if summary is None:
+                print('summary_unavailable')
+                return 1
+            if args.json:
+                print(json.dumps(summary))
+            else:
+                print(summary['day'], f'{summary["automatic_completed"]} completed',
+                      f'{summary["ongoing_failures"]} ongoing failures', f'{summary["human_required"]} Human decisions')
+            return 0
         if args.ack:
             if not db_path().is_file():
                 print('unknown_receipt')

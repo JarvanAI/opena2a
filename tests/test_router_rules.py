@@ -76,7 +76,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 3', 'version = "fixture@example.com"', 'field'),
+            ('version = 4', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),

@@ -1,8 +1,12 @@
 from dataclasses import replace
+from contextlib import redirect_stderr
+import io
 import shlex
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from opena2a.__main__ import main
 from opena2a.quota.accounts import Account
 
 from opena2a.router import launch
@@ -23,8 +27,9 @@ class LaunchTests(unittest.TestCase):
         first = launch.launch_argv(spec, worktree='path:/fixture dir', spec_file='/fixture spec', account=AGY)
         self.assertEqual(first[:5], ['orca', 'terminal', 'create', '--worktree', 'path:/fixture dir'])
         self.assertEqual(shlex.split(first[first.index('--command') + 1]),
-                         ['agyw', 'exec', AGY.agyw_profile, '--dangerously-skip-permissions',
-                          '--model', 'fixture model-high'])
+                         ['opena2a', 'agy-launch', '--account', AGY.id,
+                          '--model', 'fixture model-high', '--effort', 'high'])
+        self.assertNotIn(AGY.agyw_profile, repr(first))
         second = launch.launch_argv(
             spec, worktree='path:/fixture dir', spec_file='/fixture spec', terminal='term-fixture', account=AGY,
         )
@@ -34,14 +39,30 @@ class LaunchTests(unittest.TestCase):
 
     def test_launch_template_does_not_leak_private_profile(self):
         spec = launch.launch_for(self.candidate, use_agyw=True)
-        self.assertIn('<agyw-profile>', repr(spec.to_payload()))
-        self.assertIn('--dangerously-skip-permissions', repr(spec.to_payload()))
+        self.assertIn(AGY.id, repr(spec.to_payload()))
+        self.assertIn('opena2a agy-launch', repr(spec.to_payload()))
         self.assertNotIn(AGY.agyw_profile, repr(spec.to_payload()))
         self.assertNotIn(AGY.source_key, repr(spec.to_payload()))
         for account in (replace(AGY, id='<other>'), replace(AGY, agyw_profile='fixture/bad')):
             with self.assertRaises(launch.LaunchError) as caught:
                 launch.launch_argv(spec, worktree='/fixture path', spec_file='/fixture task', account=account)
             self.assertNotIn('fixture', str(caught.exception))
+
+    def test_private_profile_is_resolved_only_by_local_entrypoint(self):
+        with patch('opena2a.router.launch.load_accounts', return_value=[AGY]), patch('os.execvp') as execute:
+            self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'fixture model-high',
+                                   '--effort', 'high']), 0)
+        execute.assert_called_once_with('agyw', ['agyw', 'exec', AGY.agyw_profile,
+            '--dangerously-skip-permissions', '--model', 'fixture model-high', '--effort', 'high'])
+
+    def test_local_entrypoint_rejects_missing_or_unready_account(self):
+        for account in (replace(AGY, id='<other>'), replace(AGY, agyw_profile=None), replace(AGY, agent='codex')):
+            err = io.StringIO()
+            with (patch('opena2a.router.launch.load_accounts', return_value=[account]),
+                  patch('os.execvp') as execute, redirect_stderr(err)):
+                self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'gemini-4-neon']), 2)
+            execute.assert_not_called()
+            self.assertEqual(err.getvalue(), 'launch_profile_unavailable\n')
 
     def test_generic_launch_passes_only_supported_effort(self):
         agy = launch.launch_for(self.candidate, use_agyw=False)

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
+import os
 import re
 import shlex
+import sys
 from typing import TYPE_CHECKING
 
 from ..catalog.inventory import EFFORTS
-from ..quota.accounts import Account, is_account_id, is_agyw_profile
+from ..quota.accounts import Account, AccountError, is_account_id, is_agyw_profile, load_accounts
 
 if TYPE_CHECKING:
     from .recommend import Candidate
@@ -16,6 +19,7 @@ if TYPE_CHECKING:
 _MODEL_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}')
 _TERMINAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 _GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor'})
+_AGY_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 
 
 class LaunchError(ValueError):
@@ -54,7 +58,7 @@ class LaunchSpec:
         steps = []
         if self.method == 'agyw':
             steps = [
-                _isolated_terminal(self, '<worktree>', '<agyw-profile>'),
+                _isolated_terminal(self, '<worktree>'),
                 _terminal_dispatch('<terminal>', '<spec-file>'),
             ]
         elif self.method == 'orca':
@@ -74,8 +78,16 @@ def launch_for(candidate: Candidate, *, use_agyw: bool) -> LaunchSpec:
     return LaunchSpec(method, candidate.agent, candidate.account, candidate.cli_model_id, candidate.effort)
 
 
-def _isolated_terminal(spec: LaunchSpec, worktree: str, profile: str) -> list[str]:
-    command = shlex.join(['agyw', 'exec', profile, '--dangerously-skip-permissions', '--model', spec.cli_model_id])
+def _agy_model_args(model, effort):
+    argv = ['--model', model]
+    if effort in _AGY_EFFORTS:
+        argv.extend(['--effort', effort])
+    return argv
+
+
+def _isolated_terminal(spec: LaunchSpec, worktree: str) -> list[str]:
+    command = shlex.join(['opena2a', 'agy-launch', '--account', spec.account,
+                          *_agy_model_args(spec.cli_model_id, spec.effort)])
     return ['orca', 'terminal', 'create', '--worktree', worktree, '--command', command, '--json']
 
 
@@ -103,7 +115,7 @@ def launch_argv(
         if account is None or not is_agyw_profile(account.agyw_profile):
             raise LaunchError('launch_profile_unavailable')
         if terminal is None:
-            return _isolated_terminal(spec, worktree, account.agyw_profile)
+            return _isolated_terminal(spec, worktree)
         if not _TERMINAL.fullmatch(terminal):
             raise LaunchError('launch_terminal_invalid')
         return _terminal_dispatch(terminal, spec_file)
@@ -112,3 +124,37 @@ def launch_argv(
             raise LaunchError('launch_terminal_invalid')
         return _generic_dispatch(spec, worktree, spec_file)
     raise LaunchError(spec.method)
+
+
+class _LaunchParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise LaunchError('launch_arguments_invalid')
+
+
+def agy_launch_main(argv=None):
+    parser = _LaunchParser(prog='opena2a agy-launch', description='Start an isolated agy process locally.')
+    parser.add_argument('--account', required=True)
+    parser.add_argument('--model', required=True)
+    parser.add_argument('--effort', choices=_AGY_EFFORTS)
+    try:
+        args = parser.parse_args(argv)
+        if not is_account_id(args.account) or not valid_model_id(args.model, allow_space=True):
+            raise LaunchError('launch_arguments_invalid')
+        if not sys.platform.startswith('linux'):
+            raise LaunchError('launch_unverified')
+        account = next((a for a in load_accounts() if a.id == args.account and a.agent == 'antigravity'
+                        and a.tracked), None)
+        if account is None or not is_agyw_profile(account.agyw_profile):
+            raise LaunchError('launch_profile_unavailable')
+        os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
+                          *_agy_model_args(args.model, args.effort)])
+    except LaunchError as error:
+        print(error.code, file=sys.stderr)
+        return 2
+    except AccountError:
+        print('launch_profile_unavailable', file=sys.stderr)
+        return 2
+    except OSError:
+        print('launch_unavailable', file=sys.stderr)
+        return 2
+    return 0

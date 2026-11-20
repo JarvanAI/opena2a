@@ -258,6 +258,32 @@ def test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, *, cw
         raise CheckFailure('Installed daemon help is missing a supported mode.')
 
 
+def _check_playbooks(members, entrypoint, *, cwd, env):
+    resource_dir = 'opena2a/data/playbooks/'
+    source_dir = REPO_ROOT / resource_dir
+    required = {
+        'opena2a/cli_playbook.py',
+        'opena2a/ops/__init__.py',
+        'opena2a/ops/playbooks.py',
+        'opena2a/ops/a2aops.py',
+        'opena2a/data/a2aops/patch.yml',
+        'opena2a/data/a2aops/harness.mjs',
+        resource_dir + 'index.toml',
+        *(resource_dir + path.name for path in source_dir.glob('P-*.md')),
+    }
+    missing = sorted(required - members)
+    if missing:
+        raise CheckFailure('Wheel is missing playbook files: ' + ', '.join(missing))
+
+    def cli(*args):
+        return _run([str(entrypoint), 'playbook', *args, '--json'], cwd=cwd, env=env, timeout=15)
+
+    for row in json.loads(cli('list').stdout)['playbooks']:
+        content = json.loads(cli('show', row['id']).stdout)['body']
+        if content != (source_dir / (row['id'] + '.md')).read_text(encoding='utf-8'):
+            raise CheckFailure(f'Installed playbook {row["id"]} differs from source.')
+
+
 def _free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -461,6 +487,7 @@ def check_package():
         for command in ('recommend', 'report'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
         test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, cwd=temp, env=env)
+        _check_playbooks(members, entrypoint, cwd=temp, env=env)
 
         config_path = _write_fixture(temp)
         server_process, port = _start_installed_server(

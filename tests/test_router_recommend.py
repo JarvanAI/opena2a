@@ -160,6 +160,34 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(last_day['primary']['account'], CODEX.id)
         self.assertFalse(any(warning.startswith('grok_expiry_') for warning in last_day['warnings']))
 
+    def test_paused_account_excluded_until_date(self):
+        self.active('agy-auth', AGY)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-hydrogen', tier='low', pool='gemini'),
+        ]
+        deadline = date(2030, 1, 2)
+        route = self.route(models, [AGY, replace(ULTRA, paused_until=deadline)])
+        self.assertEqual(route['primary']['account'], AGY.id)
+        self.assertEqual(route['primary']['worker']['account'], AGY.id)
+        self.assertNotIn(ULTRA.id, {item['account'] for item in route['fallbacks']})
+        exclusion, = [row for row in route['excluded'] if row['account'] == ULTRA.id]
+        self.assertEqual((exclusion['rule'], exclusion['fact'], exclusion['paused_until']),
+                         ('R-account-paused', 'account_paused', deadline.isoformat()))
+
+    def test_paused_account_returns_on_date(self):
+        self.active('agy-auth', AGY)
+        account = replace(AGY, paused_until=TODAY)
+        model = combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini')
+        route = self.route([model], [account])
+        self.assertEqual(route['primary']['account'], account.id)
+
+        self.usage(account, 'gemini', 100, at='2030-01-01T11:45:00Z')
+        exhausted = self.route([model], [account])
+        self.assertIsNone(exhausted['primary'])
+        exclusion, = [row for row in exhausted['excluded'] if row['account'] == account.id]
+        self.assertEqual((exclusion['rule'], exclusion['fact']), ('R-pool-capacity', 'stale_exhausted'))
+
     def test_daily_prefers_default_and_cheaper_over_higher_tier(self):
         self.active('codex-auth', CODEX)
         self.active('agy-auth', AGY)

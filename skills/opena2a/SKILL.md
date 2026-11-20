@@ -16,7 +16,13 @@ description: >-
 
 At the start of each rootorc turn, run `opena2a daemon --health --json` once. If the service is enabled and the status is `heartbeat_stale`, report that status and the last heartbeat time to the Human. For a pre-enable drill, report the timestamp from a `once` result as the drill time.
 
-Read alerts in your own Orca Run mailbox or terminal reminder. Once you have seen an alert, record its receipt with `opena2a daemon --ack '<receipt-id>'`. Use the existing Orca reporting flow to communicate how you handled the event.
+Read alerts in your Orca Run mailbox. Once you have seen an alert, record its receipt with `opena2a daemon --ack '<receipt-id>'`. Inspect the event and its recommendation with `opena2a events show '<event-id>'`. After verifying the outcome, record it with `opena2a events resolve '<event-id>' --code verified`. Use `events escalate --help` for the available escalation codes.
+
+Read the latest daily Human summary with `opena2a daemon --summary --json`. The service delivers one summary per local date through its configured Human channel. The private alert file receives the summary when a channel has yet to be configured. Items that need a Human decision are reported immediately.
+
+Codex, Grok and agy account changes remain manual for this release. Read the relevant playbook and confirm authorization before operating on an account. If the service-managed DSH session is enabled, a missing or unknown session requires rootorc review before restoration or replacement.
+
+The private daemon configuration can record an account-operation approval or revocation for a specific account-scoped event. Use one `[[account_authorizations]]` entry with its `event_id`, fixed `operation` and `decision` of `approved` or `revoked`. The daemon reads the entries at startup and records them in the event view. Approval does not activate an unavailable operation. Login remains a Human decision.
 
 Both `--health` and `--ack` use the default data directory `~/.local/share/opena2a` under the service's HOME. From an isolated HOME or when inspecting a drill, set `OPENA2A_DATA_DIR` to the absolute data directory used by the service or drill. `--config` selects the TOML file only. Screen-based checks use fixed messages in the visible terminal screen, so a redraw or scroll can hide a message.
 
@@ -42,7 +48,7 @@ The launch script checks the cached activation for Codex and default-HOME agy. R
 
 ### Isolated agy launch
 
-1. Complete startup, login, and directory trust for the isolated HOME in a temporary terminal, then close that terminal. Run the shared script to create the work terminal and confirm the returned handle and readiness in Orca. The script resolves the profile locally and starts agy with permission prompts disabled, matching Orca's native worker startup.
+1. Use `opena2a playbook show P-agyw-launch` to check versions and complete Human startup choices, login and trust for the target directory in a temporary terminal. Close it after setup. Run the shared script to create a fresh work terminal and confirm the returned handle and readiness in Orca. Orca receives the account placeholder. The local `opena2a agy-launch` process resolves the isolated profile from the private account file before starting agyw.
 
    ```sh
    python3 ~/.agents/skills/opena2a/scripts/launch_route.py \

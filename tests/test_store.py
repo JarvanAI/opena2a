@@ -274,6 +274,25 @@ class StoreTests(unittest.TestCase):
             self.assertTrue({'daemon_events', 'daemon_deliveries', 'daemon_session_health'} <= tables)
             self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_p5_migration_preserves_in_flight_p4_receipts(self):
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:6]):
+            with contextlib.closing(open_db()) as conn, conn:
+                conn.execute("""
+                    INSERT INTO daemon_events(id, fingerprint, code, severity, scope, scope_key,
+                        evidence, first_at, last_at)
+                    VALUES ('evt_fixture', 'fingerprint', 'quota_limit', 'rootorc', 'account',
+                        'key', 'fresh_quota', 'now', 'now')
+                """)
+                conn.execute("""
+                    INSERT INTO daemon_deliveries(event_id, recipient_key, receipt_id, mail_status)
+                    VALUES ('evt_fixture', 'recipient', 'receipt_fixture', 'accepted')
+                """)
+        with contextlib.closing(open_db()) as conn:
+            self.assertGreater(conn.execute('PRAGMA user_version').fetchone()[0], 6)
+            row = conn.execute('SELECT stage, receipt_id, mail_status FROM daemon_deliveries').fetchone()
+            self.assertEqual(tuple(row), ('alert', 'receipt_fixture', 'accepted'))
+            self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
+
 
 if __name__ == '__main__':
     unittest.main()

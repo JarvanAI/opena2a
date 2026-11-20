@@ -119,35 +119,29 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0]), {'event_id': self.event.id, 'code': 'confirmation_wait',
                                                'at': START, 'scope': 'session'})
-        with patch('os.replace', side_effect=OSError('invented private path')):
+        with patch('os.open', side_effect=OSError('invented private path')):
             self.assertEqual(channel.notify(replace(self.event, id='evt_' + 'b' * 32), AFTER_15), 'write_failed')
 
-    def test_human_alert_file_is_written_atomically(self):
+    def test_human_alert_file_appends_to_same_private_file(self):
         from opena2a.daemon.delivery import HumanChannel
         channel = HumanChannel(self.root, mode='file')
         self.assertEqual(channel.notify(self.event, START), 'recorded')
-        good = channel.path.read_text()
-        combined = good + 'null\n{"partial"'
+        combined = channel.path.read_text() + 'null\n{"partial"'
         channel.path.write_text(combined)
         next_event = replace(self.event, id='evt_' + 'b' * 32)
-
-        def fail_rename(staging, target):
-            self.assertEqual(target, channel.path)
-            self.assertEqual(target.read_text(), combined)
-            self.assertEqual(staging.parent, target.parent)
-            self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o600)
-            record = json.loads(staging.read_text().splitlines()[-1])
-            self.assertEqual(record['event_id'], next_event.id)
-            raise OSError
-
-        with patch('opena2a.daemon.delivery.os.replace', side_effect=fail_rename) as rename:
-            self.assertEqual(channel.notify(next_event, AFTER_15), 'write_failed')
-            rename.assert_called_once()
-        self.assertEqual(channel.path.read_text(), combined)
-        self.assertFalse(rename.call_args.args[0].exists())
+        original = channel.path.stat()
+        self.assertEqual(stat.S_IMODE(original.st_mode), 0o600)
         self.assertEqual(channel.notify(next_event, AFTER_15), 'recorded')
         self.assertEqual(channel.notify(next_event, AFTER_30), 'recorded')
-        self.assertEqual(channel.path.read_text().count(next_event.id), 1)
+        updated = channel.path.stat()
+        self.assertEqual(updated.st_ino, original.st_ino)
+        self.assertEqual(stat.S_IMODE(updated.st_mode), 0o600)
+        prefix = combined + '\n'
+        content = channel.path.read_text()
+        self.assertTrue(content.startswith(prefix))
+        self.assertEqual(json.loads(content[len(prefix):]),
+                         {'event_id': next_event.id, 'code': 'confirmation_wait',
+                          'at': AFTER_15, 'scope': 'session'})
 
     def test_account_recipients_advance_independently_and_human_notice_is_coalesced(self):
         self.advance(START, (RECIPIENT, SECOND))
@@ -181,6 +175,70 @@ class DeliveryTests(unittest.TestCase):
         result = self.advance(START, ())
         self.assertEqual(result.codes, ('target_unknown',))
         self.assertEqual(self.transport.calls, [])
+
+    def test_protected_coordinator_uses_human_fallback_without_terminal_input(self):
+        from opena2a.daemon.delivery import advance_delivery
+
+        for at in (START, AFTER_15, AFTER_30):
+            advance_delivery(self.conn, self.event, (RECIPIENT,), now=at, transport=self.transport,
+                             notify_only=True)
+        self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'human'])
+
+    def test_human_decision_is_not_delayed_by_rootorc_mail(self):
+        from opena2a.daemon.delivery import advance_delivery
+
+        event = replace(self.event, severity='human')
+        result = advance_delivery(self.conn, event, (RECIPIENT,), now=START,
+                                  transport=self.transport, notify_only=True)
+        self.assertIn('recorded', result.codes)
+        self.assertEqual(sum(call[0] == 'human' for call in self.transport.calls), 1)
+
+    def test_401_continuation_sends_mail_only_to_exact_dispatch(self):
+        from opena2a.daemon import orca
+        from opena2a.daemon.delivery import OrcaTransport
+        from test_daemon_orca import SyntheticRuntime, terminal
+
+        runtime = SyntheticRuntime()
+        sender = dict(terminal('daemon', None), title='opena2a-daemon')
+        runtime.terminals.insert(-1, sender)
+        worker = runtime.terminals[-1]
+        endpoint = orca._endpoint(worker)
+        calls = []
+        coordinator = 'term_owner-1'
+
+        def run(argv, *, timeout):
+            args = argv[1:-3]
+            if args[:2] == ['orchestration', 'run-show']:
+                result = {'run': {'id': 'run-1', 'coordinator_handle': coordinator}}
+            elif args[:2] == ['orchestration', 'send']:
+                calls.append(args)
+                result = {'message': {'id': 'message-test'}}
+            elif args[:2] == ['terminal', 'read']:
+                result = {'terminal': {'handle': args[3], 'source': 'screen', 'status': 'running',
+                                       'truncated': False, 'tail': ['401 Unauthorized'], 'draft': ''}}
+            elif args[:2] == ['orchestration', 'worker-show']:
+                result = json.loads(runtime(argv, timeout=timeout))['result']
+                result['worker'] = {'stage': 'idle'}
+            else:
+                return runtime(argv, timeout=timeout)
+            return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': 'runtime-test'}})
+
+        binding = orca.WorkerBinding('dispatch-test', 'task-test', 'run-1', 'process-worker', endpoint)
+        session = Session(KEY, 'antigravity', owner=RECIPIENT.key, live=True, waiting=False, state='idle',
+                          dispatched=True, binding=binding)
+        cfg = orca.RegistryConfig(None, 'local', 'runtime-test', b'x' * 32)
+        snapshot = RuntimeSnapshot('active', True, SCOPE, registry_config=cfg, runtime_id='runtime-test')
+        event = replace(self.event, code='agy_unauthorized')
+        with patch.object(orca, 'resolve_orca', return_value='/fixture/orca'):
+            transport = OrcaTransport(snapshot, None, runner=run)
+            status = transport.send_401_continue(session, event, '00000000-0000-4000-8000-000000000000')
+            self.assertEqual(status, 'accepted')
+            coordinator = worker['handle']
+            self.assertEqual(transport.send_401_continue(session, event,
+                                                        '00000000-0000-4000-8000-000000000000'), 'unsafe')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][calls[0].index('--to') + 1], 'dispatch:dispatch-test')
+        self.assertEqual(calls[0][calls[0].index('--body') + 1], '继续')
 
     def test_unowned_session_event_is_recorded_not_escalated(self):
         unowned = RuntimeSnapshot('active', True, SCOPE, (

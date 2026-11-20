@@ -1,0 +1,105 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from opena2a.__main__ import main
+
+
+class PackagedPlaybookTests(unittest.TestCase):
+    def test_list_works_without_user_configuration(self):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as empty:
+            with patch.dict('os.environ', {'XDG_CONFIG_HOME': empty, 'XDG_DATA_HOME': empty}):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    status = self.run_cli()
+            self.assertEqual(list(Path(empty).iterdir()), [])
+        self.assertEqual(status, 0)
+        self.assertEqual(err.getvalue(), '')
+        self.assertIsInstance(json.loads(out.getvalue())['playbooks'], list)
+
+    def test_agy_global_handbook_records_each_pending_experiment(self):
+        resource = Path(__file__).parents[1] / 'opena2a/data/playbooks/P-agy-global-switch.md'
+        self.assertTrue(resource.is_file())
+        body = resource.read_text(encoding='utf-8')
+        for heading in ('Experiment 1', 'Experiment 2', 'Experiment 3', 'Experiment 4', 'One-hour observation'):
+            self.assertIn(heading, body)
+        self.assertIn('All five checks remain pending', body)
+
+    @staticmethod
+    def run_cli():
+        try:
+            return main(['playbook', 'list', '--json'])
+        except SystemExit as error:
+            return error.code
+
+
+ENTRY = """[[playbooks]]
+id = "P-codex-switch"
+title = "Codex account recovery"
+operation = "codex_switch"
+file = "P-codex-switch.md"
+versions = { codex = { min = "1.2.9", max = "1.2.11" } }
+"""
+
+
+class PlaybookTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / 'index.toml').write_text(ENTRY, encoding='utf-8')
+        (self.root / 'P-codex-switch.md').write_text('# Recovery\n', encoding='utf-8')
+
+    def cli(self, *args):
+        from opena2a.ops import playbooks
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(playbooks, 'resource_root', return_value=self.root):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = main(['playbook', *args])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_default_list_and_explicit_list_share_index(self):
+        self.assertEqual(self.cli(), self.cli('list'))
+        status, out, err = self.cli('list')
+        self.assertEqual((status, err), (0, ''))
+        self.assertIn('P-codex-switch  Codex account recovery', out)
+        self.assertIn('codex 1.2.9–1.2.11', out)
+        row, = json.loads(self.cli('--json')[1])['playbooks']
+        self.assertEqual(row['id'], 'P-codex-switch')
+        self.assertEqual(row['versions']['codex'], {'min': '1.2.9', 'max': '1.2.11'})
+
+    def test_show_reads_bundled_markdown(self):
+        self.assertEqual(self.cli('show', 'P-codex-switch'), (0, '# Recovery\n', ''))
+        self.assertEqual(
+            json.loads(self.cli('show', 'P-codex-switch', '--json')[1])['body'],
+            '# Recovery\n',
+        )
+
+    def test_unknown_id_uses_fixed_diagnostic(self):
+        self.assertEqual(self.cli('show', 'unknown'), (2, '', 'playbook_unknown\n'))
+
+    def test_invalid_index_fails_closed(self):
+        for source in (
+            ENTRY + ENTRY,
+            ENTRY.replace('file = "P-codex-switch.md"', 'file = "../P-codex-switch.md"'),
+            ENTRY.replace('operation = "codex_switch"', 'operation = "shell"'),
+            ENTRY.replace('min = "1.2.9"', 'min = "1.2.12"'),
+        ):
+            with self.subTest(source=source):
+                (self.root / 'index.toml').write_text(source, encoding='utf-8')
+                self.assertEqual(self.cli(), (2, '', 'playbook_index_invalid\n'))
+
+    def test_version_range_is_closed_and_known(self):
+        from opena2a.ops.playbooks import load_playbooks
+
+        playbook = load_playbooks(self.root)['P-codex-switch']
+        for version in ('1.2.9', '1.2.10', '1.2.11'):
+            self.assertTrue(playbook.supports({'codex': version}))
+        for version in ('1.2.8', '1.2.12', '1.2.10-dev', ''):
+            self.assertFalse(playbook.supports({'codex': version}))
+        self.assertFalse(playbook.supports({}))

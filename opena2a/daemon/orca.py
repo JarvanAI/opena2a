@@ -1,6 +1,6 @@
 """Project local Orca observations into bounded, privacy-safe evidence."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -25,6 +25,7 @@ _AUTH = re.compile(r'Authentication failed\. Please (?:log|sign) in again\.')
 _MARKERS = {
     'antigravity': {
         'agy_unauthorized': re.compile(r'(?:Error: )?401 Unauthorized(?: from https://cloudcode-pa\.googleapis\.com(?:/[^\s]+)?)?'),
+        'agy_eligibility_failed': re.compile(r'(?:Error: )?Eligibility check failed\b[^\r\n]*loadCodeAssist[^\r\n]*:\s*EOF\.?'),
         'agy_quota_limit': re.compile(r'Individual quota reached[.!]?\s+Resets in\s+[0-9]+[hmds](?:\s+[0-9]+[hmds])*[.!]?'),
     },
 }
@@ -68,6 +69,15 @@ class Recipient:
     endpoint: Endpoint | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True, repr=False)
+class WorkerBinding:
+    dispatch: str
+    task: str
+    run: str
+    process: str
+    endpoint: Endpoint
+
+
 @dataclass(frozen=True)
 class Session:
     key: str
@@ -88,6 +98,8 @@ class Session:
     absent: bool = False
     expected: bool = False
     dispatched: bool = False
+    tab_key: str | None = field(default=None, repr=False)
+    binding: WorkerBinding | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -465,7 +477,8 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
                           and endpoint.last_output_at >= started_at)
     if not done and endpoint is not None and (
         current_stop_screen or (not stopped and (_wait(observed) is True or (
-            current_output and state in ('running', 'start_unknown', 'turn_start_unobserved')
+            current_output and (state in ('running', 'start_unknown', 'turn_start_unobserved')
+                                or endpoint.agent == 'antigravity' and state in ('idle', 'stalled'))
         )))
     ):
         markers, screen_known, agy_chrome_only = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
@@ -484,6 +497,8 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
         stop_reason=stop, done=done, markers=markers, screen_known=screen_known, waiting=_wait(observed),
         started_at=started_at, last_progress_at=last_progress_at, state=state,
         expected=registered and live is True, dispatched=handle not in coordinators,
+        binding=WorkerBinding(dispatch, task, run, incarnation, endpoint)
+        if registered and handle not in coordinators and live is True else None,
     ), endpoint
 
 
@@ -491,7 +506,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
     """Read one configured runtime. Raw handles live only on the delivery adapter's recipients."""
     reader = RuntimeReader(registry_config, runner, registry_config.secret)
     codes, sessions = set(), []
-    owners, endpoints = {}, {}
+    owners, endpoints, tab_keys = {}, {}, {}
     positive = False
     census_complete = False
     try:
@@ -524,6 +539,8 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
             if not _same_endpoint(expected, actual):
                 raise CommandError('orca_endpoint_changed')
             endpoints[actual.handle] = actual
+            if _identifier(listed.get('tabId')):
+                tab_keys[actual.handle] = reader.key('tab', reader.runtime_id, actual.workspace, listed['tabId'])
             positive |= actual.connected and actual.agent is not None
             if cursor:
                 cursor.terminal_offset += 1
@@ -568,9 +585,10 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                                        coordinators=coordinator_handles)
             if observed is not None:
                 session, endpoint = observed
-                sessions.append(session)
                 if endpoint:
                     dispatch_endpoints.add(endpoint.handle)
+                    session = replace(session, tab_key=tab_keys.get(endpoint.handle))
+                sessions.append(session)
         for endpoint in endpoints.values():
             if endpoint.handle in dispatch_endpoints and endpoint.handle not in endpoint_owners:
                 continue
@@ -585,6 +603,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 last_progress_at=endpoint.last_output_at,
                 expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
                 state=states.get(endpoint.handle),
+                tab_key=tab_keys.get(endpoint.handle),
             ))
         reader.fence()
     except CommandError as error:
@@ -605,6 +624,24 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
     return RuntimeSnapshot(activity, complete, reader.key('runtime') if reader.runtime_id else None,
                            tuple(sessions), tuple(sorted(codes)), tuple(owners.values()) if routing_ready else (),
                            registry_config, reader.runtime_id, routing_ready)
+
+
+def resume_action(*, original, current, switch_verified, interactive, git_checked, composer_ready, mail):
+    """Return the next recovery step from structured Orca and mail evidence."""
+    if current is None or original.key != current.key or original.scope != current.scope:
+        return 'manual_review'
+    if not original.dispatched or not current.dispatched:
+        return 'notify_only'
+    if interactive is False and current.live is False:
+        return 'redispatch_review'
+    if (interactive is not True or switch_verified is not True or git_checked is not True
+            or current.done or current.live is not True or current.waiting is not False):
+        return 'manual_review'
+    if mail == 'failed':
+        return 'terminal_once' if composer_ready is True else 'manual_review'
+    return {'unattempted': 'mail_continue', 'accepted': 'check_progress', 'progressing': 'resumed'}.get(
+        mail, 'manual_review',
+    )
 
 
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:

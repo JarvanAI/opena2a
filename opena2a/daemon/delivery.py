@@ -1,11 +1,12 @@
 """Advance the receipt-driven delivery ladder through narrowly scoped adapters."""
 
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
@@ -14,13 +15,14 @@ from ..quota.model import PERIODS, POOLS, valid_percent
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..timeutil import format_utc, utc_now
 from .orca import (
-    RuntimeReader, _endpoint, _identifier, _object, _registry_owners, _same_endpoint,
+    RuntimeReader, _activity, _endpoint, _identifier, _object, _registry_owners, _same_endpoint, _wait,
     match_screen, read_directory,
 )
 
 _RECEIPT = re.compile(r'receipt_[a-f0-9]{32}')
 _EVENT = re.compile(r'evt_[a-f0-9]{32}')
 _CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+_NONCE = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 _RECIPIENT_KEY = re.compile(r'[a-f0-9]{64}')
 _TITLE = 'OpenA2A runtime alert'
 _SENDER_TITLE = 'opena2a-daemon'
@@ -29,6 +31,7 @@ _MAIL_STATES = ('accepted', 'unknown', 'unreachable', *_SENDER_STATES)
 _NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
 _READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
                   'claude': {'❯'}, 'antigravity': {'›'}}
+_STAGES = ('alert', 'escalation', 'resolution')
 
 
 @dataclass(frozen=True)
@@ -58,30 +61,44 @@ def ack_delivery(conn, receipt_id, *, now) -> AckResult:
 
 
 def _open_event(conn, event):
-    row = conn.execute('SELECT closed_at, human_at FROM daemon_events WHERE id = ?', (event.id,)).fetchone()
-    return row if row and row['closed_at'] is None else None
+    stage = event.delivery_stage
+    if stage not in _STAGES:
+        return None
+    if stage == 'alert':
+        return conn.execute("""
+            SELECT human_at FROM daemon_events
+            WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
+        """, (event.id,)).fetchone()
+    return conn.execute(f"""
+        SELECT {stage}_human_at AS human_at FROM daemon_events
+        WHERE id = ? AND {stage}_code = ? AND {stage}_delivered_at IS NULL
+    """, (event.id, event.disposition_code)).fetchone()
 
 
 def _delivery(conn, event, key):
-    return conn.execute('SELECT * FROM daemon_deliveries WHERE event_id = ? AND recipient_key = ?',
-                        (event.id, key)).fetchone()
+    return conn.execute('SELECT * FROM daemon_deliveries WHERE event_id = ? AND stage = ? AND recipient_key = ?',
+                        (event.id, event.delivery_stage, key)).fetchone()
 
 
 def _claim(conn, event, key, stage, now):
     column = {'mail': 'mail_at', 'nudge': 'nudge_at'}[stage]
+    conn.execute('BEGIN IMMEDIATE')
     with conn:
+        if _open_event(conn, event) is None:
+            return False
         return bool(conn.execute(f"""
             UPDATE daemon_deliveries SET {column} = ?
-            WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL AND human_at IS NULL AND {column} IS NULL
-              AND EXISTS (SELECT 1 FROM daemon_events WHERE id = ? AND closed_at IS NULL)
-        """, (now, event.id, key, event.id)).rowcount)
+            WHERE event_id = ? AND stage = ? AND recipient_key = ?
+                AND ack_at IS NULL AND human_at IS NULL AND {column} IS NULL
+        """, (now, event.id, event.delivery_stage, key)).rowcount)
 
 
 def _record(conn, event, key, stage, status):
     column = {'mail': 'mail_status', 'nudge': 'nudge_status'}[stage]
     with conn:
-        conn.execute(f'UPDATE daemon_deliveries SET {column} = ? WHERE event_id = ? AND recipient_key = ?',
-                     (status, event.id, key))
+        conn.execute(f"""
+            UPDATE daemon_deliveries SET {column} = ? WHERE event_id = ? AND stage = ? AND recipient_key = ?
+        """, (status, event.id, event.delivery_stage, key))
 
 
 def _human(conn, event, transport, now, key=None):
@@ -94,13 +111,15 @@ def _human(conn, event, transport, now, key=None):
             return 'acknowledged'
     result = 'recorded' if current['human_at'] else transport.notify_human(event, now)
     if result in ('recorded', 'desktop_unavailable'):
+        stage = event.delivery_stage
+        column = 'human_at' if stage == 'alert' else f'{stage}_human_at'
         with conn:
-            conn.execute('UPDATE daemon_events SET human_at = coalesce(human_at, ?) WHERE id = ?', (now, event.id))
+            conn.execute(f'UPDATE daemon_events SET {column} = coalesce({column}, ?) WHERE id = ?', (now, event.id))
             if key is not None:
                 conn.execute("""
                     UPDATE daemon_deliveries SET human_at = coalesce(human_at, ?)
-                    WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL
-                """, (now, event.id, key))
+                    WHERE event_id = ? AND stage = ? AND recipient_key = ? AND ack_at IS NULL
+                """, (now, event.id, stage, key))
     return result if result in ('recorded', 'desktop_unavailable', 'write_failed') else 'write_failed'
 
 
@@ -108,34 +127,88 @@ def _elapsed(now, then, timeout):
     return utc_now(now) - utc_now(then) > timedelta(minutes=timeout)
 
 
-def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) -> DeliveryResult:
+def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False, notify_only=False,
+                     disposition_recipients=None) -> DeliveryResult:
     now = format_utc(now)
-    current = _open_event(conn, event)
-    if current is None or event.severity == 'automatic':
-        return DeliveryResult()
     recipients = tuple(dict.fromkeys(r for r in recipients if _valid(_RECIPIENT_KEY, r.key)))
-    if not recipients and event.scope == 'session' and event.owner is None:
+    codes = list(_advance_stage(conn, event, recipients, now, transport, dry_run, notify_only).codes)
+    if dry_run:
+        return DeliveryResult(tuple(codes))
+    if disposition_recipients is not None:
+        recipients = tuple(dict.fromkeys(r for r in disposition_recipients if _valid(_RECIPIENT_KEY, r.key)))
+    row = conn.execute("""
+        SELECT escalation_code, resolution_code FROM daemon_events WHERE id = ?
+    """, (event.id,)).fetchone()
+    if row is not None:
+        for stage in _STAGES[1:]:
+            code = row[f'{stage}_code']
+            if code is None:
+                continue
+            notice = replace(event, delivery_stage=stage, disposition_code=code)
+            codes.extend(_advance_stage(conn, notice, recipients, now, transport, False, notify_only).codes)
+            _complete_stage(conn, notice, now)
+    return DeliveryResult(tuple(codes))
+
+
+def _complete_stage(conn, event, now):
+    stage = event.delivery_stage
+    with conn:
+        conn.execute(f"""
+            UPDATE daemon_events SET {stage}_delivered_at = ?
+            WHERE id = ? AND {stage}_delivered_at IS NULL
+                AND ({stage}_human_at IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
+                ))
+                AND NOT EXISTS (
+                    SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
+                        AND ack_at IS NULL AND human_at IS NULL
+                )
+        """, (now, event.id, stage, stage))
+
+
+def _advance_stage(conn, event, recipients, now, transport, dry_run, notify_only):
+    current = _open_event(conn, event)
+    if current is None or (event.severity == 'automatic' and event.delivery_stage == 'alert'):
+        return DeliveryResult()
+    human_now = notify_only and (event.severity == 'human' or event.disposition_code == 'human_required')
+    if not recipients and event.scope == 'session' and event.owner is None and not human_now:
         return DeliveryResult(('owner_unknown',))
     if dry_run:
         return DeliveryResult(('simulated_mail',) * len(recipients) or (
             'simulated_human' if transport.targets_known else 'target_unknown',
         ))
-    if not recipients:
-        if not transport.targets_known:
-            return DeliveryResult(('target_unknown',))
-        if current['human_at']:
-            return DeliveryResult()
-        return DeliveryResult((_human(conn, event, transport, now),))
-
     codes = []
+    if human_now and not current['human_at']:
+        codes.append(_human(conn, event, transport, now))
+        current = _open_event(conn, event)
+        if current is None:
+            return DeliveryResult(tuple(codes))
+    if not recipients and not transport.targets_known:
+        return DeliveryResult(tuple(codes) or ('target_unknown',))
+    if event.delivery_stage != 'alert' and transport.targets_known:
+        seen = {r.key for r in recipients}
+        for row in conn.execute("""
+            SELECT recipient_key FROM daemon_deliveries
+            WHERE event_id = ? AND stage = ? AND ack_at IS NULL AND human_at IS NULL
+        """, (event.id, event.delivery_stage)).fetchall():
+            if row['recipient_key'] not in seen:
+                codes.append(_human(conn, event, transport, now, row['recipient_key']))
+    if not recipients:
+        if not codes and not current['human_at']:
+            codes.append(_human(conn, event, transport, now))
+        return DeliveryResult(tuple(codes))
+
     wait_minutes = getattr(transport, 'wait_minutes', 15)
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        if _open_event(conn, event) is None:
+            return DeliveryResult()
+        conn.executemany("""
+            INSERT OR IGNORE INTO daemon_deliveries(event_id, stage, recipient_key, receipt_id)
+            VALUES (?, ?, ?, ?)
+        """, ((event.id, event.delivery_stage, r.key, 'receipt_' + uuid4().hex) for r in recipients))
     for recipient in recipients:
         key = recipient.key
-        with conn:
-            conn.execute("""
-                INSERT OR IGNORE INTO daemon_deliveries(event_id, recipient_key, receipt_id)
-                SELECT id, ?, ? FROM daemon_events WHERE id = ? AND closed_at IS NULL
-            """, (key, 'receipt_' + uuid4().hex, event.id))
         row = _delivery(conn, event, key)
         if row is None or row['ack_at'] is not None or row['human_at'] is not None:
             continue
@@ -157,6 +230,9 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) 
             codes.append(_human(conn, event, transport, now, key))
             continue
         if row['mail_status'] != 'orca_sender_missing' and not _elapsed(now, row['mail_at'], wait_minutes):
+            continue
+        if notify_only:
+            codes.append(_human(conn, event, transport, now, key))
             continue
         if row['mail_status'] in (None, 'unknown') and transport.status(recipient, event, receipt) == 'accepted':
             _record(conn, event, key, 'mail', 'accepted')
@@ -202,33 +278,83 @@ class HumanChannel:
     def notify(self, event, now):
         if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code):
             return 'write_failed'
+        record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
+                  'scope': event.scope if event.scope in ('account', 'session', 'local') else 'local'}
+        if event.delivery_stage != 'alert':
+            if event.delivery_stage not in _STAGES or not _valid(_CODE, event.disposition_code):
+                return 'write_failed'
+            record.update(stage=event.delivery_stage, disposition=event.disposition_code)
+        if is_account_id(event.account):
+            record['account'] = event.account
+        return self._publish(record, _TITLE, event.id)
+
+    def summary(self, record):
+        if not _valid_summary(record):
+            return 'write_failed'
+        message = (f'{record["automatic_completed"]} completed, {record["ongoing_failures"]} ongoing failures, '
+                   f'{record["human_required"]} Human decisions')
+        return self._publish(record, 'OpenA2A daily runtime summary', message)
+
+    def latest_summary(self):
         try:
-            try:
-                content = self.path.read_text(encoding='utf-8')
-            except FileNotFoundError:
-                content = ''
-            for line in content.splitlines():
-                try:
-                    existing = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if isinstance(existing, dict) and existing.get('event_id') == event.id:
+            content = self.path.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            return None
+        return next((item for item in _records(reversed(content.splitlines())) if _valid_summary(item)), None)
+
+    def _publish(self, record, title, message):
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(self.path, 'a+', encoding='utf-8',
+                      opener=lambda path, flags: os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)) as handle:
+                fd = handle.fileno()
+                if os.name == 'posix' and stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+                    os.fchmod(fd, 0o600)
+                handle.seek(0)
+                content = handle.read()
+                key = _record_key(record)
+                if any(_record_key(existing) == key for existing in _records(content.splitlines())):
                     return 'recorded'
-            if content and not content.endswith('\n'):
-                content += '\n'
-            record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
-                      'scope': event.scope if event.scope in ('account', 'session', 'local') else 'local'}
-            if is_account_id(event.account):
-                record['account'] = event.account
-            atomic_private_text(self.path, content + json.dumps(record) + '\n')
+                separator = '\n' if content and not content.endswith('\n') else ''
+                handle.write(separator + json.dumps(record) + '\n')
+                handle.flush()
+                os.fsync(fd)
         except (OSError, ValueError, AttributeError, RecursionError):
             return 'write_failed'
         if self.mode == 'auto' and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
             try:
-                self.runner(['notify-send', _TITLE, event.id], timeout=5)
+                self.runner(['notify-send', title, message], timeout=5)
             except (CommandError, OSError):
                 return 'desktop_unavailable'
         return 'recorded'
+
+
+def _records(lines):
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def _record_key(record):
+    if record.get('type') == 'daily_summary':
+        return ('daily_summary', record.get('day'))
+    return ('alert', record.get('event_id'), record.get('stage', 'alert'))
+
+
+def _valid_summary(record):
+    counts = ('automatic_completed', 'ongoing_failures', 'human_required')
+    if set(record) != {'type', 'day', 'at', *counts} or record['type'] != 'daily_summary':
+        return False
+    try:
+        if date.fromisoformat(record['day']).isoformat() != record['day'] or format_utc(record['at']) != record['at']:
+            return False
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return all(type(record[key]) is int and record[key] >= 0 for key in counts)
 
 
 def _body(event, receipt, *, detail=False):
@@ -236,6 +362,10 @@ def _body(event, receipt, *, detail=False):
         raise CommandError('delivery_invalid')
     scope = event.account if is_account_id(event.account) else 'session' if event.scope == 'session' else 'local'
     body = f'OpenA2A {event.code} {event.id} {scope} receipt {receipt}'
+    if event.delivery_stage != 'alert':
+        if event.delivery_stage not in _STAGES or not _valid(_CODE, event.disposition_code):
+            raise CommandError('delivery_invalid')
+        body += f' {event.delivery_stage} {event.disposition_code}'
     if (detail and event.code == 'unused_quota_at_reset' and valid_percent(event.unused_points)
             and event.resets_at and event.pool in POOLS and event.period in PERIODS):
         remaining = max(0, round((utc_now(event.resets_at) - utc_now(event.last_at)).total_seconds() / 60))
@@ -345,6 +475,58 @@ class OrcaTransport:
                 return error.code
             if error.code in ORCA_MAIL_REJECTIONS:
                 return 'orca_sender_rejected'
+        return 'unknown'
+
+    def send_401_continue(self, session, event, nonce):
+        binding = session.binding
+        if (binding is None or not session.dispatched or session.live is not True or session.waiting is not False
+                or session.state not in ('idle', 'stalled') or session.agent != 'antigravity'
+                or event.code != 'agy_unauthorized' or event.scope != 'session' or event.scope_key != session.key
+                or not _valid(_EVENT, event.id) or not _valid(_NONCE, nonce)
+                or not self.targets_known or self.reader is None):
+            return 'unsafe'
+        reader = self.reader
+        expected = binding.endpoint
+        try:
+            reader.fence()
+            run = _object(reader.query('orchestration', 'run-show', '--id', binding.run, '--full').get('run'))
+            if (run.get('id') != binding.run or not _identifier(run.get('coordinator_handle'))
+                    or run['coordinator_handle'] == expected.handle):
+                return 'unsafe'
+            proof = reader.query('orchestration', 'worker-show', '--dispatch', binding.dispatch, '--full')
+            dispatch, observation = _object(proof.get('dispatch')), _object(proof.get('observation'))
+            current = _endpoint(_object(proof.get('terminal')))
+            ids = tuple(dispatch.get(field) for field in ('id', 'taskId', 'runId', 'processIncarnation', 'assigneeHandle'))
+            if (ids != (binding.dispatch, binding.task, binding.run, binding.process, expected.handle)
+                    or not _same_endpoint(current, expected) or current.agent != 'antigravity'
+                    or not current.connected or observation.get('exactWorker') is not True
+                    or _wait(observation) is not False or current.waiting is not False
+                    or _activity(_object(proof.get('worker', {})).get('stage')) not in ('idle', 'stalled')):
+                return 'unsafe'
+            screen = _object(reader.query('terminal', 'read', '--terminal', current.handle, '--screen',
+                                          '--limit', '80').get('terminal'))
+            tail = screen.get('tail')
+            if (screen.get('handle') != current.handle or screen.get('source') != 'screen'
+                    or screen.get('status') != 'running' or screen.get('truncated') is not False
+                    or screen.get('limited') is True or screen.get('draft', 'unknown') not in ('', None)
+                    or not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
+                    or match_screen('antigravity', tail, waiting=True) != ('agy_unauthorized',)):
+                return 'unsafe'
+            actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', current.handle).get('terminal')))
+            if not _same_endpoint(current, actual) or not actual.connected or actual.waiting is not False:
+                return 'unsafe'
+            sender = self._sender()
+            result = reader.query(
+                'orchestration', 'send', '--type', 'status', '--to', 'dispatch:' + binding.dispatch,
+                '--from', sender, '--subject', 'OpenA2A agy continuation', '--body', '继续',
+                '--payload', json.dumps({'eventId': event.id}), '--retry-request', nonce, '--full',
+            )
+            message = result.get('message')
+            if isinstance(message, dict) and _identifier(message.get('id')):
+                return 'accepted'
+        except CommandError as error:
+            if error.code in _SENDER_STATES or error.code in ORCA_MAIL_REJECTIONS:
+                return 'unreachable'
         return 'unknown'
 
     def send_nudge(self, recipient, event, receipt):
