@@ -2,6 +2,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -202,6 +203,51 @@ class ServiceTests(unittest.TestCase):
         summary = next(row for row in rows if row.get('type') == 'daily_summary')
         self.assertEqual(summary['human_required'], 1)
         self.assertEqual(summary['automatic_completed'], 0)
+
+    def test_daemon_uses_configured_feishu_transport(self):
+        from opena2a.daemon.events import _open
+        from opena2a.daemon.service import DaemonRules, load_daemon_config, serve
+
+        config = self.root / 'daemon.toml'
+        config.write_text('human_channel = "feishu"\ntransport = "lark-cli"\n')
+        config.chmod(0o600)
+        secrets = self.root / 'secrets.env'
+        secrets.write_text('FEISHU_USER_OPEN_ID=fixture-recipient\n')
+        secrets.chmod(0o600)
+        with closing(open_db(self.root / 'opena2a.sqlite')) as conn, conn:
+            _open(conn, 'reset_card_available', 'local', KEY, 'verified_reset_credit', NOW, severity='human')
+
+        observed = []
+
+        def command(argv, *, timeout):
+            self.assertTrue(argv[:3] == ['lark-cli', 'im', '+messages-send'], 'unexpected daemon command')
+            self.assertEqual(timeout, 60)
+            observed.append('summary' if argv[8].startswith('daily_summary ') else 'alert')
+            return '{"ok":true,"data":{"message_id":"fixture-message"}}'
+
+        with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),
+              patch('opena2a.daemon.service.observe_runtime', return_value=self.snapshot),
+              patch('http.client.HTTPSConnection', side_effect=AssertionError('unexpected webhook')),
+              patch('opena2a.runner.subprocess.Popen', side_effect=AssertionError('unexpected real subprocess'))):
+            settings = load_daemon_config(config)
+            options = dict(root=self.root, config=settings, rules=DaemonRules(), quota_rules=self.quota, accounts=[],
+                           runner=command, clock=lambda: NOW, once=True)
+            serve(**options, dry_run=True)
+            self.assertEqual(observed, [])
+            result = serve(**options)
+        self.assertEqual(observed, ['alert', 'summary'])
+        self.assertEqual(result['delivery'], ['recorded'])
+        self.assertNotIn('human_channel_feishu_failed', result['degraded'])
+
+    def test_daemon_rejects_unknown_feishu_transport(self):
+        from opena2a.daemon.service import DaemonError, load_daemon_config
+
+        config = self.root / 'daemon.toml'
+        config.touch(mode=0o600)
+        for value in ('"invalid"', 'true', '[]'):
+            config.write_text(f'human_channel = "feishu"\ntransport = {value}\n')
+            with self.assertRaisesRegex(DaemonError, '^config_invalid$'):
+                load_daemon_config(config)
 
     def test_known_playbook_records_one_anonymous_manual_recommendation(self):
         from opena2a.daemon.events import _open, event_view

@@ -129,7 +129,16 @@ Store the service configuration in `~/.config/opena2a/daemon.toml` with mode `06
 
 The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` with mode `0600`. Set `human_channel = "file"` to use the file alone. The default `"auto"` also tries `notify-send` when `DISPLAY` or `WAYLAND_DISPLAY` and a desktop notification session are available.
 
-To send Human alerts and the daily summary to a Feishu group, add a custom bot to the group and set `human_channel = "feishu"` in `daemon.toml`. Store the bot's HTTPS webhook as `FEISHU_WEBHOOK_URL` in `~/.config/opena2a/secrets.env` with mode `0600`. If signature verification is enabled for the bot, set `FEISHU_SECRET` in the same file. Use `KEY=value` syntax for both entries.
+To receive Human alerts and the daily summary as Feishu direct messages, configure bot access for `lark-cli` under the service account and make sure `lark-cli` is on the service's `PATH`. Use these settings in `daemon.toml`.
+
+```toml
+human_channel = "feishu"
+transport = "lark-cli"
+```
+
+Set `FEISHU_USER_OPEN_ID` to the recipient's Feishu open ID in `~/.config/opena2a/secrets.env`. Use `KEY=value` syntax and mode `0600` for this file.
+
+For a Feishu group, add a custom bot to the group and use `transport = "webhook"` with the same `human_channel` setting. Webhook is the default Feishu transport when `transport` is omitted. Set `FEISHU_WEBHOOK_URL` to the bot's HTTPS webhook in `secrets.env`. If the bot uses signature verification, set `FEISHU_SECRET` there as well.
 
 Feishu alerts contain a scope or account placeholder, event codes, and an acknowledgement command with its receipt. Session alerts and `opena2a events show` also include available Orca dispatch IDs, task IDs, terminal handles, and task titles that pass the privacy checks. Daily summaries contain aggregate counts and remain available through `opena2a daemon --summary`. If Feishu delivery fails, the service records `human_channel_feishu_failed` and falls back to the private Human alerts file.
 
