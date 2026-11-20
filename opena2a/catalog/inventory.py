@@ -7,11 +7,11 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import tomllib
 from typing import Any, Callable, NamedTuple
 
-from .aa import format_utc
+from .. import runner
+from ..timeutil import format_utc
 
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 EFFORT_ORDER = {effort: idx for idx, effort in enumerate(EFFORTS)}
@@ -145,25 +145,9 @@ def static_models(agent: str) -> list[CliModel]:
 def run_command(argv: list[str]) -> str:
     """Run a read-only CLI command with 30s timeout and DEVNULL stdin; never leak stdout in errors."""
     try:
-        result = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding='utf-8',
-            errors='replace',
-            timeout=COMMAND_TIMEOUT,
-            check=False,
-        )
-    except FileNotFoundError:
-        raise InventoryError('not_installed') from None
-    except subprocess.TimeoutExpired:
-        raise InventoryError('timeout') from None
-    except OSError:
-        raise InventoryError('os_error') from None
-    if result.returncode != 0:
-        raise InventoryError(f'exit_{result.returncode}')
-    return result.stdout
+        return runner.run_command(argv, timeout=COMMAND_TIMEOUT)
+    except runner.CommandError as err:
+        raise InventoryError(err.code) from None
 
 
 def _read_codex_cache(cache_path: Path) -> tuple[str | None, list[CliModel]]:

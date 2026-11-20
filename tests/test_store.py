@@ -175,6 +175,33 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(read_secret('K_SINGLE_HASH'), 'val#4')
             self.assertIsNone(read_secret('K_EMPTY'))
 
+    def test_migration_2_creates_tables(self):
+        conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
+        tables = {row['name'] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({'quota_runs', 'quota_observations', 'reset_credits', 'cache_stats'}.issubset(tables))
+
+    def test_v1_db_upgrades_and_keeps_data(self):
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:1]):
+            conn = open_db()
+            conn.execute(
+                'INSERT INTO aa_snapshots (fetched_at, ii_version, model_count) VALUES (?, ?, ?)',
+                ('2026-11-19T00:00:00Z', 5, 1),
+            )
+            conn.commit()
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 1)
+            conn.close()
+        conn = open_db()
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
+        self.assertEqual(conn.execute('SELECT COUNT(*) FROM aa_snapshots').fetchone()[0], 1)
+        conn.execute("INSERT INTO quota_runs (source, started_at, ok) VALUES ('orca', '2026-11-20T00:00:00Z', 1)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO quota_observations VALUES (1, '<a>', 'codex', 'default', 'daily', 1.0, NULL, 'x')"
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

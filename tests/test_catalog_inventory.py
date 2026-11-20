@@ -105,13 +105,13 @@ class CatalogInventoryTests(unittest.TestCase):
         self.assertEqual({m.model for m in dsh}, {'deepseek-flash', 'deepseek-v4-pro'})
 
     def test_run_command_error_mapping_and_no_stdout_leak(self):
-        with patch('opena2a.catalog.inventory.subprocess.run', side_effect=FileNotFoundError):
+        with patch('opena2a.runner.subprocess.run', side_effect=FileNotFoundError):
             with self.assertRaises(InventoryError) as ctx:
                 run_command(['missing-cli'])
             self.assertEqual(ctx.exception.code, 'not_installed')
 
         with patch(
-            'opena2a.catalog.inventory.subprocess.run',
+            'opena2a.runner.subprocess.run',
             side_effect=subprocess.TimeoutExpired(['slow'], 30),
         ):
             with self.assertRaises(InventoryError) as ctx:
@@ -119,7 +119,7 @@ class CatalogInventoryTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 'timeout')
 
         completed = subprocess.CompletedProcess(['bad'], 7, stdout='SECRET_STDOUT', stderr='err')
-        with patch('opena2a.catalog.inventory.subprocess.run', return_value=completed):
+        with patch('opena2a.runner.subprocess.run', return_value=completed):
             with self.assertRaises(InventoryError) as ctx:
                 run_command(['bad'])
             self.assertEqual(ctx.exception.code, 'exit_7')
