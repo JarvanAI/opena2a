@@ -968,21 +968,35 @@ reset_drop_points = 1.0
 
 P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（0010 §6、§8、§9、§11–13，JAR-33、JAR-39 的 Skill 部分、JAR-40 的前提与到期日）。以第八至十三节合并后的接口为基线，冲突处以任务 15 和现有代码为准。
 
-- `recommend` 在 CLI 里一次现算，用 P1 目录、P2 SQLite 缓存和本机 TOML。只写本次决策，不调用模型、外部命令、网络、采集器或 `quota show`。`report` 也只读缓存、写结果。P4 接手常驻采集，本期无服务或 MCP（第一节的总路线把 MCP 交付列在 P9）。
-- 新鲜度复用 `QuotaRules.max_age_minutes`（默认 10 分钟）。额度读数过期只标 `stale`，重置已过标 `reset_passed`。这两种读数仍可显示，不能当作当前剩余量、当前撞限或猛蹬的证据。已核实的认证失效、当前窗口撞限和规则禁止项是硬过滤。P2 的通用来源失败或无数据无法证明认证失效。
-- 第八节的隐私要求继续适用。stdout、stderr、SQLite 的账号字段只用占位符。真实 profile、来源身份、路径、原始工具输出、Human 建议原文、会话内容一律不写进推荐、结果或报错。私有数值只在本机使用，真实额度数字和 AA 原始数据不进仓库。测试用手写夹具，邮箱只用 `example.com`。实跑输出与报告放在 `~/.local/share/opena2a/dogfood/p3-recommend/`（目录 0700、文件 0600）。
-- 规则、标签、Human 建议和账号以人维护的 TOML 为准。规则带编号、版本、依据、前提和可选有效期，前提变化只提示复核。Human 建议由 rootorc 在私有 `advice.toml` 记成有编号的条目，按第 11 节走批准流程才会变成可执行规则。推荐至多引用明确关联的建议编号，既不解释自由文本，也不把建议原文写入决策。
-- 计划里的草案默认值和涉及使用行为的选项列在第十八节「待 rootorc 决定」。本期验收统一跑 `python -m unittest discover -s tests -v`、`python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`。
+- `recommend` 在 CLI 里一次现算。输入是 P1 目录、P2 SQLite 缓存和本机 TOML，写入只有本次决策。禁止调用模型、外部命令、网络、采集器或 `quota show`。
+- `report` 在 start 和 finish 两个阶段都按 D8 检查缓存。`needs_refresh` 为真时先跑一次 P2 全来源采集，再取读数。`--cached` 跳过刷新。刷新失败时照常写结果并给出警告，受影响的窗口不参与容量估算。
+- P4 交付常驻采集和服务。MCP 列在第一节的 P9 路线中。
+- 新鲜度复用 `QuotaRules.max_age_minutes`，默认 10 分钟。额度读数过期标 `stale`，重置已过标 `reset_passed`。两者仍可显示，均不能作为当前剩余量、撞限或猛蹬的证据。
+- 硬过滤包括已核实的认证失效、当前窗口撞限和规则禁止项。P2 的通用来源失败或无数据无法证明认证失效。
+- 第八节的隐私要求继续适用。
+  - stdout、stderr、SQLite 的账号字段只用占位符。
+  - 真实 profile、来源身份、路径、原始工具输出、Human 建议原文和会话内容一律不写进推荐、结果或报错。
+  - 私有数值只在本机使用。真实额度数字和 AA 原始数据不进仓库。
+  - 测试用手写夹具。邮箱只用 `example.com`。
+  - 实跑输出与报告放在 `~/.local/share/opena2a/dogfood/p3-recommend/`。目录权限为 0700，文件权限为 0600。
+- 规则、标签、Human 建议和账号以人维护的 TOML 为准。
+  - 规则带编号、版本、依据、前提和可选有效期。前提变化时提示复核。
+  - rootorc 在私有 `advice.toml` 里为 Human 的建议编号。建议按第 11 节批准后才能变成可执行规则。
+  - 推荐至多引用明确关联的建议编号。自由文本留在建议文件，原文不写入决策。
+- 第十八节记录 rootorc 已批准的 D1–D8。本期验收命令如下。
+  - `python -m unittest discover -s tests -v`
+  - `python tests/check_package.py`
+  - `python scripts/privacy_scan.py --all`
 
 ## 十五、P3 审查重点
 
 下面五类风险由实机审查确认，任务里的夹具测试不覆盖这些现场条件。记录观察结果和影响范围，证据放在私有区。
 
-1. **查完到启动之间有人在另一个 worktree 切了账号**。观察 Codex/Grok 的缓存时间和实际激活账号是否一致。账号身份拿不准时停止派活，由调用方核对后重新推荐，避免把已选账号和实际消耗记反。
-2. **旧库升级时正好有另一个进程打开 SQLite**。用 P2 私有库副本同时运行升级与只读查询，核对 WAL、文件权限、失败恢复和旧数据可读性。检查首次查询的迁移耗时，并在已有缓存、数百组合和正常样本量的副本上测热运行，记录用时。
-3. **同一个额度池被 P3 之外的会话或共用账号使用者消耗**。人工核对一轮安静使用和一轮共用的池读数，确认即使只记录了一个 report，也只能说明这段时间池用掉多少。P7 以前的样本都应显示归属置信度有限。
-4. **agy 首次引导和同名目录信任**。用获准的测试 profile 在临时终端完成主题、数据使用和目录信任引导，再关掉临时终端。换到目标 worktree 复核仍能开工、不会卡在确认提示里，并核对 Orca 启动回执和本机日志的可见范围。
-5. **P1 清单与本机套餐、CLI 版本或 Orca 启动能力错位**。核对 Pro 上实际不存在的组合、Cursor 旧套餐的两个池、Grok/DSH 的启动方式和 effort 传参。在已选主机确认生成的命令能用，剩余不可启动的候选要有原因。记录 Grok 到期日归属仍待 Human 确认。
+1. **查完到启动之间有人在另一个 worktree 切了账号**。核对 Codex/Grok 的缓存观测时间和实际激活账号。身份拿不准时先停下派活。调用方核对后重新推荐，以免把选用账号和实际消耗记反。
+2. **旧库升级时有另一个进程打开 SQLite**。用 P2 私有库副本同时运行升级和只读查询。核对 WAL、文件权限、失败恢复和旧数据可读性。分别记录首次迁移和热运行的用时。热运行使用已有缓存、数百个组合和正常样本量的副本。
+3. **P3 以外的会话或共用账号使用者消耗同一个池**。人工核对一轮安静使用和一轮共用的池读数。只有一个 report 时，读数仍只反映整池用量变化。P7 以前的样本都应显示归属置信度有限。
+4. **agy 首次引导和同名目录信任**。在临时终端用获准的测试 profile 完成主题、数据使用和目录信任引导。关闭临时终端。到目标 worktree 确认能开工且没有确认提示阻塞。核对 Orca 启动回执和本机日志的可见范围。
+5. **P1 清单与本机套餐、CLI 版本或 Orca 启动能力错位**。核对 Pro 不支持的组合、Cursor 旧套餐的两个池、Grok/DSH 的启动方式和 effort 传参。在目标主机验证命令。仍不可启动的候选要写明原因。Grok 到期日的账号归属仍待 Human 确认。
 
 ## 十六、P3 文件结构
 
@@ -1007,9 +1021,17 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 **接口**
 
 - 依赖 `open_db(path: Path | None = None) -> sqlite3.Connection`、`load_accounts(path: Path | None = None) -> list[Account]`、`_save_run(conn, source: str, now: str, parsed: ParseResult, error: str | None) -> None` 及 `ParseResult.active: dict[str, str]`。保持 P2 `collect_quota` 现有签名和额度归属策略。
-- `Account` 末尾加 `agyw_profile: str | None = field(default=None, repr=False)`。只接受 `agent="antigravity"` 且符合本机 agyw 命名约束的 profile 名，拒绝控制字符和以 `-` 开头的值，且不同账号不能共用 profile。它与来源映射 `agy_account` 分开。沿用现有可选 `expires: date | None`，Grok 示例改成注释的示例日期，避免复制时误把未确认的日期绑定到账号。
-- `latest_active(conn, accounts: list[Account], now: str, max_age_minutes: int = 10) -> dict[str, ActiveAccount]`。Codex、Grok、agy 按各自来源 `codex-auth`、`grok-switch`、`agy-auth` 取最新一轮。值含 `account: str | None`、`observed_at: str | None`、`status: str`（`known`、`stale` 或 `unknown`）。同一时刻用 `quota_runs.id` 决定最新；账号未配置、停跟踪、归属冲突或最新尝试失败且没有激活证据时返回 `unknown`。
-- 迁移 4 追加 `quota_active_accounts(run_id, agent, account)`（主键 `run_id, agent`，外键到 `quota_runs`）、`decisions(route_id, created_at, role, task_kind, rules_version, payload)`（主键 `route_id`），以及 `outcomes(route_id, target_role, candidate_id, account, pool, started_at, finished_at, status, human_rating, start_windows, end_windows)`（主键 `route_id, target_role`、外键到 `decisions`、索引 `account, pool, started_at`）。任务 18 约定结果和读数的字段。
+- `Account` 末尾加 `agyw_profile: str | None = field(default=None, repr=False)`。仅 `agent="antigravity"` 可填，且须符合本机 agyw 命名约束。
+  - 拒绝控制字符和以 `-` 开头的值。不同账号不能共用 profile。
+  - `agyw_profile` 与来源映射 `agy_account` 分开。
+  - 沿用可选的 `expires: date | None`。Grok 示例日期写成注释，以免复制时绑定到未经确认的账号。
+- `latest_active(conn, accounts: list[Account], now: str, max_age_minutes: int = 10) -> dict[str, ActiveAccount]` 读取各来源最新一轮。Codex、Grok、agy 分别对应 `codex-auth`、`grok-switch`、`agy-auth`。
+  - 值含 `account: str | None`、`observed_at: str | None` 和 `status: str`。状态取 `known`、`stale` 或 `unknown`。
+  - 同时刻用 `quota_runs.id` 判断最新。账号未配置、停止跟踪、归属冲突或最新尝试失败且无激活证据时返回 `unknown`。
+- 迁移 4 追加三张表。任务 18 约定结果和读数的字段。
+  - `quota_active_accounts(run_id, agent, account)`。主键 `run_id, agent`，外键到 `quota_runs`。
+  - `decisions(route_id, created_at, role, task_kind, rules_version, payload)`。主键 `route_id`。
+  - `outcomes(route_id, target_role, candidate_id, account, pool, started_at, finished_at, status, human_rating, start_windows, end_windows)`。主键 `route_id, target_role`，外键到 `decisions`，索引为 `account, pool, started_at`。
 
 - [ ] **步骤 1：写会失败的测试**
   - `test_migration_4_adds_routing_tables_and_keeps_p2_data`：从版本 3 升到 4，原有额度和来源警告可读，没有历史激活账号被推断。
@@ -1017,7 +1039,11 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
   - `test_active_snapshot_survives_no_data_and_ignores_orca_inference`：来源能确认身份却没有用量时仍有激活证据。Orca 的转述、非激活账号更晚的额度和单条旧日志均不能替代。
   - `test_active_snapshot_latest_attempt_wins`：最新一轮未知、失败或多个 agy 被标激活时，结果 `unknown`，旧账号不复活；只有观测老化时保留占位符并标 `stale`。
 - [ ] **步骤 2：运行** `python -m unittest discover -s tests -p 'test_quota_*.py' -v` 和 `python -m unittest discover -s tests -p 'test_store.py' -v`，先确认新断言失败。
-- [ ] **步骤 3：实现**。迁移在拿到写锁后重新读取库版本，防止多个进程重复升级。只在现有 P2 采集事务中保存各切换来源自己确认的账号，额度 `no_data` 和身份未知独立。处理 agy 多个激活标记时，禁止取最后一个。旧库或仅刷新 Orca 的库第一次没有激活证据，由调用方决定是否发起一次 P2 全来源刷新。
+- [ ] **步骤 3：实现**。
+  - 拿到迁移写锁后重读库版本，防止多个进程重复升级。
+  - 在 P2 采集的现有事务中写入切换来源自己确认的账号。额度 `no_data` 与身份未知独立处理。
+  - agy 有多个激活标记时，按归属冲突处理。
+  - 旧库或仅刷新过 Orca 的库初次查询没有激活证据。调用方可单独发起 P2 全来源刷新。
 - [ ] **步骤 4：复跑步骤 2**，预期通过。
 - [ ] **步骤 5：提交** `feat: retain active quota accounts and add routing storage`。
 
@@ -1027,18 +1053,30 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 
 **接口**
 
-- `load_route_rules(path: Path | None = None) -> RouteRules`，返回 `version`、编号与前提元数据、角色允许的 Agent/档位、模型偏好、用途池、worker 顺序、到期提醒和额度态度阈值。默认读包内规则。字段类型、规则引用和组合 ID 校验失败时只抛固定 `RouteRulesError.code`。
-- `load_advice_ids(path: Path | None = None) -> frozenset[str]`，默认读私有 `config_dir()/advice.toml`，缺文件为空；只解析有编号的 `[[advice]]`，将关联规则的存在性用于复核提示。TOML 中的建议内容、作者和证据不返回、不入库。
-- `account_rule(account: Account, today: date, rules: RouteRules) -> tuple[str | None, tuple[str, ...]]`，给出硬过滤规则编号和警告代码。Grok 无日期返回 `grok_expiry_unknown:<placeholder>`，仍可用。按 P2 的本地日历日显示到期日，生效边界和提前几天提醒见第十八节。
-- 依赖现有 `Account.expires` 和 P1 的组合键 `(agent, model, effort)`、标签状态、`specialty`、`is_default`。TOML 的任务类型用稳定的枚举值（科研 `research`、前沿 `frontier`、3D `3d`，日常 `design`、`review` 等），从显式参数匹配。普通资料调研用日常 `investigation`，未知值报输入错误，避免把日常调研误归科研。
+- `load_route_rules(path: Path | None = None) -> RouteRules` 默认读包内规则。返回 `version`、编号与前提元数据、角色允许的 Agent/档位、模型偏好、用途池、worker 顺序、到期提醒和额度态度阈值。字段类型、规则引用和组合 ID 校验失败时只抛固定 `RouteRulesError.code`。
+- `load_advice_ids(path: Path | None = None) -> frozenset[str]` 默认读私有 `config_dir()/advice.toml`。缺文件时返回空集合。只解析有编号的 `[[advice]]`，检查规则关联的建议编号是否存在。建议原文、作者和证据留在 TOML 中。
+- `account_rule(account: Account, today: date, rules: RouteRules) -> tuple[str | None, tuple[str, ...]]` 返回硬过滤规则编号和警告码。Grok 无日期时返回 `grok_expiry_unknown:<placeholder>`，仍可用。按 P2 的本地日历日显示到期日。生效边界和提醒期见 D5。
+- 依赖 `Account.expires` 和 P1 的组合键 `(agent, model, effort)`、标签状态、`specialty`、`is_default`。
+- 用显式参数匹配 TOML 中的任务枚举。入池类型包括科研 `research`、前沿 `frontier`、3D `3d`。日常类型包括 `design`、`review`，普通资料调研用 `investigation`。未知值报输入错误，以免误把日常调研归到科研。
 
 **规则初值**
 
 - `R-rootorc-claude` 固定 rootorc 为 Claude。无可用 Claude 时返回无候选和原因。
-- `R-daily-medium` 日常 suborc 在 Codex Sol 与 agy Neon 的中、高档中选。保留 Neon high 默认；先满足用途，档位相同的日常替代组合按可用的 P1 每任务成本、默认 effort 和稳定键决胜。无法确定成本时标明缺数据。规则禁止项、模型级禁用和拐点优先，P3 复用 P1 分档结果。
-- `R-super-pool` 只有科研、前沿、3D 等入池用途才能选 Astra 和 Carbon。超高档的默认是 Codex Astra xhigh 或 agy Neon xhigh，Carbon 还须命中 `R-specialty` 的专长条件且账号支持，Pro 上不选 Carbon。仅在用途明确允许时考虑 `discouraged` 组合，如 Neon xhigh。额度宽松本身不改变用途限制。超高档用尽后的降级方式见第十八节。`R-agy-no-orchestrator` 禁用全部 agy Orchestrator 模式。
-- `R-worker-order` 优先 Grok，其次 Cursor（CLI 名 `cursor-agent`，目录和 Orca id 为 `cursor`），再考虑 Codex Luna、Gemini Hydrogen 和 DSH。额度充足时可提示调用方提前选弱模型，具体触发见第十八节。旧套餐 Cursor Models 池内 Grok 4.7 优先于 Composer 2.5，后者没有 AA 评测时按具名规则选入，仍核对清单、标签和池。suborc 另配 worker，两者各自列出组合、池和理由。
-- `R-grok-expiry` 的前提是该激活账号仍在订阅期。两个账号中哪一个约在 2026-12-20 到期待 Human 核实，日期放私有 `accounts.toml` 的相应条目。过期排除，到期前提示复核。规则文件只写前提和阈值。
+- `R-daily-medium` 从 Codex Sol 与 agy Neon 的中、高档中选日常 suborc。保留 Neon high 默认。
+  - 先过滤规则禁止项、模型级禁用和拐点。档位沿用 P1。
+  - 用途满足且档位相同时，按 P1 可用的每任务成本、默认 effort 和稳定键排序。成本未知时标明缺数据。
+- `R-super-pool` 只在科研、前沿、3D 等入池任务中考虑 Astra 和 Carbon。超高档默认是 Codex Astra xhigh 或 agy Neon xhigh。
+  - Carbon 还须命中 `R-specialty` 的专长条件。只在支持 Carbon 的账号推荐，Pro 不支持。
+  - 仅在用途明确允许时考虑 `discouraged` 组合，如 Neon xhigh。额度宽松本身不改变用途限制。
+  - 超高档全部不可用时按 D7 给空主荐、排除理由和降档提示。调用方决定是否降档。
+- `R-agy-no-orchestrator` 禁用全部 agy Orchestrator 模式。
+- `R-worker-order` 优先 Grok，其次 Cursor，再考虑 Codex Luna、Gemini Hydrogen 和 DSH。Cursor 的 CLI 名是 `cursor-agent`，目录和 Orca id 为 `cursor`。
+  - 额度充足时按 D4 提示调用方可提前选弱模型。
+  - 旧套餐 Cursor Models 池内优先 Grok 4.7，再选 Composer 2.5。Composer 2.5 缺 AA 评测时可按具名规则选入，仍须核对清单、标签和池。
+  - suborc 另配 worker。两者各自列出组合、池和理由。
+- `R-grok-expiry` 的前提是该激活账号仍在订阅期。到期前提示复核，过期排除。
+  - 约在 2026-12-20 到期的账号由 Human 确认。日期填入私有 `accounts.toml` 的相应条目。
+  - 规则文件只写前提和阈值。
 
 - [ ] **步骤 1：写会失败的测试**
   - `test_shipped_rules_keep_confirmed_role_and_pool_order`：载入内置规则后检查 Claude 固定、Sol/Neon 偏好、三类入池任务、Orchestrator 禁止和 worker 顺序。
@@ -1056,27 +1094,45 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 
 **接口**
 
-- `save_decision(conn, result: Recommendation, now: str, rules_version: int) -> None`。按任务 20 的输出白名单持久化，每次成功计算（含没有候选）生成一个 `route_id`，写入后才返回。候选有稳定的 `candidate_id`，由该次决策内的序号产生。
-- `record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow]) -> ReportReceipt` 与 `record_finish(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], status: str, human_rating: str | None = None) -> ReportReceipt`。`status` 取 `completed`、`failed` 或 `cancelled`，Human 评价用有限枚举，草案为 `positive`、`neutral`、`negative`。凭回执输出 `route_id`、`candidate_id`、`phase`、状态和固定警告码。
-- `load_task_deltas(conn, account: str, pool: str, since: str, now: str) -> list[TaskDelta]`，返回按周期归属、通过验证的百分点差及状态。`estimate_capacity(rows: list[QuotaRow], deltas: list[TaskDelta], rules: RouteRules, now: str) -> PoolCapacity`，每个 `(account, pool)` 各算一次，返回 `tasks_remaining: float | None`、`quality`、逐周期样本数与估计、限制窗口和警告。
-- 依赖任务 16 的表和 `latest_quota(conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10) -> list[QuotaRow]`。`start_windows` 和 `end_windows` 是白名单 JSON，每周期只记 `period`、`used_percent`、`observed_at`、`resets_at`、`source`、`flags`，只截取实际候选的账号和池。无读数也能记录结果，窗口列表为空。
+- `save_decision(conn, result: Recommendation, now: str, rules_version: int) -> None` 按任务 20 的白名单持久化。每次成功计算都生成一个 `route_id`，包括没有候选的情况。先入库再返回。`candidate_id` 由该次决策内的序号产生。
+- `record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow]) -> ReportReceipt` 记录派活。
+- `record_finish(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], status: str, human_rating: str | None = None) -> ReportReceipt` 记录结束。
+  - `status` 取 `completed`、`failed` 或 `cancelled`。Human 评价草案为 `positive`、`neutral`、`negative`。
+  - 回执包含 `route_id`、`candidate_id`、`phase`、状态和固定警告码。任务 20 合并刷新警告，即使刷新失败而没有任何窗口读数也能给出警告。
+- `load_task_deltas(conn, account: str, pool: str, since: str, now: str) -> list[TaskDelta]` 返回通过验证的百分点差、所属周期和状态。
+- `estimate_capacity(rows: list[QuotaRow], deltas: list[TaskDelta], rules: RouteRules, now: str) -> PoolCapacity` 按 `(account, pool)` 计算。返回 `tasks_remaining: float | None`、`quality`、逐周期样本数与估计、限制窗口和警告。
+- 依赖任务 16 的表和 `latest_quota(conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10) -> list[QuotaRow]`。任务 20 按 D8 采集后传入快照。受刷新失败影响的读数带 `refresh_failed` 标记。
+- `start_windows` 和 `end_windows` 只保留实际所选账号和池的读数。每个周期的 JSON 白名单为 `period`、`used_percent`、`observed_at`、`resets_at`、`source`、`flags`。没有读数时也写结果，窗口列表为空。
 
 **实现要点**
 
-1. 调用方确认实际选择后，在下达派活前 `report --phase start`，完成后在 `report --phase finish` 前取适时的 P2 读数。每个 `route_id` 的主角色和配套 worker 各可以落一条结果。同一角色反复尝试时为新尝试另取 route，避免覆写最初派活。重复提交同一阶段视为幂等，冲突的选择或终态返回错误。事务内校验所选组合属于该次决策、同角色只有一条、起止顺序正确。并行写入争用要有明确回执。
-2. 样本只用完成状态且起止可比的周期。两端都新鲜、同账号池与周期、同来源、同一未跨重置的窗口。结束观测须晚于起始观测且不早于派活时间。缺重置时间、跨重置、旧缓存、同一个观测、来源变化、用量不增，均保留结果而不计入分母。两端重置时刻在 P2 `reset_match_minutes` 容差内且均晚于结束观测才视为可比。
-3. P3 以已记录的派活识别重叠。比较同账号同池的报告区间以及起止读数覆盖的区间。任一重叠样本排除，仍在运行的同池任务算重叠，后录入的同池派活也可使先前样本失效，读时复算。期间未经过 report 的其他会话无法识别，所有有效样本都标 `shared_pool_unattributed`，解释为池用量变化的近似。P7 有会话归属后再复核估算方法。
-4. 草案从最近 30 天每周期至少 3 个通过验证的正增量取中位数。该周期可做任务数等于当前剩余百分点除以中位数。多窗口取最紧的那个。任一已知窗口证据不足时，整池写 `tasks_remaining=null`，仍显示有估计的窗口及 `insufficient_samples`，避免把周额度的估计当成 5 小时额度。资料只有单一周期、但规则预期还有其他周期时同样显示未知，预期周期按套餐规则维护，Codex 不假定每种套餐都有 5 小时窗口。新鲜窗口实测已用 100% 时直接判撞限。无样本、重置已过或只有旧数据时都不拿百分比跨池排名。
+1. **记录实际派活**。调用方确认选择后，在派活前运行 `report --phase start`，任务结束后运行 `report --phase finish`。两个阶段均由任务 20 按 D8 检查是否需要刷新，再读取窗口。刷新失败时保留可见的旧读数和失败标记，结果仍入库。
+   - 每个 `route_id` 的主角色和配套 worker 各可写一条结果。同一角色再次派活时另取 route，以保留最初记录。
+   - 事务内校验候选属于该决策、同角色只有一条且起止有序。相同重试保留原记录。选择或终态有冲突时返回错误。并行写入争用要有明确回执。
+2. **校验样本**。只使用已完成任务中起止可比的周期。
+   - 两端须新鲜、属于同一账号池和周期、来自同一来源。结束观测必须晚于起始观测，且不早于派活时间。
+   - 两端重置时刻须在 P2 `reset_match_minutes` 容差内，并且都晚于结束观测。
+   - 缺重置时间、跨重置、旧缓存、读数未更新、来源变化或用量未增加时，保留结果，周期不计入估算。任一端带 `refresh_failed` 的窗口也排除。
+3. **排除重叠（D2）**。比较同账号同池的报告区间，以及起止读数覆盖的区间。任一区间重叠即排除样本。仍在运行的同池任务也参与比较。
+   - 后录入的同池派活可能使先前样本失效，读取时复算。
+   - `report` 无法识别未记录的使用。有效样本统一标 `shared_pool_unattributed`，表示它只近似反映池用量变化。P7 有会话归属后再复核方法。
+4. **估算容量（D1）**。每个周期从最近 30 天取样本。至少有 3 个有效的正增量时取中位数。用当前剩余百分点除以中位数，得到该周期还够做几次。整池取最紧的窗口。
+   - 任一预期窗口缺数据或证据不足时，整池写 `tasks_remaining=null`。仍显示可估的窗口，并标 `insufficient_samples`，避免拿周额度代替 5 小时额度。按套餐维护预期周期，Codex 的 5 小时窗口视套餐而定。
+   - 新鲜窗口实测已用 100% 时直接判撞限。缺样本、重置已过或只有旧读数时，剩余百分比不得用于跨池排序。
 
 - [ ] **步骤 1：写会失败的测试**
   - `test_report_fallback_and_paired_worker_have_independent_readings`：按实际选用的 fallback 和配套 worker 捕获各自池的起止，不沿用主荐的池。
   - `test_report_retries_keep_original_samples_and_reject_conflicts`：相同重试保留原记录，换候选、未开始就完成或改终态报错。
-  - `test_task_delta_skips_uncertain_windows`：测试旧样本、同观测、不同来源、重置变化、用量下降和未完成状态。
+  - `test_task_delta_skips_uncertain_windows`：覆盖旧样本、同观测、不同来源、重置变化、用量下降和未完成状态。
+  - `test_refresh_failure_keeps_outcome_but_skips_affected_window`：开始或结束一端带 `refresh_failed` 时，保留结果和原读数，受影响周期不计入样本。同一次报告里的可比周期仍可计入。
   - `test_later_report_invalidates_overlapping_sample`：同池已完成样本遇后来记录的重叠即失效，不同账号或池仍有效。
   - `test_capacity_uses_task_delta_and_tightest_window`：编造池 A 剩 90 点、一次 50 点，池 B 剩 30 点、一次 5 点，B 可做更多；5 小时与周两者取更紧的估计。
   - `test_capacity_unknown_when_samples_or_expected_windows_missing`：返回未知、保留局部证据和样本数，新鲜撞限可以独立识别。
 - [ ] **步骤 2：运行** `python -m unittest discover -s tests -p 'test_router_records.py' -v` 和 `python -m unittest discover -s tests -p 'test_router_capacity.py' -v`，预期失败。
-- [ ] **步骤 3：实现**。按账号、池、时间批量加载候选的近期结果，同一池只算一次。比例只在分母为正时计算，排名用原值，显示可取一位小数。决策写入和报告写入均使用参数化 SQL、单次短事务。
+- [ ] **步骤 3：实现**。
+  - 按账号、池和时间批量加载近期结果。同一池只算一次。
+  - 只在分母为正时计算比例。排名用原值。显示可取一位小数。
+  - 决策和报告均使用参数化 SQL。每次写入用一个短事务。
 - [ ] **步骤 4：复跑步骤 2**，预期通过。
 - [ ] **步骤 5：提交** `feat: record routing outcomes and estimate task capacity`。
 
@@ -1087,19 +1143,46 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 **接口**
 
 - `recommend(conn, request: RouteRequest, *, accounts: list[Account], rules: RouteRules, quota_rules: QuotaRules, catalog: Catalog, now: str, today: date) -> Recommendation`。请求含 `role`、`task_kind` 和可选的 `specialty`。返回任务 20 定义的结构。此函数只读，任务 20 持久化。调用方用一次时钟读数算 UTC `now` 和本地 `today`。
-- `launch_for(candidate: Candidate, *, use_agyw: bool) -> LaunchSpec`，值仅含启动方式和已知组合的参数或占位符。`launch_argv(spec: LaunchSpec, *, worktree: str, spec_file: str, terminal: str | None = None, account: Account | None = None) -> list[str]`，由 Skill 的本机调用逻辑在执行前解析相应步骤。正常路径返回派活 argv，agyw 路径没有 `terminal` 时返回建终端 argv，有 `terminal` 时返回派活 argv。两步均校验候选与所选账号一致。
-- 依赖 P1 `build_catalog(conn, *, labels: LabelSet, mapping: list[dict[str, Any]], rules: TierRules, today: date, include_unmapped: bool = False) -> Catalog` 的 `rows`；P2 `latest_quota`、`latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]`、`load_quota_rules(path: Path | None = None) -> QuotaRules`、`load_samples(conn, account: str, pool: str, period: str, since: str, source: str, resets_at: str | None = None) -> list[tuple[str, float]]`、`forecast(samples: list[tuple[str, float]], resets_at: str | None, now: str, rules: QuotaRules, period: str | None = None) -> Forecast`；以及任务 16 的 `latest_active`、任务 17 的规则和任务 18 的池容量接口。
+- `launch_for(candidate: Candidate, *, use_agyw: bool) -> LaunchSpec` 只返回启动方式和已知组合的参数或占位符。
+- `launch_argv(spec: LaunchSpec, *, worktree: str, spec_file: str, terminal: str | None = None, account: Account | None = None) -> list[str]` 由 Skill 在本机执行前调用。
+  - 通用路径返回派活 argv。agyw 路径未传 `terminal` 时返回建终端 argv，传了时返回派活 argv。
+  - 每一步都校验候选与所选账号一致。
+- P1 依赖 `build_catalog(conn, *, labels: LabelSet, mapping: list[dict[str, Any]], rules: TierRules, today: date, include_unmapped: bool = False) -> Catalog` 的 `rows`。
+- P2 依赖接口如下。
+  - `latest_quota` 和 `latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]`
+  - `load_quota_rules(path: Path | None = None) -> QuotaRules`
+  - `load_samples(conn, account: str, pool: str, period: str, since: str, source: str, resets_at: str | None = None) -> list[tuple[str, float]]`
+  - `forecast(samples: list[tuple[str, float]], resets_at: str | None, now: str, rules: QuotaRules, period: str | None = None) -> Forecast`
+- P3 依赖任务 16 的 `latest_active`、任务 17 的规则和任务 18 的池容量接口。
 
 **实现要点**
 
-1. 将目录组合与配置账号相连。Codex、Grok 只允许缓存中确认的激活账号，身份 `unknown` 时不给启动候选，不能从额度、配置顺序或激活记录缺失推定。身份老化标 `stale`。agy 可用已知激活账号，也可用配置了 `agyw_profile` 的其他账号；激活身份未知时只有独立 profile 可绑定身份。缺 profile 的非激活账号给排除理由。P1 的目录和 P2 的池对应分开维护，agy Pro 的 Argon 稳定绑定 P2 的 `argon` 池，即使没有读数也不借用 `gemini` 池。其他套餐未确认独立池时用目录映射，并在审查中核对。
-2. 硬过滤先于排序。先应用账号到期、激活身份、明确不可用、撞限、模型池和禁止规则。再按角色与用途做排序。日常 suborc 主要比较估计可做任务数，未知证据的排序见第十八节。额度态度作用在角色允许的档位内，日常优先 Sol/Neon，额度紧时在满足用途的候选里选够用的较低档。worker 保留 Grok、Cursor、其他的顺序，共用和边际费用可作为同一组的理由，弱模型提前的建议由调用方处理。组合内部使用 P1 默认 effort 和可用的每任务成本，最终用稳定键破平。同一池以及共用池的两个角色要标出共享，整池容量只算一次。
-3. 用 `load_samples` 与 `forecast` 计算当前候选池的预测，复用任务 15 的同源、同窗口和近期无消耗逻辑。`exhausts_before_reset` 提示准备备选，`lasts_to_reset` 给出预计作废量作为猛蹬的辅助证据。旧读数上的预测随读数一起标旧，不能推动档位或推荐顺序。选 `save`（省着用）、`normal`（正常）或 `push`（猛蹬）时，主要用容量和窗口事实。新鲜且仍有效的多张重置卡只作为额度充足时的输入。预测状态自己不让主荐翻转，不切全局账号、不消耗重置卡、不自动开 `/fast` 或并行。条件满足时输出用到的证据和 `/fast` 提示。
-4. Orca 通用启动带 `--agent`、`--model`，有独立档位参数且本机支持时带 `--effort`，另用 `--worktree` 和 `--spec-file`。对 agy 使用 P1 的 `cli_model_id` 携带模型档位。非激活 agy 用两步模板。第一步 `orca terminal create --worktree <worktree> --command 'agyw exec <agyw-profile> --model <cli-model-id>' --json`，第二步 `orca orchestration worker-start --terminal <handle> --spec-file <spec-file>`。`--terminal` 模式省去 `--agent`、`--model`、`--effort` 和 `--worktree`。模型在建终端时传入。该流程按 2026-11-20 实测路径设计。首次引导和目录信任由 Human 或调用方事先在临时终端完成，关掉临时终端后再派活。
-5. 模板里的 `<agyw-profile>` 仅由本机按账号占位符从 `accounts.toml` 解析。用 argv 和 `shlex.join` 构造 Linux Orca 的 `--command`，原始 profile 值和含它的命令均不得回显、入库或进入报告。调用方确认目标终端及派活回执。若有候选但本机没有已验证的启动方式，则返回 `launch_unverified` 说明，按第十八节约定处理。固定的 rootorc 由现有 Orca rootorc 会话承接，输出角色建议，避免把它交给 worker-start。
+1. **组合、账号和池**。将目录组合与配置账号相连。
+   - Codex、Grok 只允许缓存确认的激活账号。身份 `unknown` 时不给启动候选。额度和配置顺序不能替代缺失的激活记录。旧激活证据标 `stale`，由调用方核对。
+   - agy 可用已知激活账号，也可用配置了 `agyw_profile` 的其他账号。激活身份未知时只有独立 profile 能绑定身份。非激活账号缺 profile 时给出排除理由。
+   - 目录组合与 P2 池的对应关系分开维护。agy Pro 的 Argon 一律查 P2 的 `argon` 池，缺读数时也不借用 `gemini`。其他套餐未确认独立池时用目录映射，并在审查中核对。
+2. **过滤和排序**。先应用到期、激活身份、明确不可用、撞限、模型池和禁止规则。再按角色与用途排序。
+   - 日常 suborc 主要比较估计可做任务数。未知证据按 D3 排序。日常优先 Sol/Neon，额度紧时在允许档位中选满足用途的较低档。
+   - worker 保留 Grok、Cursor、其他的顺序。共用和边际费用可作组内理由。弱模型提前由调用方决定。
+   - 组合内部用 P1 的默认 effort 和可用的每任务成本，最后以稳定键破平。两个角色用同一池或共用池时标出共享。整池容量只算一次。
+3. **预测和额度态度**。
+   - 用 `load_samples`、`forecast` 算候选池的预测。复用任务 15 的同源、同窗口和近期无消耗逻辑。
+   - `exhausts_before_reset` 提示准备备选。`lasts_to_reset` 显示预计作废量，供判断是否猛蹬。旧预测随读数标旧。预测变化不改变主荐、顺序或档位。
+   - `save`（省着用）、`normal`（正常）和 `push`（猛蹬）采用 D4 的初值。仅在额度充足时考虑新鲜且有效的多张重置卡。
+   - 条件满足时输出证据和 `/fast` 提示。全局换账号、使用重置卡、打开 `/fast` 或并行均由调用方决定。
+4. **启动模板**。
+   - Orca 通用启动传 `--agent`、`--model`、`--worktree` 和 `--spec-file`。本机支持独立档位时传 `--effort`。agy 用 P1 的 `cli_model_id` 携带模型档位。
+   - 非激活 agy 按 2026-11-20 实测路径分两步启动。
+     1. 建终端并传模型。`orca terminal create --worktree <worktree> --command 'agyw exec <agyw-profile> --model <cli-model-id>' --json`
+     2. 在已有终端派活。`orca orchestration worker-start --terminal <handle> --spec-file <spec-file>`。此模式省去 `--agent`、`--model`、`--effort` 和 `--worktree`。
+   - Human 或调用方先在临时终端完成首次引导和目录信任。关闭临时终端后再派活。
+5. **本机执行（D6）**。
+   - 按账号占位符从私有 `accounts.toml` 解析 `<agyw-profile>`。用 argv 和 `shlex.join` 构造 Linux Orca 的 `--command`。真实 profile 和带它的命令不得回显、入库或进入报告。
+   - 调用方确认目标终端及派活回执。没有已验证启动方式的候选标 `launch_unverified`，交给调用方核对。
+   - 固定 rootorc 由现有 Orca rootorc 会话承接。只输出角色建议，由现有会话继续工作。
 
 - [ ] **步骤 1：写会失败的测试**
-  - `test_daily_and_super_pool_route_only_eligible_models`：日常排除 Astra、Carbon、Orchestrator 和 P1 禁用项，Neon high 默认保留；入池才考虑 Astra，Carbon 另需专长且排除 Pro。
+  - `test_daily_and_super_pool_route_only_eligible_models`：日常排除 Astra、Carbon、Orchestrator 和 P1 禁用项，保留 Neon high 默认。入池才考虑 Astra。Carbon 还须命中专长且排除 Pro。没有超高档候选时，按 D7 验证空主荐、排除理由和降档提示。
   - `test_fixed_claude_and_worker_order_with_expiry`：无 Claude 时不换 rootorc；Grok 可用优先，过期落到 Cursor，Cursor 旧套餐池内顺序正确。
   - `test_active_account_gates_and_agy_argon_pool`：非激活 Codex/Grok 排除，缺可信身份无主荐；非激活 agy 有独立 profile 才可选，Pro Argon 查询自己的池。
   - `test_capacity_order_does_not_flip_on_forecast_alone`：只变预测的两个状态，主荐、账号和执行参数一致，理由显示两种提示。
@@ -1117,47 +1200,82 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 
 **接口**
 
-- `opena2a recommend --role {rootorc,suborc,worker} --task <kind> [--specialty <tag>] [--json]`。第一个位置参数交由 `recommend_main(argv: list[str] | None = None) -> int`。CLI 用 `load_labels(paths: list[Path]) -> LabelSet`、`load_mapping(path: Path) -> list[dict[str, Any]]`、`load_tier_rules(path: Path) -> TierRules` 和现有包内规则路径组成 P1 目录。给现有 `build_catalog` 增加关键字参数 `record_label_history: bool = True`，推荐传 `False`，原 models 路径保留标签历史。复用任务 19 的推荐、任务 18 的 `save_decision`。
-- `opena2a report --route-id <id> --candidate-id <id> --phase {start,finish} [--status {completed,failed,cancelled}] [--human-rating {positive,neutral,negative}] [--json]`。由 `report_main(argv: list[str] | None = None) -> int` 处理；`--status` 仅 finish 必填，`--human-rating` 仅 finish 可用。依赖 `latest_quota`、`record_start`、`record_finish`。
-- 推荐 JSON 保留 0010 §9 的主要字段 `route_id`、`role`、`task_kind`、`posture`、`primary`、`fallbacks`、`excluded`、`warnings`、`facts_as_of`。无候选时 `primary=null`、`posture=null`，保留排除原因。`facts_as_of` 取主荐及其配套 worker 用到的额度观测中最早的一条，有必需窗口缺观测或没有主荐时为 `null`，每个窗口另列自己的观测时间。
-- 候选字段为 `candidate_id`、`agent`、`account`、`model`（P1 模型 ID）、`cli_model_id`、`effort`、`covers`、`posture`、`worker`（suborc 配套的候选对象或 `null`）、`launch`（带占位符的步骤和方式）、`reasons`（`rule`、`fact`）、`quota`（池名、逐窗口来源、时间、状态、预测和容量估计）。非激活 agy 输出的第一步模板一定走 `agyw exec`。排除项含能标识该组合的公开字段和固定规则编号。文本模式给出同样的首选、备选、命令和要紧的警告，供调用方核对。
-- 成功计算包括无候选，写决策后退出 0。参数、配置、存储失败或无效报告退出 2，stderr 为固定码，参数解析报错也不回显原值。报告成功退出 0。时间统一用 UTC Z。打包 `opena2a.router`，随 wheel 分发 `data/rules/recommend.toml`，Skill 从仓库安装。
+- `opena2a recommend --role {rootorc,suborc,worker} --task <kind> [--specialty <tag>] [--json]` 交由 `recommend_main(argv: list[str] | None = None) -> int`。
+  - 用 `load_labels(paths: list[Path]) -> LabelSet`、`load_mapping(path: Path) -> list[dict[str, Any]]`、`load_tier_rules(path: Path) -> TierRules` 和现有包内路径组成 P1 目录。
+  - 给 `build_catalog` 增加关键字参数 `record_label_history: bool = True`。推荐传 `False`。原 models 路径继续记录标签历史。
+  - 复用任务 19 的推荐和任务 18 的 `save_decision`。
+- `opena2a report --route-id <id> --candidate-id <id> --phase {start,finish} [--status {completed,failed,cancelled}] [--human-rating {positive,neutral,negative}] [--cached] [--json]` 交由 `report_main(argv: list[str] | None = None) -> int`。
+  - `--status` 仅 finish 必填。`--human-rating` 仅 finish 可用。
+  - 依赖 P2 `needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool`、`collect_quota(conn, *, accounts: list[Account], runner=run_command, now: str | None = None, sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10) -> CollectResult` 和 `latest_quota`。记录依赖 `record_start`、`record_finish`。
+  - 按 `QuotaRules.max_age_minutes` 检查来源缓存。`needs_refresh` 为真时调用 `collect_quota` 一次，使用默认全来源。采集结束后按取读数时刻调用 `latest_quota`。有 `--cached` 时跳过刷新。
+  - 刷新失败时仍记录本阶段并给出固定警告码。保留旧读数作为证据，将受影响的窗口标 `refresh_failed`，排除出样本。部分刷新失败时，本轮仍取得可用读数的窗口照常校验。
+- 推荐 JSON 保留 0010 §9 的主要字段 `route_id`、`role`、`task_kind`、`posture`、`primary`、`fallbacks`、`excluded`、`warnings`、`facts_as_of`。
+  - 无候选时 `primary=null`、`posture=null`，保留排除原因。
+  - `facts_as_of` 取主荐及其配套 worker 用到的最早额度观测。缺必需窗口观测或无主荐时为 `null`。每个窗口另列自己的观测时间。
+- 候选字段为 `candidate_id`、`agent`、`account`、`model`（P1 模型 ID）、`cli_model_id`、`effort`、`covers`、`posture`、`worker`、`launch`、`reasons`、`quota`。
+  - `worker` 是 suborc 配套候选对象或 `null`。
+  - `launch` 给出方式及带占位符的步骤。非激活 agy 的第一步走 `agyw exec`。
+  - `reasons` 包含 `rule`、`fact`。`quota` 包含池名和各窗口的来源、时间、状态、预测与容量估计。
+  - 排除项用公开字段标识组合，并附固定规则编号。文本模式也列首选、备选、命令和要紧的警告。
+- 成功计算推荐（含无候选）并写入决策后退出 0。报告成功后也退出 0，包括报告已写入但刷新失败的情况。
+- 参数、配置、存储失败或无效报告退出 2。stderr 为固定码，参数解析报错不回显输入原值。
+- 时间统一用 UTC Z。wheel 包含 `opena2a.router` 和 `data/rules/recommend.toml`。Skill 从仓库安装。
 
 - [ ] **步骤 1：写会失败的测试**
-  - `test_recommend_and_report_roundtrip_without_external_calls`：临时数据目录端到端生成决策、记录两次读数，下一次推荐可见样本数，标签历史表无新增。patch 外部命令、网络、服务和采集器，任意一次调用都让测试失败。
+  - `test_recommend_and_report_roundtrip_without_external_calls`：在临时数据目录生成决策和两条起止读数。下一次推荐可见样本数，标签历史表无新增。只对 `recommend` 断言零外部调用，包括网络、服务和采集器。`report` 用 patch 替换采集器，以编造读数走通流程。
+  - `test_report_refreshes_stale_quota_once`：分别检查 start、finish。`needs_refresh` 为真时各调用一次全来源采集，然后记录新读数。新鲜缓存不触发采集。
+  - `test_report_cached_skips_refresh`：start 和 finish 在已有缓存过期时均使用 `--cached`。采集器未被调用。保留所读缓存和过期标记，结果仍写入。
+  - `test_report_refresh_failure_warns_and_records_outcome`：采集器返回失败时退出 0，回执给出警告。结果照常入库，旧读数不计入容量估算。
   - `test_empty_route_has_reasons_and_is_persisted`：无候选仍关联 `route_id`，`report` 拒绝未知候选。
-  - `test_freshness_is_independent_of_latest_source_attempt`：最近才刷新但观测已旧时仍标 `stale`，stdout 和数据库均有定型原因。P2 的 `needs_refresh` 不能触发任何命令。
+  - `test_freshness_is_independent_of_latest_source_attempt`：最近才刷新但观测已旧时，`recommend` 仍标 `stale`。stdout 和数据库均有固定原因。来源是否过期都不能触发 `recommend` 调用采集器。
   - `test_text_json_errors_and_db_only_show_placeholders`：测试 stdout、stderr 和 SQLite，私有 profile、来源账号、建议原文、任务路径、来源原始数据均不出现。
   - `test_report_exit_and_retry_contract`：无起始记录、跨 route ID 或错用 phase 参数退出 2，重复提交的成功回执对应原记录。
 - [ ] **步骤 2：运行** `python -m unittest discover -s tests -p 'test_cli_recommend.py' -v`，预期失败。
-- [ ] **步骤 3：实现** CLI 和 Skill。共享 Skill 随附本机脚本，执行显式选择的 route 和候选，按 `launch_argv` 构造命令并从终端创建的 JSON 白名单只取句柄。脚本错误只给固定码，不回显发给 Orca 的命令。Skill 写清角色、一次推荐、确认选择、start 和 finish 的次序、缓存过期后的处理、配套 worker、已有终端派活、无候选和异常报告。将仓库里的 Skill 连同脚本放到 `~/.agents/skills/opena2a/`，有需要的 Agent 从自己的 Skills 目录链接过去。异常沿用现有 Orca 上报方式，事件、交接、常驻监控和账号切换手册放到相应后续期。
+- [ ] **步骤 3：实现** CLI 和 Skill。
+  - 随附本机脚本，只执行调用方显式选择的 route 和候选。按 `launch_argv` 构造命令，从终端创建回执的 JSON 里只取句柄。错误只给固定码，不回显发给 Orca 的命令。
+  - Skill 写清角色、一次推荐及确认选择的步骤。说明配套 worker、已有终端、无候选和异常报告怎么处理。
+  - 写明派活前 `start`、结束后 `finish`，以及两阶段的默认刷新和 `--cached` 行为。
+  - 将 Skill 连同脚本放到 `~/.agents/skills/opena2a/`。有需要的 Agent 从自己的 Skills 目录链接过去。
+  - 异常沿用现有 Orca 上报方式。事件、交接、常驻监控和账号切换手册留到相应后续期。
 - [ ] **步骤 4：复跑步骤 2 和全部验收命令**，预期通过。检查 wheel 包内有路由规则及模块。
-- [ ] **步骤 5：首次实跑**。用私有配置和 P2 缓存实查三种角色，覆盖一个日常 suborc、一个入池 suborc、worker 和固定 rootorc。用已获准的目标 worktree 走一轮 agy 隔离 profile 与一次配套派活，检查两步 Orca 回执。调用方在需要新观测时单独运行 P2 `opena2a quota refresh`，然后分别在派活前和完成后记录池读数。新旧观测相同或数据窗口已换时，确认报告仍成功、该周期不进入估算。另用编造的隔离库验证 Grok 缺日期、临期和过期三个分支；真实账号的到期日由 Human 确认后填。
-- [ ] **步骤 6：验收实跑**。完成第十五节五项审查，观察热运行时间、验证推荐期间没有刷新和外部调用、同一次派活有两端读数。对私有区的文本、JSON 和按输出白名单查询的记录执行 `grep -Fic -f ~/.config/opena2a/private-markers.txt <输出文件>`，确认匹配数为 0（grep 退出 1 表示无匹配，2 表示检查出错）。实跑记录写到私有区 `report.md`，真实数值、命令原文和终端元数据仅留在必要的本机证据中。
+- [ ] **步骤 5：首次实跑**。
+  - 用私有配置和 P2 缓存实查三种角色。覆盖日常与入池 suborc、worker 和固定 rootorc。
+  - 用已获准的目标 worktree 做一轮 agy 隔离 profile 派活及一次配套派活。检查两步 Orca 回执。
+  - 用 `report` 记录派活前、完成后的池读数。验证来源缓存过期时默认采集一次，带 `--cached` 时跳过采集。
+  - 新旧观测相同或窗口已换时，确认报告成功且该周期不计入估算。
+  - 用编造的隔离库验证 Grok 缺日期、临期和过期三个分支。真实账号的到期日由 Human 确认后填。
+- [ ] **步骤 6：验收实跑**。
+  - 完成第十五节五项审查。记录热运行时间。
+  - 验证推荐期间没有刷新或外部调用。核对同一次派活的两端读数。
+  - 对私有区的文本、JSON 和按白名单查询的记录运行 `grep -Fic -f ~/.config/opena2a/private-markers.txt <输出文件>`。匹配数必须为 0。grep 退出 1 表示无匹配，退出 2 表示检查出错。
+  - 实跑记录写到私有区 `report.md`。真实数值、命令原文和终端元数据只留在必要的本机证据里。
 - [ ] **步骤 7：提交** `feat: expose local recommend and report commands and shared skill`。推送和 PR 由 rootorc 处理。
 
 ## 十八、P3 的取舍
 
-- 本期选择独立保存激活身份。P2 的来源最新时间、池观测时间和账号激活时间各回答一个问题，旧数据也能显示各自状态。仅从 `quota_observations` 推断激活会把批量观测到的非激活账号误当成当前账号。
-- 复用 P1 目录、禁用继承、默认和分档，复用 P2 额度、重置卡、预测算法。P3 增加的是起止差和选择规则。池容量只估还能做多少同类派活，样本中的工作量混杂和未记录使用需在解释中可见。速度、会话订阅归属和 token 留 P7，实际成本留 P8。
-- 实现细节选择用随机 route ID、UTC 秒精度、带唯一键的结果和 JSON 白名单记录观测。样本按窗口留起止证据，在读时排除后来发现的重叠。输出时间只用同一时钟样本，避免一次查询跨过午夜产生自相矛盾的到期提示。
+- 独立保存激活身份。P2 来源最新时间、池观测时间和账号激活时间各有自己的状态。仅从 `quota_observations` 推断激活，可能错选批量观测到的非激活账号。
+- 复用 P1 的目录、禁用继承、默认和分档。复用 P2 的额度、重置卡和预测算法。P3 增加起止差和选择规则。
+- 池容量估算还能做多少同类派活。解释要体现任务工作量不同，以及池用量可能来自未记录的会话。速度、会话订阅归属和 token 留到 P7。实际成本留到 P8。
+- route ID 随机生成。时间用 UTC 秒精度。结果有唯一键，观测字段用 JSON 白名单。
+- 每个窗口保留起止证据。读取时排除后来发现的重叠。`recommend` 用同一次时钟读数计算输出时间和到期提醒，避免跨过午夜时口径不一致。
 
-### 待 rootorc 决定
+### rootorc 的决定（2026-11-20）
 
-下表是开工前的产品决策。草案按推荐选项写，已定的角色、用途限制、worker 顺序、过期过滤和隐私规则继续生效。
+D1–D7 采用方案 A。D8 是新增决定。角色、用途限制、worker 顺序、过期过滤和隐私规则继续生效。
 
-| 决策 | 选项 | 推荐及理由 |
-|---|---|---|
-| D1 冷启动和容量估计 | A. 样本不足显示未知，等同账号同池样本满 3 个再取最近 30 天中位数。B. 各账号池配置先验的一次任务百分点，标为 `configured_estimate`，等样本到了覆盖。 | A。没有证据的池不能和已测池直接比，尤其避免小池满额就被误认为容量大。 |
-| D2 P7 以前的并发分摊 | A. 排除已知重叠，其余仍标 `shared_pool_unattributed`。B. 将重叠增量按任务数平摊并标低置信度。C. 只采 Human 明确确认池独占的结果。 | A。只有池读数时平摊没有依据，独占确认会使日常流程难以积累样本。 |
-| D3 陈旧或未知证据如何参与排序 | A. 同一角色优先级内，已知够做一次的候选按任务数降序，其次容量未知，再其次已知不够一次；全未知按角色偏好和稳定键，陈旧激活身份要求调用方核对后派活。B. 允许调用方在未知容量和已知吃紧之间任选，CLI 将二者并列展示。 | A。给出可执行的默认建议，又能把未验证的候选和来源显式交给调用方。新鲜额度撞限和没有激活证据的 Codex/Grok 都继续硬过滤。 |
-| D4 额度态度与弱模型提示 | A. 先用可调阈值。草案的省着用为容量小于 1，猛蹬为容量至少 3 且满足「限制窗口临近重置（≤2 小时）」或「至少两张有效重置卡」。容量足够的弱模型列入提示。B. P3 只判已知的紧张事实，猛蹬和弱模型提前由调用方看证据决定。 | A。初值在规则里标为待批准，预测为 `lasts_to_reset` 时，另显示预计作废量除以该窗口每任务增量得到的任务数。预测变化不改选项次序或档位，猛蹬建议仍须有独立的窗口、容量或卡的证据。 |
-| D5 到期的本地日期语义和提醒 | A. `expires` 是最后可用日，本地次日零点起排除，提前 30 天提醒。B. `expires` 是第一天不可用，当日零点起排除，提前 7 天提醒。 | A。与 P2 的 30 天提醒一致，且接近用户理解的「到期后」。两个账号里哪一个约 2026-12-20 到期由 Human 确认，没填仍告警并允许推荐。 |
-| D6 启动模板的落地与未验证方式 | A. 同一 Skill 按占位符读取私有配置，调用本机 `launch_argv`，执行前确认已验证路径；未验证方式给人工核对条目。B. 增加独立的本机 `opena2a launch` 执行入口，仍须由调用方显式调用。 | A。P3 保持两个新增 CLI 命令，同时使隔离 agy 能从模板落地。Grok/DSH 的 Orca 启动形式在验收主机验证后再宣称可执行。 |
-| D7 超高模用途池的降级 | A. 超高档全部不可用时给出空主荐、排除理由和待调用方决定的降档提示。B. 把符合其他条件的高档组合放进普通备选，标明能力降级。 | A。入池代表明确的能力需求，调用方可以据排除理由决定等额度重置、拆任务或降低需求。 |
+| 决策 | 已采用的做法 | 考虑过的其他方案 | 理由 |
+|---|---|---|---|
+| D1 冷启动和容量估计（已定，rootorc 2026-11-20） | A。缺样本时显示未知。按账号、池和周期取最近 30 天的样本。满 3 个有效样本后取中位数。 | B。为各账号池配置单次任务用量的先验值，标 `configured_estimate`。有实测后再覆盖。 | 避免把缺证据但剩余百分比高的小池当成大池。 |
+| D2 P7 前处理并发（已定，rootorc 2026-11-20） | A。排除已知重叠。其余有效样本标 `shared_pool_unattributed`。 | B。按任务数平摊重叠增量，标低置信度。C。只采 Human 明确确认池独占的结果。 | 池读数无法支持平摊。逐次确认独占会使日常采样困难。 |
+| D3 陈旧或未知证据的排序（已定，rootorc 2026-11-20） | A。同一角色优先级内，已知够做一次的候选按任务数降序。其次是容量未知，最后是已知不够一次。全未知时按角色偏好和稳定键。激活身份已旧时由调用方核对后派活。 | B。把容量未知和已知吃紧的候选并列展示，由调用方选择。 | 默认有可执行的顺序，调用方也看得到证据缺口。新鲜额度撞限和缺激活证据的 Codex/Grok 仍硬过滤。 |
+| D4 额度态度与弱模型提示（已定，rootorc 2026-11-20） | A。批准可调阈值初值。容量小于 1 时省着用。猛蹬要求容量至少为 3，还须满足任一条件：限制窗口在 2 小时内重置，或有至少两张有效重置卡。容量足够的弱模型列入提示。 | B。P3 只判已知的紧张事实。猛蹬和弱模型提前由调用方看证据决定。 | `lasts_to_reset` 的预计作废量可除以同窗口的每任务增量，换算成任务数。预测只作提示。猛蹬依赖独立的容量、窗口或卡的证据。 |
+| D5 到期日期和提醒（已定，rootorc 2026-11-20） | A。`expires` 是最后可用日。本地次日零点起排除。到期前 30 天开始提醒。缺日期时给警告，仍允许推荐。 | B。`expires` 是第一天不可用，当日零点起排除。提前 7 天提醒。 | 与 P2 的 30 天提醒一致，符合「到期后」的日历语义。约在 2026-12-20 到期的账号由 Human 确认。 |
+| D6 启动模板与未验证方式（已定，rootorc 2026-11-20） | A。同一 Skill 按占位符读取私有配置，调用本机 `launch_argv`。执行前确认启动路径已验证。未验证时给人工核对条目。 | B。增加独立的本机 `opena2a launch` 入口，由调用方显式运行。 | P3 保持两个新增 CLI 命令。隔离 agy 可按模板启动。Grok/DSH 的 Orca 启动形式由验收主机验证后再确认可用。 |
+| D7 超高模用途池降级（已定，rootorc 2026-11-20） | A。超高档全部不可用时，给出空主荐、排除理由和降档提示。由调用方决定是否降档。 | B。把其他条件合格的高档组合列入普通备选，标明能力降级。 | 入池代表明确的能力需求。调用方可根据理由等额度重置、拆任务或降低需求。 |
+| D8 报告时刷新缓存（已定，rootorc 2026-11-20） | `report` 的 start 和 finish 都检查 P2 `needs_refresh`。为真时先跑一次全来源采集，再取读数。`--cached` 跳过采集。刷新失败时仍写结果并加警告，受影响周期排除出样本。`recommend` 只读额度缓存。 | 继续让 `report` 仅读缓存。 | P4 常驻采集上线前，缓存经常超过 10 分钟。刷新能让起止读数有机会形成有效样本，达到 D1 的门槛。 |
 
 ## 十九、P3 自查记录
 
 - **覆盖**。任务 16 对接 P2 激活身份和账号配置。任务 17 实现 0010 §6、§8.1、§8.3 与 §11 中适用本期的角色、模型规则、前提、到期与 Human 建议。任务 18 实现 §8.2 池容量和 §9 决策、反馈。任务 19 将 P2 的预测带到 §8.2 的额度态度，并落实 §8.5 的调用边界。任务 20 对齐 §9 输出和 §13 共享 Skill。
 - **接口一致**。`Account.expires` 沿用 P2，新增 `agyw_profile`。激活来源事实由任务 16 入库，任务 19 消费。结果通过 `route_id` 与 `candidate_id` 回到实际选择，池容量按账号、池和周期的起止观测计算，预测仍走任务 15 的签名。
-- **证据**。每项实现任务有测试名、断言、运行命令与提交点。实机场景由第十五节和任务 20 验收。第十八节保留产品决策和待 Human 确认的到期账号。本节记录计划自查，执行结果由后续实现者在私有区记录。
+- **证据**。每项实现任务有测试名、断言、运行命令与提交点。实机场景由第十五节和任务 20 验收。第十八节记录 D1–D8 的批准结果。Grok 到期账号仍待 Human 确认。本节记录计划自查，执行结果由后续实现者在私有区记录。
