@@ -1707,3 +1707,239 @@ P4 交付本机单实例的 systemd 用户服务、定时额度采集、心跳�
 - **前期缺口**。任务 23 补 N-3 的非登录 PATH，任务 24 接 N-8，任务 27 接 N14。任务 28 按活跃会话状态选择 10 或 60 分钟门槛，再检查最近来源尝试。报告用本轮返回的观测键，保留真实观察时间。
 - **决定同步**。D13、D15、D17 已落实到活跃会话判定、调度、回执、Human 私有文件及账号级路由测试。D14、D16、D18、D19 对应保留期、启动宽限、CLI 现算和认证只提醒。
 - **隐私与验收**。每个任务有文件、接口、测试名、关键断言、验证命令与提交点。任务 29 的实现交付止于 `--once` 及 unit 就绪。本文记录计划与审查要求，实机实施和回执验证由后续实现者记录。
+
+## 二十七、P5 手册与 a2aops：全局约束
+
+P5 接入五本操作手册、一个由服务托管的 DSH 持久会话和三个事件命令。目标是 Codex 撞限后自动切到还有额度的账号，在原交互会话发一次“继续”，由 rootorc 向 Human 汇总结果。生产环境里谁执行账号写操作，由第三十二节决定。范围见第一节、0010 §5.2、§10.1–10.4、§11，以及 JAR-36、JAR-37、JAR-44、JAR-51。
+
+- 五本手册都随仓库与安装包交付。每本写明编号、版本范围、前置检查、步骤、事后验证、失败处理和回滚方法。版本未知、超出范围、配置结构变化或事后验证失败时停止并上报。
+- 服务按 P4 的事件号认领处理。账号级事件只处置一次，结果送给所有受影响的 rootorc。会话级事件只送给所属 rootorc。身份与投递沿用 D15、D17、D20、D21。无法核实账号归属时保留会话级处理权限。
+- 可识别的已知事件由服务代码按手册及获准权限处理。需要推理的新问题交给 a2aops。涉及任务取舍、证据不足或手册外的操作交给 rootorc。权限提示、数据使用选择、重置卡和需要本人参与的登录交给 Human。
+- Human 看 rootorc 汇总。按 P4 梯子发出的兜底告警和必须由 Human 决定的事项照常发出。告警和心跳独立于 DSH。
+- 采集沿用第八节只读边界。新增只读检查限于工具版本、经核验的账号状态摘要、Orca 当前 Run 与会话状态、Grok 刷新单元状态、代理依赖结构的检查结果。含真实身份的字段只在本机内存中比对。
+- 手册、日志、CLI 输出、夹具、通知和 DSH 输入都不得带凭据、账号来源标识、真实 profile、原始 argv、原始读屏、会话内容或私有路径。DSH 提示只含事件编号。DSH 读取的事件视图只含固定状态码、匿名范围和手册编号。
+- 私有运行记录用原 SQLite 和仓库外目录。文件 0600，目录 0700。明文恢复参数只在确需恢复的受限记录中保存。OpenA2A 不读取、复制或回写凭据文件。外部工具管理自身凭据。JAR-51 的实验只在实验 HOME 中核对写入时间和账号占位符。
+- 采集与 `recommend`、`report` 沿用 P2–P4。演练用夹具和隔离环境。`daemon --once --dry-run` 允许 P4 的观测入库，跳过 P5 处置、处置回执和 DSH 调用。Python ≥3.11，零新增 Python 运行时依赖。
+
+**P5 新增写操作清单**
+
+- `events resolve` 写结案结果和时间。
+- `events escalate` 写升级理由和待投递状态，由服务使用 P4 梯子投递。
+- 服务写手册运行记录、处置步骤状态和汇总游标。
+- 服务登记并续接 DSH 会话。DSH 将会话历史写入受限的私有存储。
+- `codex-auth switch` 写激活凭据及账号快照，并由它调用 Codex daemon restart。
+- 服务用 Orca 邮件给核验过的 Codex 或 agy Run 发“继续”。回放已确认未送达的工作消息时复用原请求标识。
+- `grok-switch run` 可让隔离进程刷新并回写目标快照。
+- `grok-switch switch` 或 `use` 写全局 Grok 凭据。回滚也走同一协调流程。
+- 人工维护窗口可暂时停止 Grok 刷新 timer，窗口结束按原运行状态恢复。修改刷新单元以接入共用锁的授权见第三十二节。
+- `repair-agy-access` 可写代理 mixin、fallback 排序及脚本历史，并重载 mihomo。`--check` 也可能因订阅内容变化而写配置及重载。
+- agyw 首次引导会写 profile 的登录、主题、数据使用和目录信任状态。正常启动会写该 profile 的会话历史，并可回写隔离凭据。
+- agyw 启动和 JAR-51 演练可创建临时 Orca 终端、启动 worker 并关闭本次创建的临时终端。
+- JAR-51 方案 A 可写私有恢复清单，向已核验的默认 HOME agy 输入 `/exit`，执行 `agy-auth switch --target cli`，并在原 tab 启动恢复命令。
+- `rotate`、显式 `refresh`、`refresh-tokens`、`login` 及回滚切换均属于账号写操作。当前采集器继续跳过这些命令。现有 Grok 定时刷新保持其独立职责。
+
+## 二十八、P5 审查重点
+
+1. **切换前的会话清单**。用获准的测试 Codex 会话覆盖忙、空闲、未知和切换前新开的会话。验证共享 daemon 的重启只发生在全部相关会话空闲之后。
+2. **切换成功与续跑成功**。在 Orca 验证撞限会话收到邮件后实际进入新回合。分别记录入队、送达和恢复进度。用服务重启和回执超时验证同一会话不会收到第二次“继续”。
+3. **Grok 刷新互斥**。测试 timer 已触发、休眠补跑、手动刷新、普通会话刷新和隔离进程抢同一个账号的情况。以测试换票端点的请求计数验证同一 refresh token 只使用一次。
+4. **代理脚本副作用**。在隔离环境覆盖依赖结构变化、脚本退出码、冷却和重载失败。验证认证修复失败时其余工作可继续。
+5. **agy 隔离和原 tab 恢复**。用两个测试账号核对 profile 的目录信任与凭据写入范围。方案 A 的四项实验和一小时观察独立记结果。
+6. **DSH 权限和故障**。验证同一持久会话按顺序接收事件。实际尝试手册白名单以外的工具或参数并确认 harness 拒绝。让 DSH 缺失、超时或异常退出，确认心跳、已知手册与投递仍独立推进。
+
+## 二十九、P5 文件结构
+
+| 文件 | 职责 |
+|---|---|
+| `opena2a/data/playbooks/index.toml`、`opena2a/data/playbooks/P-*.md` | 手册版本范围、操作标识和五本手册正文 |
+| `opena2a/cli_playbook.py`、`opena2a/ops/playbooks.py`、`opena2a/__main__.py`、`pyproject.toml` | 手册索引校验、CLI 和安装包资源 |
+| `opena2a/store.py`、`opena2a/daemon/events.py`、`opena2a/cli_events.py` | P4 事件扩展、运行记录及事件读写入口 |
+| `opena2a/ops/codex.py`、`opena2a/ops/grok.py`、`opena2a/ops/agy.py` | 各工具的前置检查、固定 argv、验证与恢复 |
+| `opena2a/router/launch.py`、`skills/opena2a/SKILL.md` | 补齐 P3 的 agyw 启动流程及 rootorc 汇总入口 |
+| `opena2a/ops/a2aops.py`、`skills/opena2a-a2aops/SKILL.md` | DSH 持久会话、harness 权限与事件回写约定 |
+| `opena2a/daemon/service.py`、`opena2a/daemon/orca.py`、`opena2a/daemon/delivery.py` | 认领、调度、运行时核验、邮件及汇总所需的证据 |
+| `tests/test_ops_*.py`、`tests/test_cli_events.py`、`tests/test_cli_playbook.py`、现有路由和 daemon 测试 | 夹具验收、迁移、故障和幂等性回归 |
+| `data_dir()/dogfood/p5-handbooks/` | 私有实跑报告和 JAR-51 实验证据 |
+
+## 三十、P5 任务
+
+任务 38 的隔离实验可在 P3、P4 之前开展。方案 A 的实现按任务 40 排在其他手册之后。以下提交标题是实现阶段的分界。
+
+### 任务 31　手册索引和 CLI（JAR-36）
+
+**文件**。新建 `opena2a/ops/__init__.py`、`opena2a/ops/playbooks.py`、`opena2a/cli_playbook.py`、`opena2a/data/playbooks/index.toml` 和 `tests/test_cli_playbook.py`。修改 `opena2a/__main__.py`、`pyproject.toml` 和 `tests/check_package.py`。
+
+- `opena2a playbook` 与 `opena2a playbook list` 列出编号、标题和版本范围。`opena2a playbook show <id>` 显示正文。文本和 `--json` 使用同一索引。
+- 索引由 `tomllib` 加载，正文用安装包资源读取。按索引中的固定操作标识调用服务代码。操作标识须匹配代码中的白名单。
+- 选择用最小闭区间记录首轮验证版本。升级后经测试再扩范围。本机读到的版本可作为验收起点，只有实测通过的组合才可启用。
+- 测试无配置可查看、未知编号、重复编号、版本范围边界、文件路径越界和已安装 wheel 中的手册资源。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_cli_playbook.py' -v` 和 `python tests/check_package.py`。
+
+**提交**。`feat: index and display versioned runtime playbooks`。
+
+### 任务 32　事件查看、结案与升级（JAR-36、JAR-37）
+
+**文件**。新建 `opena2a/cli_events.py` 和 `tests/test_cli_events.py`。修改 `opena2a/__main__.py`、`opena2a/store.py`、`opena2a/daemon/events.py`、`opena2a/daemon/delivery.py` 和 `tests/test_store.py`。
+
+- 在 P4 的 `daemon_events` 上新增处置结果和升级状态。用 `playbook_runs`、`a2aops_runs` 记匿名的认领、步骤、结果、时间和请求标识。`daemon_deliveries` 继续保存逐收件人投递与回执。
+- `events show <event-id> [--json]` 显示分级、匿名范围、固定证据码、对应手册、处置结果与投递摘要。用只读 SQLite 连接读取已存在的库。DSH 权限下只返回全局约束规定的最小视图。
+- `events resolve <event-id> --code <结果码>` 表示经验证的结案。服务发出需投递的结果后仍能推进逐收件人回执，结案不吞掉未投递结果。
+- `events escalate <event-id> --code <理由码>` 保留事件开放，并安排类似 P4 的投递。Human 级事件沿用 P4 路由。升级后已有回执继续保留，新处置结果使用自己的投递状态。
+- 写入只接受固定枚举。短事务校验事件状态与当前认领。相同写入幂等。冲突、未知事件和过时认领返回固定状态。P4 的 `daemon --ack` 仍只表示收件人已看到。沿用 D14 保留期，保留尚有步骤或投递未完成的事件。
+- 测试 P4 库升级、读取不创建或迁移库、重复写入、并发结案和升级、迟到回执及关停后尚待投递的处置结果。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_cli_events.py' -v`、`python -m unittest discover -s tests -p 'test_store.py' -v` 和 `python -m unittest discover -s tests -p 'test_daemon_delivery.py' -v`。
+
+**提交**。`feat: expose runtime event disposition and escalation`。
+
+### 任务 33　P-codex-switch（JAR-36、JAR-44）
+
+**文件**。新建 `opena2a/data/playbooks/P-codex-switch.md`、`opena2a/ops/codex.py` 和 `tests/test_ops_codex.py`。修改手册索引和 `opena2a/daemon/orca.py`。
+
+- 从可验证的撞限信号进入手册。检查 `credits.has_credits`，可扣 credits 或状态未知时交 rootorc。复用 P2 新鲜额度和 P3 的兼容性及排序逻辑，比较原模型所需的池和所有生效窗口。没有已知剩余额度的兼容账号时上报。
+- 复用 `codex-auth switch <目标占位符对应的本机 profile>` 的 daemon 重启路径，服务不另行重启。本机 `codex-auth 0.11.1` 的帮助没有等待参数，已安装脚本在写凭据后调用 `codex app-server daemon restart`。验收先确认受支持版本的等待行为。若工具未保证全空闲，按 D23 处理，当前版本需在调用前可靠核验所有共享该 daemon 的会话都空闲，并在切换前复核。
+- 记录旧账号占位符和经核验的受影响会话。先核对切换后的新鲜激活身份和 daemon 可用状态，再从测试回合或恢复后的会话日志核对 `plan_type`。非预期账号或 daemon 状态未知时停止后续操作。同套餐的账号以激活身份区分。
+- 用 D21 服务身份向同一个交互 Run 发一次“继续”。原回合可能写过文件时，续跑指令要求先看 `git status`。只回放有可靠证据证明未送达的消息，并保留其 nonce。入队后检查原会话是否真正恢复活动。
+- 已退出的 `codex exec` 交 rootorc 按原任务重新派遣。原 Run 已失效或邮件无法唤醒时按 D24 处理。
+- 回滚由 `codex-auth switch` 切回旧 profile，按同样的空闲与身份检查执行。中断后先核对当前账号及提交状态。验证失败时报告已切换到哪一步。
+- 测试目标额度不足、尚有 credits、忙或未知会话、脚本成功但 daemon 未就绪、退出的 `codex exec`、nonce 去重和未知邮件结果。使用测试会话核对 JAR-44 的邮件唤醒能力。查清 Orca `account select` 的实际作用域，保持它与本手册的既有会话恢复路径分开。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_ops_codex.py' -v`。在获准的测试账号和会话上验收切换及回滚。本机读到的验收起点为 codex-auth 0.11.1、Codex CLI 0.169.1 和 Orca 1.4.263。
+
+**提交**。`feat: recover quota-stopped Codex sessions through the switch playbook`。
+
+### 任务 34　P-grok-switch 与只读额度（JAR-36）
+
+**文件**。新建 `opena2a/data/playbooks/P-grok-switch.md`、`opena2a/ops/grok.py` 和 `tests/test_ops_grok.py`。修改手册索引。第十二节的 GrokSwitch 只读查额度需在 GrokSwitch 源码仓库单独交付。
+
+- 隔离会话用 `grok-switch run <目标账号> -- <原任务所需参数>`，只接受已知额度充足的非全局账号。按 JAR-36 列出全局 `switch <目标账号> --offline` 路径，是否在 P5 启用见 D25。全局切换前确认普通 Grok 旧进程已退出。
+- 保留 GrokSwitch 自带的文件锁和账号会话锁。以共享的互斥机制覆盖 timer 的 `refresh --all --json`、手动刷新和 OpenA2A 操作。每四小时的刷新还有随机抖动及休眠补跑，读取下次运行时间只作诊断。
+- 若使用人工维护窗口，先暂时停止 timer，等已触发的 service 完成，再确认无同账号普通或隔离进程持有旧凭据。恢复 timer 的原运行状态。OpenA2A 的私有锁无法约束外部进程时，只出建议。
+- 只读额度接口须通过过期、临期和 401 三组测试，证明零换票请求、零凭据回写。GrokSwitch 提供并验证该接口前，P2 保持 `list --json --offline`。额度未知的目标账号不上自动切换候选。
+- 验证隔离进程绑定目标账号且全局账号未变，或验证全局账号确已生效并可重开。失败后只通过工具切回经核验的旧账号。遇到 `invalid_grant` 或 `reauthRequired` 时上报并由 Human 决定重登。旧快照不得用于恢复已轮换的 refresh token。
+- 用临时 `GROK_HOME`、伪造认证和换票服务测试争抢、单次换票、timer 恢复、未知额度和账号不可用。本机读到的验收起点为 GrokSwitch 0.5.0 和 Grok 1.0.89。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_ops_grok.py' -v`。若对接新版只读额度接口，验证其上游测试及本仓库采集回归。
+
+**提交**。`feat: document and guard Grok account recovery`。
+
+### 任务 35　P-agy-auth-repair 与 401 处理（JAR-36）
+
+**文件**。新建 `opena2a/data/playbooks/P-agy-auth-repair.md`、`opena2a/ops/agy.py` 和 `tests/test_ops_agy.py`。修改手册索引和 `opena2a/daemon/events.py`。
+
+- 按 `repair-agy-access` Skill 对接现有 `repair_agy_access.py`。本机路径由私有配置解析。脚本按已验收修订识别。代理配置、`agy可用出口` 分组、候选订阅和依赖结构先检查。0010 记载的结构漂移要重验，检查缺项时标待复核。
+- 在拿到有效令牌前的换票失败、未登录和令牌过期走 `--route`。已有有效令牌或已确认为地区限制时走无参探测。无参脚本读到的认证身份必须与事件范围一致。隔离 profile 无法证明匹配时交 rootorc。
+- 退出码 0 表示出口可用。用已失败操作的结果做事后验证，有剩余重试预算时至多重试原操作一次。延迟取脚本摘要。1 表示线路不通或命令失败，2 表示地区探测全部失败，3 表示仍在冷却，4 表示认证不可用，5 表示额度耗尽。1–5、未知退出码和超时均停止本次修复，记固定理由并交 rootorc。保留脚本自己的回退路径，恢复失败时由 rootorc 走已核验的本机代理恢复流程。
+- 确认同一 agy tab 停在明确的 401 后，以 Orca 邮件发“继续”。每个 tab 最多三次，计数跨 daemon 重启保留。预算用尽仍失败时进入修复手册。对同一 tab 的 401，修复后也受这三次预算限制。
+- `Eligibility check failed … loadCodeAssist: EOF` 属于启动资格检查路径，按 0010 §10.3 单独上报。已退出或等待 Human 确认的 tab 不进入 401 续跑。
+- 测试退出码 0–5、超时、依赖漂移、真实身份字段过滤、tab 重绑、重启后预算与 D19 的推荐兼容性。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_ops_agy.py' -v` 和 `python -m unittest discover -s tests -p 'test_daemon_events.py' -v`。
+
+**提交**。`feat: integrate the agy access repair playbook`。
+
+### 任务 36　P-agyw-launch 与 P3 两步启动（JAR-36、JAR-44、JAR-51）
+
+**文件**。新建 `opena2a/data/playbooks/P-agyw-launch.md`。修改手册索引、`opena2a/router/launch.py`、`skills/opena2a/SKILL.md` 和 `tests/test_router_launch.py`。
+
+- 复用 P3 的 `agyw_profile` 私有映射和两步启动。版本从 agyw 0.3.0 和已验收的 agy、Orca 组合起步。Linux 行为按本机验证结果启用。
+- 新 profile 在临时终端依次完成主题、服务条款与数据使用、目录信任。数据收集默认勾选，选择权归 Human。目录信任按目录记录，换目录时在目标目录重新走信任。引导完成后关闭那一个临时终端。
+- 新开实际派活的终端，因为 Orca 在引导终端的历史读到信任提示时会报 `agent_prompt_blocked`。选择复用任务 19 的 argv 构造，启动命令为 `agyw exec <profile> --dangerously-skip-permissions --model <model>`，按实测支持的组合附加 `--effort <effort>`。派活用 `orchestration worker-start --terminal <handle> --spec-file <spec-file>`。`--model` 不能与 `--terminal` 同传。
+- 验证 Orca 把新终端识别为 agy worker，验证它实际开工并使用预期的隔离账号。保留默认 HOME 的账号核对结果。跨 profile 的已有对话通过 rootorc 交接。
+- 启动失败时，只收回本次新建且无工作进展的临时或派活终端。保留 profile 及已有历史。第十五节风险 4 的终端元数据暴露见 D28。
+- 测试未完成引导、换目录、带 effort、派活参数互斥及公开输出的占位符。实机确认第二个终端越过历史提示误判。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_router_launch.py' -v`，用获准的测试 profile 核对 JAR-51 评论所述的步骤。本机读到的验收起点为 agyw 0.3.0、agy 1.5.13 和 Orca 1.4.263。
+
+**提交**。`docs: add the isolated agyw launch playbook`。
+
+### 任务 37　服务托管 DSH 持久会话（JAR-37、JAR-44）
+
+**文件**。新建 `opena2a/ops/a2aops.py`、`skills/opena2a-a2aops/SKILL.md` 和 `tests/test_ops_a2aops.py`。修改 `opena2a/daemon/service.py`、`opena2a/cli_events.py`。
+
+- 服务维护本机唯一的 a2aops 会话，固定 DSH。把首个待处理事件编号交给受限 headless 配置创建会话，从结构化输出识别会话 ID，再以 0600 保存。`--session-id` 只接受已有会话。
+- 每次运行 `dsh --profile headless --session-id <私有会话号> --json "<事件编号>"`。串行处理事件，按事件记录认领与结果。服务重启或 DSH 进程退出后续同一个会话。会话缺失或不明时上报，恢复策略见 D29。
+- 在 harness 层限制可用工具和参数。只暴露当前事件的 `events show`、对应手册查看及受绑定的 `events resolve|escalate`。手册明确授权的其他步骤须通过服务已有的受控入口执行。回写由服务校验事件号、认领和结果码。
+- 演练实际拒绝任意 shell、文件读取、凭据操作、其他事件号、其他参数和自由文本。若当前 DSH 无法在 harness 层执行约束，保持服务的已知手册与告警路径。DSH 可用性验收从本机 0.2.2-rc.3 开始。
+- 验收 DSH WebUI 查看运行记录和 Orca 中只读打开同一 DSH 会话。原生入口缺失时记录能力缺口交 rootorc。DSH 无常驻终端，也无 subops。不可用时服务单独上报，需要推理的新问题交所属 rootorc。后续版本才开放可配置 Agent。
+- 测试首建、复用、串行、超时、旧结果回写、拒绝越权和 DSH 进程崩溃。用获准的 DSH 测试会话投喂两个虚构事件，观察同一会话 ID 和两个独立结果。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_ops_a2aops.py' -v` 和 `python -m unittest discover -s tests -p 'test_daemon_service.py' -v`。
+
+**提交**。`feat: run a2aops in one constrained persistent DSH session`。
+
+### 任务 38　JAR-51 四项隔离实验
+
+**文件**。在 `opena2a/data/playbooks/P-agy-global-switch.md` 记验收方法和经脱敏的结论。实验证据写入 `data_dir()/dogfood/p5-handbooks/agy-global/`。
+
+- 只使用临时 agyw HOME、两个获准的测试账号和临时 Orca tab。单独验证文件回退路径、keyring 隔离、软链和可能指向真实 HOME 的环境变量。所有解析后的凭据路径都须位于隔离区。Human 正在用的会话与默认账号保持原状。
+- 实验 1：让旧进程在测试 HOME 发生令牌刷新。比较凭据文件修改时间和写入前后账号占位符，验证旧进程能否写回原账号。
+- 实验 2：在同一测试 HOME 切到不同 `project_id` 的账号。用 `--conversation <id>` 恢复，观察新账号是否能续上原上下文。
+- 实验 3：核实 Orca 的空闲判据，测试原 tab 退出后能否用原参数重开，并核对自定义命令的 worker 识别。JAR-51 评论已证实 `terminal create --command …` 加 `worker-start --terminal …` 可派活，空闲判定和原 tab 重开仍待测。
+- 实验 4：在尚有回合执行的测试 tab 请求切换。验证服务会等待、超时交回 rootorc，并按已完成的实际步骤恢复已退出的关联会话。记录有草稿、待确认和未知状态时的处理。
+- 方案 A 需证明至少两个原本在运行的会话能安全退出，在原 tab 恢复原上下文，并且切换后一小时凭据没有被旧账号写回。实验未通过、能力未知或观察不足时，按任务 40 的方案 B 交付。
+
+**验证**。私有报告保存每项实验的版本、前置条件、预期、观察和结论。记录至少两个测试 tab 的恢复结果与一小时凭据检查。
+
+**提交**。`docs: record isolated agy account switch experiments`。
+
+### 任务 39　接入 daemon 与 Human 汇总
+
+**文件**。修改 `opena2a/daemon/service.py`、`opena2a/daemon/delivery.py`、`opena2a/cli_daemon.py`、`skills/opena2a/SKILL.md`、`tests/test_daemon_service.py` 和 `tests/test_daemon_delivery.py`。
+
+- 按 P4 观测、分级、投递顺序接入处置。短事务认领事件和将执行的外部步骤。长操作独立推进，心跳和 P4 投递仍按原频率。访问同一全局凭据存储的切换串行。
+- 命令完成后验证外部状态再结案。进程异常后按已执行步骤核实状态。外部结果不明时保留待人工核对，避免重复切换、重复换票或重复发信。
+- 账号写操作受 D22 决定的权限约束。建议模式记录目标账号占位符、支持证据和待执行步骤，交 rootorc。rootorc 核验手动执行结果后可用事件命令结案。由服务执行时也记录同样证据、执行人类别、事后验证与回滚结果。
+- rootorc 用事件详情和处理结果汇总自动完成数、持续失败及需 Human 决定项。一次处置只进入一次汇总。P4 投递失败的 Human 兜底、DSH 失效告警与 Human 专属事项仍走既有通道。
+- 验收夹具覆盖自动权限开启和只建议两种流程，以及 DSH 缺失、Orca 缺失、工具版本变化、重启与 dry-run。实跑用两份获准测试账号触发 Codex 撞限，证明切换、邮件唤醒、可继续工作和 Human 汇总。JAR-44 其余 CLI 的 headless 参数只记已核验的能力，作为后续启动工作证据。
+
+**验证**。运行 `python -m unittest discover -s tests -v`、`python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`。把实跑结果记入私有验收报告。
+
+**提交**。`feat: connect playbook recovery and summaries to the daemon`。
+
+### 任务 40　P-agy-global-switch 的实验决策与过渡（JAR-51）
+
+**文件**。完成 `opena2a/data/playbooks/P-agy-global-switch.md`。修改手册索引、`opena2a/ops/agy.py`、`opena2a/daemon/orca.py` 和 `tests/test_ops_agy.py`。
+
+- **方案 A 的启用条件**。任务 38 通过，版本和账号写权限已核验，且能完整辨认使用默认 HOME 的 agy。Orca 仍返回 `account_home_unknown` 时，按 D17 只进行会话级处理。
+- **方案 A 的前置检查**。核对目标账号的所需额度池。保存所有默认 HOME tab 的 worktree、启动参数、conversation id 和先前工作状态。恢复清单只在私有目录存 0600 文件。等待这些会话全部空闲。调用前重查集合，并阻止已知启动入口在切换期间拉起新进程。
+- **方案 A 的执行**。在匹配当前 tab 和进程身份后逐个送 `/exit`，保留 Orca tab。确认没有旧进程后才执行 `agy-auth switch --target cli <目标账号>`。用 `agy-auth current` 和 `agy models` 对照账号及模型，再以原 argv 加 `--conversation <id>` 在原 tab 恢复。只向原来未完成任务且已确认恢复成功的会话发一次“继续”。
+- **方案 A 的验证与回滚**。逐 tab 验证上下文和进度。复查切换后至少一小时内的账号状态。部分退出失败时按原账号恢复已退出的 tab。部分恢复失败时根据清单交 rootorc 核对，保留未恢复项。需切回旧账号时先安全退出新账号进程，再用同样的 CLI 切换与恢复流程。保留 Human 授权的 `/exit` 例外，仅用于本手册核验过的默认 HOME agy。
+- **方案 B 的交付**。实验失败、未完成或现场前提不成立时，将全局手册标待复核并报告失败项。沿任务 36 的 P3 两步启动，让 `recommend` 按已配置的 `agyw_profile` 选新会话账号。原 tab 继续原账号，由 rootorc 对新会话做交接，用 P3 的 `report` 记录新派遣。自动改变以后新会话的默认账号或加垫片见 D27。
+- 测试四项实验中任一未通过时均可走方案 B，且不会触发全局写入。覆盖忙或未知、会话清单变化、部分退出、切换后验证失败、恢复失败和回滚。复核方案 B 仅涉及新会话。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_ops_agy.py' -v`、`python -m unittest discover -s tests -v`、`python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`。按任务 38 的证据验收启用条件及降级路径。
+
+**提交**。`feat: gate agy global switching on isolated recovery evidence`。
+
+## 三十一、P5 的取舍
+
+- 选择把手册正文存 Markdown，版本和操作标识存相邻 TOML。程序按固定操作标识执行。仓库内容供 Human 和 rootorc 审阅。
+- 选择沿用同一个私有 SQLite。P4 事件、处置记录和收件人回执继续用原事件号关联。P3 的 `route_id` 仍只关联选用和派遣结果。
+- 优先使用实际剩余额度和已核验的账号范围。继续沿用 D19 的认证提醒规则。取得可核验的认证失效证据后，再由 D30 决定是否影响推荐。
+- JAR-51 方案 A 的选择由实验决定。方案 B 复用 P3。方案 C 的防写回守护仍有竞态窗口，旧进程也仍用旧账号，因此本期不排入任务。
+- 配置审查、手册升级和自动权限变化按 0010 §11 走现有审查。P6 接手一般会话搬迁和 rootorc 交接。
+
+## 三十二、P5 待 rootorc 决定
+
+| 决策 | 选项 | 推荐 |
+|---|---|---|
+| D22 账号写操作的权限 | A。服务只给建议，rootorc 逐次核对并执行。B。按手册、版本和作用域预先授权服务执行。C。先演练及记录人工处置，验收后再按手册开放。 | C。先完成 Codex 端到端验收，再申请对 Codex switch、验证和“继续”的预授权，兑现 P5 的自动恢复目标。Grok 和 agy 的 switch/use、rotate、显式 refresh 及其他账号写操作逐项批准，login 需要 Human 参与时直接交 Human。可借用 §11 的 A/B/C 记录批准、结果和撤销。是否用连续 10 次批准作开放门槛由 rootorc 确认。影子观察可比较决策，运行权限仍以显式授权为准。 |
+| D23 Codex 全空闲的实现 | A。用支持完整等待的 codex-auth 版本。B。服务先用结构化证据核实全部空闲并防止新会话介入，再调用现有 codex-auth。C。证据不足时由 rootorc 选择维护窗口。 | 优先 A。本机 0.11.1 验证不出内建等待时，B 只有在可核实全部受影响会话且能约束切换竞态时才启用。其他现场用 C。 |
+| D24 Orca 邮件唤醒失败 | A。交 rootorc 负责恢复原会话。B。另申请只对已核验交互输入区提交一次“继续”。C。对已退出进程重新派遣。 | 保持邮件优先。交互会话邮件失效用 A，已退出的 `codex exec` 用 C 并由 rootorc 判断。B 需另行批准 Orca 终端输入例外。 |
+| D25 Grok 切换和定时器 | A。自动化只开放隔离 `run`，全局切换走 rootorc 的维护窗口。B。先给定时刷新和受托操作接同一互斥，再开放全局切换。C。全量建议，待只读额度和互斥均验证后启用。 | 先 C。只读额度和同账号互斥已证明时开放 A。需要全局自动切换再做 B。 |
+| D26 agy 认证修复的代理写权限 | A。只建议，由 rootorc 运行脚本。B。验收通过后预授权固定脚本和模式，由服务按手册运行。 | 先 A。代理结构和回滚实测通过后再开放 B。mihomo 重载可能影响同机其他会话。 |
+| D27 JAR-51 方案 B 的默认入口 | A。使用现有 P3 推荐和显式 agyw 启动。B。支持 rootorc 配置新会话的默认 profile 并用启动垫片读取。 | A。已有推荐、派活和报告链路可用。B 会改变其他新启动的 agy，另行确认范围。 |
+| D28 Orca 终端元数据中的 agyw profile | A。保留 P3 启动方式，接受受限本机元数据中可见 profile。B。以私有文件或环境引用传入 profile，确认 Orca 命令元数据只含占位符。 | B。先确认受支持的传参通道。在确定前按 D22 使用获准的测试映射做验收。 |
+| D29 DSH 持久会话丢失 | A。由 rootorc 核对后决定重建。B。允许服务在证实原会话不可恢复后创建并登记替代会话。 | A。会话身份不明时由 rootorc 核对历史是否可恢复，以免已有会话被替换。 |
+| D30 认证失败影响推荐 | A。延续 D19，只记录及上报。B。按 0010 §10.1，仅对有来源身份和明确错误码的账号临时排除，修复后清除。 | A 起步。拿到可靠归属与恢复观测后再开 B，避免某个隔离 tab 的失败影响全局账号。 |
+| D31 Human 汇总时机 | A。rootorc 每日汇总。B。rootorc 在处理下一次任务汇报时附带汇总。 | A。恢复完成不逐条打扰 Human。需要 Human 决定或 P4 兜底的事项即时上报。 |
+
+## 三十三、P5 自查记录
+
+- **范围**。任务 31–40 对应第一节和 JAR-36、JAR-37、JAR-44、JAR-51。五本手册含版本检查、事后验证及回滚。P3 的 agyw 启动和 P4 的事件、分级、投递、回执与心跳有对应接续点。
+- **来源**。核对了 0010 §5.2、§10、§11，0011 第八、十二、十五节及 P2–P4 接口。本机工具帮助、已安装的 Codex 切换脚本、GrokSwitch README 和 OPS 手册、agyw 0.3 README 与 repair-agy-access Skill 提供行为依据。[JAR-36](https://linear.app/jarvanai/issue/JAR-36) · [JAR-37](https://linear.app/jarvanai/issue/JAR-37) · [JAR-44](https://linear.app/jarvanai/issue/JAR-44) · [JAR-51 与实测评论](https://linear.app/jarvanai/issue/JAR-51)
+- **实测边界**。JAR-51 已有隔离 worker 证据，整体方案 A 需完成四项实验及一小时观察。Codex 全空闲与邮件唤醒、Grok 只读额度与锁覆盖、DSH harness 权限和代理结构均列为实施验收。
+- **未决事项**。D22–D31 各列选项和推荐。手册采用 Markdown 和 TOML、首版范围用闭区间、复用 P3 argv 和 P4 SQLite 是本计划的实现选择。
+- **验收**。本次交付实施计划。账号状态、Human 正在用的会话与 Linear 工单未做写操作。实现者执行各任务的夹具和隔离验收，再核对整体验收。
