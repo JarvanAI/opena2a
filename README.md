@@ -125,7 +125,11 @@ OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
 
 Store the service configuration in `~/.config/opena2a/daemon.toml` with mode `0600`. Set `orca_environment` for the intended runtime and optionally pin it with `runtime_id`. Use `registry_config` to point to the AO directory configuration. For a setup without a Registry, add one `[[recipients]]` entry per rootorc with `name` and a `mailbox` of the form `run:<run-id>`.
 
-The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` with mode `0600`. Set `human_channel = "file"` to use the file alone. The default `"auto"` also tries `notify-send` when `DISPLAY` or `WAYLAND_DISPLAY` and a desktop notification session are available. Rootorc can acknowledge a viewed alert with `opena2a daemon --ack '<receipt-id>'` using the same data directory as the service. For an isolated drill, pass the same `OPENA2A_DATA_DIR` to `--ack`.
+The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` with mode `0600`. Set `human_channel = "file"` to use the file alone. The default `"auto"` also tries `notify-send` when `DISPLAY` or `WAYLAND_DISPLAY` and a desktop notification session are available.
+
+Run `opena2a daemon --health --json` and acknowledge a viewed alert with `opena2a daemon --ack '<receipt-id>'` from the same HOME as the service. Both commands use the default data directory `~/.local/share/opena2a`. For an isolated HOME or drill, set `OPENA2A_DATA_DIR` to the service or drill's absolute data directory when running either command. `--config` selects the TOML file only.
+
+Screen-based checks match fixed messages in the visible terminal screen. Messages that have scrolled off or been replaced by a redraw can be missed.
 
 The wheel bundles [opena2a.service](opena2a/data/systemd/opena2a.service). Confirm that the absolute CLI path in `ExecStart` can run `opena2a daemon --help`, then validate the unit from the checkout with `systemd-analyze --user verify opena2a/data/systemd/opena2a.service`. The default entry point is `~/.local/bin/opena2a`. Use a private `~/.config/systemd/user/opena2a.service.d/override.conf` if you need a different absolute `ExecStart` or a service `PATH` for the account tools. Clear `ExecStart` with an empty assignment before overriding it. Select the Orca runtime in the private daemon configuration.
 

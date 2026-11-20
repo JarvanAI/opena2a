@@ -28,6 +28,7 @@ _MARKERS = {
         'agy_quota_limit': re.compile(r'Individual quota reached[.!]?\s+Resets in\s+[0-9]+[hmds](?:\s+[0-9]+[hmds])*[.!]?'),
     },
 }
+_AGY_CHROME = re.compile(r'(?:Introducing(?:\s+.*)?|(?:Press\s+)?esc to dismiss[.!]?|›)?', re.IGNORECASE)
 _BUDGET = 22
 _SCREEN_BYTES = 65536
 _SCREEN_LINES = 80
@@ -333,23 +334,27 @@ def _read_markers(reader, endpoint, started_at, *, stopped):
         # Only use a stream cursor explicitly tied to the current Dispatch boundary.
         cursor = screen.get('dispatchStartCursor')
         if type(cursor) is not int or _stamp(screen.get('dispatchStartedAt')) != started_at:
-            return (), False
+            return (), False, False
         screen = _object(reader.query(*args, '--cursor', str(cursor), *limits).get('terminal'))
         if screen.get('source') != 'stream' or screen.get('limited') is True:
-            return (), False
+            return (), False, False
     elif screen.get('source') != 'screen' or screen.get('limited') is True:
-        return (), False
+        return (), False, False
     lines = screen.get('tail')
     if (screen.get('handle') != endpoint.handle or screen.get('truncated') is not False
             or not isinstance(lines, list) or len(lines) > _SCREEN_LINES
             or any(not isinstance(line, str) for line in lines)):
-        return (), False
+        return (), False, False
     if screen.get('incarnationId', endpoint.incarnation) != endpoint.incarnation:
         raise CommandError('orca_endpoint_changed')
     actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', endpoint.handle).get('terminal')))
     if not _same_endpoint(endpoint, actual):
         raise CommandError('orca_endpoint_changed')
-    return match_screen(endpoint.agent, lines, waiting=endpoint.waiting, stopped=stopped), True
+    agy_chrome_only = (
+        endpoint.agent == 'antigravity' and actual.last_output_at == endpoint.last_output_at
+        and all(_AGY_CHROME.fullmatch(line.strip().strip(' │┃╭╮╰╯┌┐└┘─━')) for line in lines)
+    )
+    return match_screen(endpoint.agent, lines, waiting=endpoint.waiting, stopped=stopped), True, agy_chrome_only
 
 
 def _registry_owners(reader, config, directory, runs, endpoints, codes):
@@ -452,6 +457,7 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
     if state is None and worker_stage in ('start_unknown', 'turn_start_unobserved'):
         state = worker_stage
     markers, screen_known = (), False
+    last_progress_at = endpoint.last_output_at if endpoint else None
     stopped_at = _stamp(stopped[0][0].get('created_at')) if stopped else None
     current_stop_screen = bool(stopped_at and endpoint and endpoint.last_output_at
                                and started_at and started_at <= endpoint.last_output_at <= stopped_at)
@@ -462,7 +468,9 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
             current_output and state in ('running', 'start_unknown', 'turn_start_unobserved')
         )))
     ):
-        markers, screen_known = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
+        markers, screen_known, agy_chrome_only = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
+        if agy_chrome_only:
+            last_progress_at = None
         if not screen_known:
             codes.add('orca_screen_incomplete')
     stop = stopped[0][1]['stopReason'] if stopped and mail_complete and not done else None
@@ -474,7 +482,7 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
         owner=owner.key if owner else None, home=endpoint.home if endpoint else None,
         pools=endpoint.pools if endpoint else (), scope=reader.key('runtime'), live=live,
         stop_reason=stop, done=done, markers=markers, screen_known=screen_known, waiting=_wait(observed),
-        started_at=started_at, last_progress_at=endpoint.last_output_at if endpoint else None, state=state,
+        started_at=started_at, last_progress_at=last_progress_at, state=state,
         expected=registered and live is True, dispatched=handle not in coordinators,
     ), endpoint
 

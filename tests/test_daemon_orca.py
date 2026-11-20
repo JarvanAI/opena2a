@@ -155,6 +155,29 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(any('check' in argv or 'send' in argv for argv, _ in runtime.calls))
         self.assertTrue(all(timeout <= 5 for _, timeout in runtime.calls))
 
+    def test_agy_banner_is_not_progress(self):
+        class StartingRuntime(SyntheticRuntime):
+            def __call__(self, argv, *, timeout):
+                payload = json.loads(super().__call__(argv, timeout=timeout))
+                result = payload['result']
+                if argv[1:3] == ['orchestration', 'inbox']:
+                    result.update(messages=[], count=0)
+                elif argv[1:3] == ['terminal', 'read']:
+                    result['terminal']['tail'] = self.lines
+                return json.dumps(payload)
+
+        runtime = StartingRuntime()
+        runtime.workers[0]['projection']['stage'] = {'activity': 'start_unknown'}
+        output_at = '2031-05-01T12:01:00Z'
+        runtime.terminals[-1]['lastOutputAt'] = output_at
+        banner = ['│ Introducing the new model │', 'Press esc to dismiss', '›']
+        for lines, expected in ((banner, None), (banner + ['Reading files'], output_at)):
+            with self.subTest(lines=lines):
+                runtime.lines = lines
+                worker = next(s for s in self.observe(runtime).sessions if s.agent == 'antigravity')
+                self.assertTrue(worker.screen_known)
+                self.assertEqual(worker.last_progress_at, expected)
+
     def test_partial_or_replaced_runtime_cannot_prove_absence_or_route(self):
         from opena2a.daemon.orca import recipients_for
         for fault in ('partial', 'replaced', 'changed_terminal'):

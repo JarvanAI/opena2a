@@ -18,6 +18,8 @@ At the start of each rootorc turn, run `opena2a daemon --health --json` once. If
 
 Read alerts in your own Orca Run mailbox or terminal reminder. Once you have seen an alert, record its receipt with `opena2a daemon --ack '<receipt-id>'`. Use the existing Orca reporting flow to communicate how you handled the event.
 
+Both `--health` and `--ack` use the default data directory `~/.local/share/opena2a` under the service's HOME. From an isolated HOME or when inspecting a drill, set `OPENA2A_DATA_DIR` to the absolute data directory used by the service or drill. `--config` selects the TOML file only. Screen-based checks use fixed messages in the visible terminal screen, so a redraw or scroll can hide a message.
+
 ## Choose
 
 Use the globally installed `opena2a` command for `recommend` and `report`. Run one recommendation for the requested role and task. Use the specialty tag only when the task requires it.
