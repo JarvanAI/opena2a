@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -171,6 +172,55 @@ class CliRecommendTests(unittest.TestCase):
             self.assertEqual(json.loads(payload)[0]['flags'], ['stale'])
 
     def test_report_refresh_failure_warns_and_records_outcome(self):
+    def test_report_skips_refresh_for_duplicate_or_missing_start(self):
+        self.prepare()
+        route = self.read_route()
+        with (patch.object(cli_recommend, 'needs_refresh', return_value=True) as refresh,
+              patch.object(cli_recommend, 'collect_quota', return_value=CollectResult({}, {}, [])) as collect):
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed'), (2, '', 'start_missing\n'))
+            start = self.report(route, 'start', '--cached')
+            self.assertEqual(start[0], 0)
+            self.assertEqual(self.report(route, 'start'), start)
+            self.clock = END
+            finish = self.report(route, 'finish', '--status', 'completed', '--cached')
+            self.assertEqual(finish[0], 0)
+            self.assertEqual(self.report(route, 'finish', '--status', 'completed'), finish)
+            self.assertEqual(self.report(route, 'finish', '--status', 'failed'), (2, '', 'finish_conflict\n'))
+            refresh.assert_not_called()
+            collect.assert_not_called()
+
+    def test_report_any_refresh_error_still_records(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW)
+        for error in (KeyError(SECRET), TypeError(SECRET), sqlite3.OperationalError(SECRET)):
+            with self.subTest(error=type(error)):
+                route = self.read_route()
+                with patch.object(cli_recommend, 'collect_quota', side_effect=error):
+                    code, out, err = self.report(route, 'start')
+                self.assertEqual((code, err), (0, ''))
+                self.assertEqual(json.loads(out)['warnings'], ['refresh_failed'])
+                windows = self.conn.execute(
+                    'SELECT start_windows FROM outcomes WHERE route_id = ?', (route['route_id'],),
+                ).fetchone()[0]
+                self.assertIn('refresh_failed', json.loads(windows)[0]['flags'])
+                self.assertNotIn(SECRET, out)
+
+    def test_recommend_reports_open_pool_outcomes_and_warns_when_stale(self):
+        self.prepare()
+        self.clock = '2029-12-31T11:00:00Z'
+        old = self.read_route()
+        self.assertEqual(self.report(old, 'start', '--cached')[0], 0)
+        self.clock = NOW
+        current = self.read_route()
+        self.assertEqual(current['primary']['quota']['open_outcome_count'], 1)
+        self.assertIn(f'open_outcome_stale:{ACCOUNT}', current['warnings'])
+        self.assertEqual(self.report(current, 'start', '--cached')[0], 0)
+        self.assertEqual(self.read_route()['primary']['quota']['open_outcome_count'], 2)
+        self.assertEqual(self.report(old, 'finish', '--status', 'cancelled', '--cached')[0], 0)
+        next_route = self.read_route()
+        self.assertEqual(next_route['primary']['quota']['open_outcome_count'], 1)
+        self.assertNotIn(f'open_outcome_stale:{ACCOUNT}', next_route['warnings'])
+
         self.prepare()
         self.observation(self.conn, 'weekly', NOW, 32, source='orca')
         self.observation(self.conn, '5h', NOW, 14)

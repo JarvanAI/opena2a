@@ -88,6 +88,37 @@ def _capture_windows(windows: list[QuotaRow], account: str | None, pool: str | N
     return [readings[period] for period in PERIODS if period in readings]
 
 
+def _report_state(
+    conn, route_id: str, candidate_id: str, phase: str, now: str, status: str | None, human_rating: str | None,
+) -> tuple[StoredCandidate, sqlite3.Row | None]:
+    candidate = lookup_candidate(conn, route_id, candidate_id)
+    account, pool = candidate.data['account'], candidate.data['quota']['pool']
+    if (account is not None and not is_account_id(account)) or (pool is not None and pool not in POOLS):
+        raise ReportError('candidate_invalid')
+    previous = conn.execute(
+        'SELECT * FROM outcomes WHERE route_id = ? AND target_role = ?', (route_id, candidate.target_role),
+    ).fetchone()
+    if previous is not None and previous['candidate_id'] != candidate_id:
+        raise ReportError('candidate_conflict')
+    if phase == 'finish':
+        if previous is None:
+            raise ReportError('start_missing')
+        if previous['finished_at'] is None:
+            if now < previous['started_at']:
+                raise ReportError('time_order')
+        elif (previous['status'], previous['human_rating']) != (status, human_rating):
+            raise ReportError('finish_conflict')
+    return candidate, previous
+
+
+def report_needs_windows(
+    conn, route_id: str, candidate_id: str, phase: str, now: str, status: str | None, human_rating: str | None,
+) -> bool:
+    """Preflight a report before gathering quota facts for a new phase."""
+    _, previous = _report_state(conn, route_id, candidate_id, phase, format_utc(now), status, human_rating)
+    return previous is None or (phase == 'finish' and previous['finished_at'] is None)
+
+
 def _report(
     conn, route_id: str, candidate_id: str, phase: str, now: str, windows: list[QuotaRow],
     status: str, human_rating: str | None,
@@ -101,16 +132,9 @@ def _report(
         raise
 
     with conn:
-        candidate = lookup_candidate(conn, route_id, candidate_id)
+        candidate, previous = _report_state(conn, route_id, candidate_id, phase, now, status, human_rating)
         account, pool = candidate.data['account'], candidate.data['quota']['pool']
-        if (account is not None and not is_account_id(account)) or (pool is not None and pool not in POOLS):
-            raise ReportError('candidate_invalid')
         key = (route_id, candidate.target_role)
-        previous = conn.execute(
-            'SELECT * FROM outcomes WHERE route_id = ? AND target_role = ?', key,
-        ).fetchone()
-        if previous is not None and previous['candidate_id'] != candidate_id:
-            raise ReportError('candidate_conflict')
 
         if phase == 'start':
             if previous is None:
@@ -122,15 +146,9 @@ def _report(
             else:
                 readings = json.loads(previous['start_windows'])
         else:
-            if previous is None:
-                raise ReportError('start_missing')
             if previous['finished_at'] is not None:
-                if (previous['status'], previous['human_rating']) != (status, human_rating):
-                    raise ReportError('finish_conflict')
                 readings = json.loads(previous['end_windows'])
             else:
-                if now < previous['started_at']:
-                    raise ReportError('time_order')
                 readings = _capture_windows(windows, account, pool)
                 conn.execute(
                     'UPDATE outcomes SET finished_at = ?, status = ?, human_rating = ?, end_windows = ? '

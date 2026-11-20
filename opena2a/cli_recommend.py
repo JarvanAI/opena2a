@@ -19,13 +19,11 @@ from .paths import config_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.collect import SOURCES, collect_quota, latest_quota, needs_refresh
 from .quota.forecast import load_quota_rules
-from .quota.model import QuotaSourceError
 from .router.recommend import RouteRequest, recommend
 from .router.records import (
-    FINISH_STATUSES, HUMAN_RATINGS, ReportError, lookup_candidate, record_finish, record_start, save_decision,
+    FINISH_STATUSES, HUMAN_RATINGS, ReportError, record_finish, record_start, report_needs_windows, save_decision,
 )
 from .router.rules import ROLES, RouteRulesError, load_route_rules
-from .runner import CommandError
 from .store import StoreError, open_db
 from .timeutil import format_utc
 
@@ -128,27 +126,27 @@ def recommend_main(argv: list[str] | None = None) -> int:
         return _print_error(error)
 
 
-def _report_windows(conn, accounts, rules, cached):
-    now, _ = _clock()
-    if cached or not needs_refresh(conn, now, rules.max_age_minutes):
-        return now, latest_quota(conn, accounts, now, rules.max_age_minutes), ()
-
-    before = conn.execute('SELECT coalesce(max(id), 0) FROM quota_runs').fetchone()[0]
-    try:
-        result = collect_quota(conn, accounts=accounts, now=now, max_age_minutes=rules.max_age_minutes)
-    except (CommandError, QuotaSourceError, OSError, ValueError):
-        statuses = dict.fromkeys(SOURCES, 'failed')
-    else:
-        statuses = result.statuses
-    now, _ = _clock()
+def _report_windows(conn, accounts, rules, now, *, cached):
+    statuses, refreshed = {}, set()
+    if not cached:
+        try:
+            if needs_refresh(conn, now, rules.max_age_minutes):
+                before = conn.execute('SELECT coalesce(max(id), 0) FROM quota_runs').fetchone()[0]
+                result = collect_quota(conn, accounts=accounts, now=now, max_age_minutes=rules.max_age_minutes)
+                statuses = result.statuses
+                refreshed = {
+                    tuple(row) for row in conn.execute(
+                        'SELECT account, pool, period, observed_at, source FROM quota_observations '
+                        'JOIN quota_runs ON quota_runs.id = run_id WHERE run_id > ? AND quota_runs.ok = 1',
+                        (before,),
+                    )
+                }
+        except Exception:
+            # A failed refresh must not prevent reporting with the cache.
+            statuses = dict.fromkeys(SOURCES, 'failed')
+        if statuses:
+            now, _ = _clock()
     windows = latest_quota(conn, accounts, now, rules.max_age_minutes)
-    refreshed = {
-        tuple(row) for row in conn.execute(
-            'SELECT account, pool, period, observed_at, source '
-            'FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id WHERE run_id > ? AND quota_runs.ok = 1',
-            (before,),
-        )
-    }
     for index, window in enumerate(windows):
         if window.source in statuses:
             identity = (window.account, window.pool, window.period, window.observed_at, window.source)
@@ -173,11 +171,15 @@ def report_main(argv: list[str] | None = None) -> int:
             parser.error('status is required for finish only')
         if args.phase == 'start' and args.human_rating is not None:
             parser.error('human rating is allowed for finish only')
-        accounts = load_accounts()
-        rules = load_quota_rules()
+        now, _ = _clock()
         with closing(open_db()) as conn:
-            lookup_candidate(conn, args.route_id, args.candidate_id)
-            now, windows, warnings = _report_windows(conn, accounts, rules, args.cached)
+            windows, warnings = [], ()
+            if report_needs_windows(
+                conn, args.route_id, args.candidate_id, args.phase, now, args.status, args.human_rating,
+            ):
+                now, windows, warnings = _report_windows(
+                    conn, load_accounts(), load_quota_rules(), now, cached=args.cached,
+                )
             if args.phase == 'start':
                 receipt = record_start(conn, args.route_id, args.candidate_id, now, windows)
             else:
