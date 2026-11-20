@@ -21,6 +21,7 @@ from ..quota.accounts import load_accounts
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from .agy_switch import Census, Pane, SwitchError, conversation_arg
 from .agy_switch_accounts import AgyAccounts
+from .agy_switch_routes import AgyRouting
 
 
 @dataclass(frozen=True)
@@ -77,10 +78,10 @@ def _locked_conversation(process_path, home, pid):
     return next(iter(found)) if len(found) == 1 else None
 
 
-def launch_fence(home=None):
+def launch_fence(home=None, *, isolated=False):
     # One lock for the default HOME, even when clients override the data directory.
-    return private_lock((home or default_home()).resolve() / '.local/share/opena2a/agy-switch.lock',
-                        blocking=False)
+    name = 'agy-isolated-switch.lock' if isolated else 'agy-switch.lock'
+    return private_lock((home or default_home()).resolve() / '.local/share/opena2a' / name, blocking=False)
 
 
 def default_home():
@@ -115,6 +116,7 @@ class LocalHost:
             raise SwitchError('default_home_required')
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
+        self.routing = AgyRouting(self.account_path, runner=self.accounts.tool)
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
         self.runtime = self.config.runtime_id
@@ -187,8 +189,12 @@ class LocalHost:
         reader = self.reader()
         revision = sha256(self.account_path.read_bytes()).hexdigest()
         accounts = load_accounts(self.account_path)
-        agyw_homes = {(self.home / '.agyw' / 'homes' / item.agyw_profile).resolve()
-                     for item in accounts if item.agyw_profile}
+        agyw_homes = {}
+        for item in accounts:
+            if item.agyw_profile:
+                home = self.home / '.agyw' / 'homes' / item.agyw_profile
+                if home.resolve() == home:
+                    agyw_homes[home] = item.id
         terminals = self._terminals(reader)
         agents = reader.query('agent', 'list')
         if agents.get('truncated') is not False:
@@ -246,14 +252,14 @@ class LocalHost:
                 conversation = conversation_arg(argv)
                 if conversation is None and not any(arg.startswith('--conversation') for arg in argv[1:]):
                     conversation = _locked_conversation(path, actual_home, process.pid)
-                if conversation is None:
+                if conversation is None and home == 'default':
                     state = 'conversation_unknown'
                 observation = (activity, endpoint.waiting, endpoint.last_output_at)
                 worker_incarnation, dispatch = dispatched.get(endpoint.handle, (None, None))
                 permitted = endpoint.handle not in coordinators and worker_incarnation == endpoint.incarnation
                 panes.append(Pane(endpoint.handle, endpoint.incarnation, chain[-1].key, process.key, home,
                                   state, repr(observation), permitted, argv, cwd, conversation,
-                                  dispatch if permitted else None))
+                                  dispatch if permitted else None, agyw_homes.get(actual_home)))
             except (FileNotFoundError, ProcessLookupError):
                 codes.add('orca_process_changed')
         if len({pane.handle for pane in panes}) != len(panes):
@@ -309,6 +315,10 @@ class LocalHost:
         return endpoint, shell, processes
 
     def exited(self, pane):
+        if pane.home == 'isolated':
+            # The operator can close an isolated pane altogether. A fresh
+            # complete census independently checks for replacement sessions.
+            return pane.process[0] not in self.processes()
         _, shell, processes = self._bound_terminal(self.reader(), pane)
         return pane.process[0] not in processes and shell.foreground == shell.group
 
@@ -452,7 +462,7 @@ class LocalHost:
         return 'terminal_unknown'
 
     def record(self, plan):
-        record = {'view': plan.view(), 'runtime': plan.census.runtime, 'revision': plan.census.revision,
+        record = {'view': plan.view(), 'runtime': plan.census.runtime, 'revision': plan.revision,
                   'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()},
                   'restored': {key: pane.process for key, pane in plan.restored.items()}}
         atomic_private_text(self.root / (plan.id + '.json'), json.dumps(record))

@@ -37,10 +37,11 @@ approved operator and record which tool versions and evidence are available.
 
 1. Confirm whether Human wants a default-HOME switch or all agy work on one
    account. The CLI switch affects the default HOME. For all agy work, plan
-   an approved change to the private account configuration. Remove other
-   accounts' `agyw_profile` mappings or set `tracked = false`, and have their
-   operators close or migrate existing isolated sessions. Coordinate the
-   route change with the launch restriction during the switch.
+   an approved `paused_until` date for the other accounts and have their
+   operators close or migrate existing isolated sessions. Keep profile
+   mappings and tracking settings. Recommendation eligibility returns on
+   the pause date. Coordinate the route change with the launch restriction
+   during the switch.
 2. Inventory all agy processes by their actual HOME. Match each process
    through its parent chain to its Orca tab and shell. Save a private
    `0600` restore manifest with each default-HOME tab's worktree, original
@@ -111,8 +112,8 @@ approved operator and record which tool versions and evidence are available.
   timer cleared by exit.
 - For all-agy scope, refresh quota, then check the primary and alternate P3
   recommendations for representative roles and tasks. Confirm that only
-  the target is eligible for agy work and that no former-account isolated
-  session is still running.
+  the target is eligible for agy work during the pause and that no
+  former-account isolated session is still running.
 - Record credential identity match and modification time immediately after
   switching, after restoring, and through at least one hour of observation.
   Recheck identity on any timestamp change. Escalate suspected write-back
@@ -129,7 +130,8 @@ approved operator and record which tool versions and evidence are available.
   Verify the former account using the same identity, quota comparison and
   model checks, recording any existing quota exhaustion separately.
   Restore exited sessions and their unsubmitted drafts on the former
-  account. Restore any approved routing changes and recheck recommendations.
+  account. Restore the original pause dates or their absence, refresh quota,
+  and recheck recommendations.
   Repeat the credential observation. Keep unresolved restores with rootorc.
 - Checkpoint B requires rootorc to review a failed verification and confirm
   the revised plan before another attempt. Keep tabs on the verified former

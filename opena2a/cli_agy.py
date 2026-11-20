@@ -1,7 +1,8 @@
 """Preview or coordinate an approved local agy switch."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from datetime import date
 import json
 import os
 import re
@@ -23,7 +24,8 @@ _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
 _OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
                  'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back',
-                 'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived'})
+                 'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived',
+                 'routes_applied', 'routes_verified'})
 _EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches', *RESTORE_EVIDENCE,
              'composer-empty', 'progress-observed')
 
@@ -143,6 +145,7 @@ def main(argv=None):
     mode.add_argument('--plan-id')
     switch.add_argument('--plan', action='store_true', help='read-only preview')
     switch.add_argument('--scope', choices=('default-home', 'all-agy'))
+    switch.add_argument('--pause-until', metavar='YYYY-MM-DD')
     switch.add_argument('--step', choices=STEPS)
     switch.add_argument('--tab')
     switch.add_argument('--action', choices=(*ACCOUNT_ACTIONS, 'exit'))
@@ -160,13 +163,19 @@ def main(argv=None):
             host = LocalHost()
             host.require_target(args.to)
             scope = args.scope or 'default-home'
+            until = date.fromisoformat(args.pause_until) if args.pause_until else None
+            if (scope == 'all-agy') != (until is not None) or until and until.isoformat() != args.pause_until:
+                raise SwitchError('pause_date_required')
             if args.plan:
-                _emit(Plan(host, args.to, scope).view(preview=True), machine)
+                _emit(Plan(host, args.to, scope, pause_until=until).view(preview=True), machine)
                 return 0
-            with launch_fence(host.home):
-                return _serve(host, Plan(host, args.to, scope), machine=machine)
+            with ExitStack() as stack:
+                stack.enter_context(launch_fence(host.home))
+                if scope == 'all-agy':
+                    stack.enter_context(launch_fence(host.home, isolated=True))
+                return _serve(host, Plan(host, args.to, scope, pause_until=until), machine=machine)
         plan_id = args.confirm or args.plan_id
-        if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope
+        if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope or args.pause_until
                 or not (bool(args.confirm) ^ bool(args.step))):
             raise SwitchError('invalid_arguments')
         request = {'step': 'confirm' if args.confirm else args.step, 'tab': args.tab,

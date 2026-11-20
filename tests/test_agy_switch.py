@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from datetime import date
 import io
 import json
 from pathlib import Path
@@ -302,11 +303,86 @@ class AgySwitchTests(unittest.TestCase):
                     accounts.tool(['agy-auth', 'current', '--json'])
             runner.assert_not_called()
 
+    def test_all_agy_preserves_target_isolated_session_and_pauses_routing(self):
+        plan = self.make_plan()
+        default, isolated = plan.census.panes
+        other = replace(isolated, account='<agy-ultra>')
+        keep = replace(isolated, handle='fixture-target-tab', process=(200, 130), account='<agy-free>')
+        self.host.census = replace(self.host.census, panes=(default, other, keep))
+        plan = type(plan)(self.host, plan.target, 'all-agy', pause_until=date(2090, 1, 2), clock=plan.clock)
+        self.assertEqual([row['tab'] for row in plan.view()['tabs']], ['tab-1', 'tab-2'])
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
+        for action in ('switch', 'rollback', 'refresh', 'routes'):
+            plan.request('approve', pid=8, action=action)
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_sent')
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-2')['code'], 'operator_exit')
+        self.host.census = replace(self.host.census, panes=(keep,))
+        self.host.shell_foreground = True
+        for tab in ('tab-1', 'tab-2'):
+            self.assertEqual(plan.request('check-exit', pid=8, tab=tab)['code'], 'exited')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'routes_required')
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_applied')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        self.host.route_receipt = 'routes_refresh_failed'
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_refresh_failed')
+        self.assertEqual(plan.view()['routing'], 'applied')
+        self.host.route_receipt = 'routes_verified'
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_verified')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-2')['code'], 'notify_only')
+        self.assertEqual([record[0] for record in self.host.writes], ['exit', 'dates', 'switch', 'routes', 'routes'])
+
+    def test_route_edit_changes_only_pause_and_rolls_back_original_values(self):
+        from opena2a.ops.agy_switch_routes import AgyRouting
+        from opena2a.quota.accounts import load_accounts
+        from datetime import datetime, timezone
+        from hashlib import sha256
+
+        source = ('# Preserve this header\n'
+                  '[[account]]\nid = "<agy-free>"\nagent = "antigravity"\nagyw_profile = "fixture-target"\n'
+                  '[[account]] # other\nid = "<agy-pro>"\nagent = "antigravity"\n'
+                  'paused_until = "2030-01-02"  # original pause\nagyw_profile = "fixture-old"\n'
+                  '[[account]]\nid = "<agy-ultra>"\nagent = "antigravity"\nagyw_profile = "fixture-other"\n')
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'accounts.toml'
+            path.write_text(source)
+            routing = AgyRouting(path, now=lambda: datetime(2030, 1, 1, tzinfo=timezone.utc))
+            revision = sha256(path.read_bytes()).hexdigest()
+            changes = routing.preview('<agy-free>', date(2030, 1, 3), revision)
+            post_revision = routing.apply(changes, revision)
+            target, old, other = load_accounts(path)
+            self.assertIsNone(target.paused_until)
+            self.assertTrue(old.is_paused(date(2030, 1, 2)))
+            self.assertFalse(old.is_paused(date(2030, 1, 3)))
+            self.assertEqual(old.agyw_profile, 'fixture-old')
+            self.assertEqual(other.paused_until, date(2030, 1, 3))
+            self.assertIn('  # original pause', path.read_text())
+            routing.apply(changes, post_revision, rollback=True)
+            self.assertEqual(path.read_text(), source)
+
+    def test_route_edit_refuses_concurrent_config_change(self):
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_routes import AgyRouting
+        from hashlib import sha256
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'accounts.toml'
+            path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n')
+            routing = AgyRouting(path)
+            revision = sha256(path.read_bytes()).hexdigest()
+            changes = routing.preview('<agy-free>', date(2090, 1, 2), revision)
+            path.write_text(path.read_text() + '# concurrent\n')
+            with self.assertRaisesRegex(SwitchError, '^inventory_changed$'):
+                routing.apply(changes, revision)
+            self.assertTrue(path.read_text().endswith('# concurrent\n'))
+
 
 class FakeHost:
     def __init__(self, census):
         self.census = census
         self.accounts = self
+        self.routing = self
         self.calls = []
         self.writes = []
         self.exit_result = 'exit_sent'
@@ -316,6 +392,7 @@ class FakeHost:
         self.ambiguous = False
         self.verification = 'verified'
         self.mail_result = 'mail_accepted'
+        self.route_receipt = 'routes_verified'
         self.restored_args = []
 
     def scan(self):
@@ -370,3 +447,16 @@ class FakeHost:
     def continue_terminal(self, original, current, text, nonce):
         self.writes.append(('terminal_continue', text, nonce))
         return 'terminal_sent'
+
+    def preview(self, target, until, revision):
+        return (('<agy-ultra>', None, until),)
+
+    def apply(self, changes, revision, *, rollback=False):
+        next_revision = 'original-config' if rollback else 'paused-config'
+        self.writes.append(('dates', changes, rollback))
+        self.census = replace(self.census, revision=next_revision)
+        return next_revision
+
+    def verify_routes(self, account, revision, *, target_only):
+        self.writes.append(('routes', account, target_only))
+        return self.route_receipt

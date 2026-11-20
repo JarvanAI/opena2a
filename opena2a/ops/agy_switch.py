@@ -27,11 +27,12 @@ class Pane:
     cwd: str
     conversation: str | None = None
     dispatch: tuple[str, str, str] | None = None
+    account: str | None = None
 
     @property
     def binding(self):
         return (self.handle, self.incarnation, self.shell, self.process, self.home,
-                self.dispatched, self.argv, self.cwd, self.conversation, self.dispatch)
+                self.dispatched, self.argv, self.cwd, self.conversation, self.dispatch, self.account)
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class Census:
 ACCOUNT_ACTIONS = ('import', 'switch', 'refresh', 'routes', 'rollback')
 STEPS = ('status', 'check-idle', 'approve', 'revoke', 'exit', 'check-exit',
          'prepare', 'import', 'switch', 'verify', 'verify-original', 'rollback',
-         'restore', 'check-restore', 'continue', 'check-continue', 'exit-restored', 'finish')
+         'restore', 'check-restore', 'continue', 'check-continue', 'exit-restored', 'routes', 'finish')
 RESTORE_EVIDENCE = ('history-ready', 'history-unfinished', 'history-timer', 'draft-restored')
 IDLE_TIMEOUT = 1800
 
@@ -74,7 +75,7 @@ def restore_argv(pane):
 
 
 class Plan:
-    def __init__(self, host, target, scope, *, clock=time.monotonic):
+    def __init__(self, host, target, scope, *, pause_until=None, clock=time.monotonic):
         self.host = host
         self.id = uuid4().hex
         self.target = target
@@ -82,6 +83,12 @@ class Plan:
         self.clock = clock
         self.deadline = clock() + IDLE_TIMEOUT
         self.census = host.scan()
+        self.revision = self.census.revision
+        self.pause_until = pause_until
+        self.pauses = host.routing.preview(target, pause_until, self.revision) if scope == 'all-agy' else ()
+        self.route_state = 'pending' if scope == 'all-agy' else None
+        if self._scope_unknown(self.census):
+            raise SwitchError('account_home_unknown')
         self.tabs = {f'tab-{i}': pane for i, pane in enumerate(self._selected(self.census), 1)}
         self.current = {pane.handle: pane for pane in self.tabs.values()}
         self.idle_checks = {}
@@ -104,13 +111,18 @@ class Plan:
         self.drafts = set()
 
     def _selected(self, census):
-        return tuple(pane for pane in census.panes if self.scope == 'all-agy' or pane.home == 'default')
+        return tuple(pane for pane in census.panes if pane.home == 'default'
+                     or self.scope == 'all-agy' and pane.account != self.target)
+
+    def _scope_unknown(self, census):
+        return self.scope == 'all-agy' and any(pane.home == 'isolated' and pane.account is None
+                                              for pane in census.panes)
 
     def _refresh(self):
         observed = self.host.scan()
-        if (observed.runtime, observed.revision) != (self.census.runtime, self.census.revision):
+        if (observed.runtime, observed.revision) != (self.census.runtime, self.revision):
             raise SwitchError('inventory_changed')
-        if observed.codes:
+        if observed.codes or self._scope_unknown(observed):
             raise SwitchError('inventory_blocked')
         current = {pane.handle: pane for pane in self._selected(observed)}
         originals = {pane.handle: (tab, pane) for tab, pane in self.tabs.items()}
@@ -128,8 +140,8 @@ class Plan:
             return False
         if tab in self.restored and current.process != self.restored[tab].process:
             return False
-        return ((current.incarnation, current.shell, current.home, current.cwd)
-                == (original.incarnation, original.shell, original.home, original.cwd)
+        return ((current.incarnation, current.shell, current.home, current.cwd, current.account)
+                == (original.incarnation, original.shell, original.home, original.cwd, original.account)
                 and current.argv == restore_argv(original))
 
     def _idle(self, tab, pane):
@@ -141,9 +153,11 @@ class Plan:
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
             state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
-            tabs.append({'tab': tab, 'home': pane.home,
-                         'state': state or ('idle' if self._idle(tab, pane) else pane.state),
-                         'operator_required': not pane.dispatched})
+            row = {'tab': tab, 'home': pane.home, 'state': state or ('idle' if self._idle(tab, pane) else pane.state),
+                   'operator_required': not pane.dispatched or pane.home == 'isolated'}
+            if pane.account is not None:
+                row['account'] = pane.account
+            tabs.append(row)
         ready = not self.census.codes and all(row['state'] == 'idle' for row in tabs)
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
                 'scope': self.scope, 'tabs': tabs, 'ready': ready,
@@ -153,6 +167,10 @@ class Plan:
                 'verified_account': self.verified_account,
                 'continuations': dict(self.continuations), 'terminal_claim': self.terminal_claim,
                 'finished': self.finished,
+                'routing': self.route_state,
+                'pause_until': self.pause_until.isoformat() if self.pause_until else None,
+                'pauses': [{'account': account, 'from': before.isoformat() if before else None, 'until': until.isoformat()}
+                           for account, before, until in self.pauses],
                 'seconds_left': max(0, int(self.deadline - self.clock()))}
 
     def _operator(self, pid):
@@ -225,11 +243,16 @@ class Plan:
             return self._continue(step, tab, operator, evidence)
         if step == 'exit-restored':
             return self._exit_restored(tab)
+        if step == 'routes':
+            return self._routes()
         if step == 'finish':
+            routing_ready = (self.route_state in (None, 'verified', 'rollback_verified')
+                             or self.route_state == 'pending' and 'switch' not in self.account_steps)
             if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
+                    or not routing_ready
                     or self.reexits or any(self.restores.get(key) != 'restored'
                                           and (self.exits[key] == 'exited' or self.tabs[key].handle not in self.current)
-                                          for key in self.exits)):
+                                          for key in self.exits if self.tabs[key].home == 'default')):
                 return 'recovery_incomplete'
             self.finished = True
             self.host.record(self)
@@ -274,7 +297,7 @@ class Plan:
         current = self.current.get(pane.handle)
         if current is None or not self._idle(tab, current):
             raise SwitchError('waiting_idle')
-        if not current.dispatched:
+        if not current.dispatched or current.home == 'isolated':
             self._record_exit(tab, 'operator_exit')
             return 'operator_exit'
         self._record_exit(tab, 'exit_unknown')
@@ -287,12 +310,12 @@ class Plan:
             raise SwitchError('approval_required')
 
     def _prepare(self):
-        if self.scope == 'all-agy':
-            raise SwitchError('routing_unavailable')
         self._require_approvals('exit', 'switch', 'rollback', 'refresh')
+        if self.scope == 'all-agy':
+            self._require_approvals('routes')
         if self.original is None:
-            original, needs_import = self.host.accounts.prepare_accounts(self.target, tuple(self.tabs.values()))
-            if original == self.target:
+            original, needs_import = self.host.accounts.prepare_accounts(self.target, self._default_tabs())
+            if original == self.target and self.scope == 'default-home':
                 raise SwitchError('already_active')
             if needs_import:
                 self._require_approvals('import')
@@ -301,6 +324,9 @@ class Plan:
         if self.needs_import:
             self._require_approvals('import')
         return self.account_steps['prepare']
+
+    def _default_tabs(self):
+        return tuple(pane for pane in self.tabs.values() if pane.home == 'default')
 
     def _record_account(self, step, state):
         self.account_steps[step] = state
@@ -318,7 +344,7 @@ class Plan:
         self._require_approvals('refresh')
         self.verified_account = None
         try:
-            result = self.host.accounts.verify_account(account, tuple(self.tabs.values()),
+            result = self.host.accounts.verify_account(account, self._default_tabs(),
                                                        evidence == 'quota-matches',
                                                        require_available=require_available)
         except SwitchError as error:
@@ -341,7 +367,7 @@ class Plan:
         self._all_exited()
         if step in ('import', 'switch'):
             return self._write_account(step)
-        if 'switch' not in self.account_steps:
+        if 'switch' not in self.account_steps and (step != 'rollback' or self.route_state not in ('applied', 'restored')):
             raise SwitchError('step_unavailable')
         if step == 'verify':
             if 'rollback' in self.account_steps:
@@ -363,6 +389,11 @@ class Plan:
                     return 'rollback_unknown'
         result = self._verify_account(self.original, evidence, require_available=False)
         if result == 'verified':
+            if self.scope == 'all-agy' and self.route_state not in ('pending', 'restored', 'rollback_verified'):
+                self._require_approvals('routes')
+                self.revision = self.host.routing.apply(self.pauses, self.revision, rollback=True)
+                self.route_state = 'restored'
+                self.host.record(self)
             self.restores.clear()
             self.restored.clear()
             self.history.clear()
@@ -379,15 +410,19 @@ class Plan:
             raise SwitchError('step_unavailable')
         if step == 'switch' and self.needs_import and self.account_steps.get('import') != 'imported':
             raise SwitchError('import_required')
+        if step == 'switch' and self.scope == 'all-agy' and self.route_state != 'applied':
+            raise SwitchError('routes_required')
         if self.host.accounts.active_account() != self.original:
             raise SwitchError('identity_unverified')
+        if step == 'switch' and self.target == self.original:
+            return self._record_account(step, 'switched')
         self.verified_account = None
         self._record_account(step, step + '_unknown')
         try:
             self._refresh()
             self._all_exited()
             if step == 'import':
-                result = self.host.accounts.import_target(self.target, self.original, tuple(self.tabs.values()))
+                result = self.host.accounts.import_target(self.target, self.original, self._default_tabs())
             else:
                 self.host.accounts.switch_account(self.target)
                 result = 'switched' if self.host.accounts.active_account() == self.target else 'switch_unknown'
@@ -397,6 +432,8 @@ class Plan:
 
     def _restore(self, step, tab, evidence):
         pane = self._tab(tab)
+        if pane.home == 'isolated':
+            return 'notify_only'
         if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
                 or self.exits.get(tab) != 'exited' or self.reexits):
             return 'restore_unverified'
@@ -425,6 +462,28 @@ class Plan:
             except CommandError:
                 return 'restore_unknown'
         self.restores[tab] = result
+        self.host.record(self)
+        return result
+
+    def _routes(self):
+        if self.route_state is None:
+            return 'step_unavailable'
+        self._require_approvals('routes', 'refresh')
+        self._prepare()
+        if self.route_state == 'pending':
+            self._all_exited()
+            if self.host.routing.preview(self.target, self.pause_until, self.revision) != self.pauses:
+                raise SwitchError('inventory_changed')
+            self.revision = self.host.routing.apply(self.pauses, self.revision)
+            self.route_state = 'applied'
+            self.host.record(self)
+            return 'routes_applied'
+        if self.verified_account is None or self.host.accounts.active_account() != self.verified_account:
+            return 'routes_unverified'
+        target_only = self.route_state not in ('restored', 'rollback_verified')
+        result = self.host.routing.verify_routes(self.verified_account, self.revision, target_only=target_only)
+        if result == 'routes_verified':
+            self.route_state = 'verified' if target_only else 'rollback_verified'
         self.host.record(self)
         return result
 

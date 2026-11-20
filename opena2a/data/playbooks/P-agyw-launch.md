@@ -10,8 +10,9 @@ Confirm whether the request covers the default HOME or all agy work.
 Switching the default HOME leaves existing agyw sessions on their isolated
 accounts. P3 can still recommend any eligible isolated account with an
 `agyw_profile`. If Human requests a single account for all agy work, obtain
-approval to remove the other mappings or set `tracked = false`, and have
-the operators close or migrate those isolated sessions. Use the preflight in
+approval for a future `paused_until` date on the other accounts, and have
+the operators close or migrate those isolated sessions. Keep their profile
+and tracking settings so P3 can resume using them on the date. Use the preflight in
 `P-agy-global-switch` to identify sessions by process HOME, parent chain and
 Orca tab, and to obtain rootorc's approval before any exit.
 
@@ -79,8 +80,8 @@ terminals from this attempt that have yet to make work progress. Preserve
 the isolated profile and its history. For existing conversations moving
 between profiles, have rootorc hand the task off and record the new dispatch.
 After a failed all-agy switch, follow the default-HOME rollback in
-`P-agy-global-switch`. Restore prior private mappings and availability
-within the approved scope, then refresh quota and verify routing. Have
+`P-agy-global-switch`. Restore the approved entries' prior `paused_until`
+values or their absence, then refresh quota and verify routing. Have
 the operators recover any affected isolated sessions on their former
 accounts, check their context, restore readable drafts without submitting
 them, and request continuation only for unfinished work under D24.
