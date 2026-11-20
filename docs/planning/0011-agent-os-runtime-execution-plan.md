@@ -1934,6 +1934,7 @@ P5 接入五本操作手册、一个由服务托管的 DSH 持久会话和三个
 |---|---|
 | D22 账号写操作的权限（已定，rootorc 2026-11-20） | 采用 C。先演练并记录人工处置。Codex switch、验证和发“继续”端到端验收通过后，预授权服务按 P-codex-switch 自动执行。Grok 和 agy 的 switch/use、rotate、显式 refresh 等账号写操作逐项批准。login 一律交 Human。验收结果是开放门槛，本期无需累计十次批准。记录批准、结果及撤销。 |
 | D23 Codex 全空闲的实现（已定，rootorc 2026-11-20） | 采用 A。Human 提供的行为是 codex-auth 会等全部会话空闲再重启 daemon。实现者先用 `codex-auth --help` 和 switch 的帮助核实命令、参数与版本。核实不到就通过 Orca `orchestration ask` 问 rootorc。改用服务侧等待须另行决定。 |
+| D23 补充（2026-11-20 19:45，实现时核实） | 本机 codex-auth 0.11.1 没有"等全部会话空闲"的参数：它写入目标凭据后，直接调用 `codex app-server daemon restart`。`restart` 的帮助也没有提到等待空闲。所以本期 P-codex-switch 只交付建议：条件不满足就不动手（fail-closed），"继续"用测试替身；真实切换列为待 rootorc 实机验收。D22 的自动切换，要等实机验收确认两件事后再开放：`daemon restart` 对正在运行的会话有什么影响；本服务能否用结构化证据确认全部 Codex 会话都已空闲。 | — | Human 提到 codex-auth 会等全部空闲，rootorc 需要向 Human 确认，是否指更新的版本或别的工具。 |
 | D24 Orca 邮件唤醒失败（已定，rootorc 2026-11-20） | 邮件优先。切换并验证成功后，仅对有 Dispatch 的 worker，在已核验的输入框提交一次“继续”，每个事件最多一次。agy 401 后的“继续”每个 tab 最多三次。Human 自开的 tab 和 rootorc 自己的终端只通知。已退出的 `codex exec` 采用 C，由 rootorc 决定是否重新派遣。 |
 | D25 Grok 切换和定时器（已定，rootorc 2026-11-20） | 先采用 C，只给建议。只读额度和同账号互斥均验证通过后，才可按 D22 批准 A 的隔离 `run`。全局切换由 rootorc 在维护窗口处理。 |
 | D26 agy 认证修复的代理写权限（已定，rootorc 2026-11-20） | 先采用 A。服务给修复建议，rootorc 运行脚本。 |
