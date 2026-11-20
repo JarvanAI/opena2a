@@ -52,6 +52,10 @@ class QuotaAccountsTests(unittest.TestCase):
         self.assertEqual(err.code, 'id')
         self.assertEqual(err.index, 0)
 
+    def test_rejects_placeholder_with_trailing_newline(self):
+        err = self._code('[[account]]\nid = "<a>\\n"\nagent = "codex"\n')
+        self.assertEqual(err.code, 'id')
+
     def test_rejects_duplicate_id(self):
         err = self._code(
             '[[account]]\nid = "<a>"\nagent = "codex"\n'

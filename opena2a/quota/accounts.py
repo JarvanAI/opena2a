@@ -49,7 +49,7 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     if keys - _BASE_KEYS - _ALL_SOURCE_KEYS:
         raise AccountError('unknown_key', path, idx)
     account_id = item.get('id')
-    if not isinstance(account_id, str) or not _ID_RE.match(account_id):
+    if not isinstance(account_id, str) or not _ID_RE.fullmatch(account_id):
         raise AccountError('id', path, idx)
     agent = item.get('agent')
     if agent not in AGENTS:
