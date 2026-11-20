@@ -1642,6 +1642,38 @@ P4 交付本机单实例的 systemd 用户服务、定时额度采集、心跳�
 
 **提交**。`feat: package the user daemon service and document foreground acceptance`。
 
+### 任务 30：审查后的修复（2026-11-20，rootorc 决定）
+
+起因：只读审查（agy Opus 5.5 high，报告在私有区 `p4-daemon/review.md`）认为修完 I1、I2 才能合并，I3 不解决不能启用服务。编号沿用审查报告。
+
+- **I1 空闲误报**：
+  - 空闲、卡住、启动未证实这几类检测，只针对有 Dispatch 的 worker 终端。
+  - Human 自己开的 agent 终端、rootorc 自己的终端，都不做空闲检测，也不会往它们的输入框里打字提醒。
+  - 会话级事件找不到所属 rootorc 时，只记录到库里，标 `owner_unknown`，不升级到 Human。
+  - 账号级事件照旧，按 D17、D20 处理。
+- **I2 意外异常**：
+  - 常驻循环的每一轮单独捕获异常，记下固定错误码 `cycle_failed:<code>` 和健康状态，然后继续下一轮。
+  - unit 的写法：`Restart=on-failure`、`RestartSec=60`、`StartLimitIntervalSec=600`、`StartLimitBurst=5`，并对配置错误的退出码设 `RestartPreventExitStatus=2`。
+- **I3 部署**：
+  - 全局 `opena2a` 是可编辑安装，指向主仓库。P4 合并后会自动读到新代码。
+  - 启用服务之前，rootorc 先确认 `opena2a daemon --help` 和 `opena2a daemon --health` 都能用。本任务不改代码。
+- **N1**：找不到发信终端（`orca_sender_missing`）时，直接升到下一级，不再等 15 分钟。
+- **N2**：已关闭的事件也按 D14 的 45 天清理。
+- **N3**：Human 告警文件改成原子写入：先写临时文件，再改名。
+- **N4**：agy 的横幅和提示文字（例如"Introducing ..."、"esc to dismiss"）不算进展。
+- **N5、N6**：
+  - 读屏幕只读可见的一屏，算已知限制；
+  - `--ack` 和 `--health` 依赖默认数据目录，写进 Skill 和 README。
+- 测试：
+  - `test_idle_rules_only_watch_dispatched_workers`
+  - `test_unowned_session_event_is_recorded_not_escalated`
+  - `test_cycle_exception_is_recorded_and_loop_continues`
+  - `test_unit_limits_restarts_and_skips_config_errors`
+  - `test_sender_missing_escalates_without_waiting`
+  - `test_closed_events_are_pruned_after_retention`
+  - `test_human_alert_file_is_written_atomically`
+  - `test_agy_banner_is_not_progress`
+
 ## 二十四、P4 的取舍
 
 - P4 优先交付能值守的命令行和用户服务。保留已有 V1 目录 HTTP 服务。新的告警 HTTP API 和 WebUI 依第一节范围留待后续排期。
