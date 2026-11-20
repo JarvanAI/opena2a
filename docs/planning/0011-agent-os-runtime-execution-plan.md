@@ -653,7 +653,7 @@ tracked = false
   - `periodType == 'USAGE_PERIOD_TYPE_WEEKLY'` 记为 `weekly`，其他警告 `window_unknown`。
   - 已用取 `usedPercent`，`resets_at` 取 `parse_iso(resetAt)`。它没有观测时间，`observed_at` 用传入的 `now`。
   - `activeAccountId` 对上某个账号时，记 `active['grok']`。
-  - 采集时只跑 `--offline`，所以 `quotas` 总是空的。当前 Grok 账号的额度走 Orca，非激活的 Grok 账号本期没有额度，警告 `grok_inactive_untracked=<n>`。解析器仍按完整格式实现并用编造样例测试，以后 GrokSwitch 有了不刷新令牌的只读查额度方式，可以直接接上。
+  - 采集时只跑 `--offline`，所以 `quotas` 总是空的。当前 Grok 账号的额度走 Orca，非激活的 Grok 账号本期没有额度，每个这样的账号警告一条 `grok_inactive_untracked:<placeholder>`（2026-11-20 由 `=<n>` 改为点名账号，好让每个 `no_data` 行都有一条点名它的警告）。解析器仍按完整格式实现并用编造样例测试，以后 GrokSwitch 有了不刷新令牌的只读查额度方式，可以直接接上。
 - **Codex 日志**：
   - 只看修改时间在 `max_age_hours` 内的 `sessions/**/*.jsonl`，按修改时间从新到旧。
   - 每个文件逐行读，记住最后一条满足条件的行：`type == 'event_msg'`、`payload.type == 'token_count'`、`payload.rate_limits` 是 dict。读到第一个有这种行的文件就停。
@@ -845,7 +845,9 @@ reset_drop_points = 1.0
 - [ ] **步骤 4：运行全部测试**，再跑 `python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`，预期都通过。
 - [ ] **步骤 5：在本机实跑**（`accounts.toml` 已由 rootorc 写好，实现者不读它的内容）：依次运行 `opena2a quota refresh`、`opena2a quota show`、`opena2a quota show --json`、`opena2a quota cache`，输出存到私有区 `~/.local/share/opena2a/dogfood/p2-quota/`（目录 0700）。
 - [ ] **步骤 6：验收**：
-  - 每个 `tracked` 账号要么有数据，要么 `sources` 里有对应来源的错误码，能解释它为什么是 `no_data`；
+  - 每个 `tracked` 账号要么有数据，要么能说明它为什么是 `no_data`〔2026-11-20 改，原来只认 `sources` 里的错误码〕：
+    - 整个来源失败时，看 `sources` 里该来源的 `error`；
+    - 来源成功、只有个别账号失败时，`sources` 仍记 `ok`，看 `warnings` 里点名该账号的那一条（`code:<placeholder>`，例如 `agy_usage_error:<placeholder>`）。部分失败不写进 `sources.error`。
   - agy Ultra 账号有 `gemini` 和 `claude-gpt` 两个池，各有 `5h` 和 `weekly`；
   - Codex 激活账号的周用量与 Orca 一致，误差在 1 个百分点以内；
   - 隔 15 分钟以上再跑一次 `refresh`，`show` 的 `forecast` 列出现 `insufficient` 以外的结果；
