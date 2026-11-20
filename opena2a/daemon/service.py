@@ -23,7 +23,7 @@ from ..quota.collect import SOURCES, collect_quota, latest_active, latest_credit
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
 from ..router.rules import load_route_rules
-from ..runner import CommandError, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
 from .delivery import HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
@@ -37,9 +37,11 @@ _RESULT = re.compile(r'(?:(?:exit_-?[0-9]{1,3})|ok|timeout|not_installed|os_erro
 _DEGRADED = frozenset({
     'account_home_unknown', 'accounts_missing', 'accounts_invalid', 'catalog_check_failed',
     'daily_maintenance_failed', 'quota_collection_failed', 'orca_budget', 'orca_cli_missing',
-    'orca_dispatch_changed', 'orca_endpoint_changed', 'orca_endpoint_unknown', 'orca_mail_incomplete',
+    'orca_dispatch_changed', 'orca_dispatch_history_unverifiable', 'orca_endpoint_changed', 'orca_endpoint_unknown',
+    'orca_mail_incomplete',
     'orca_run_incomplete', 'orca_run_unknown', 'orca_runtime_changed', 'orca_schema', 'orca_screen_incomplete',
     'orca_terminal_incomplete', 'orca_timeout', 'orca_unavailable', 'orca_worker_incomplete', 'orca_worker_scope',
+    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',
     'orca_not_installed', 'orca_os_error', 'registry_owner_conflict', 'registry_unavailable', 'registry_unconfigured',
     'delivery_degraded', 'cycle_failed',
 })
@@ -47,6 +49,7 @@ _DELIVERY_RESULT = frozenset({
     'simulated_mail', 'simulated_human', 'target_unknown', 'recorded', 'desktop_unavailable', 'write_failed',
     'mail_accepted', 'mail_unknown', 'mail_unreachable', 'nudge_accepted', 'nudge_unknown', 'nudge_unsafe',
     'nudge_unreachable', 'nudge_unsupported', 'acknowledged', 'event_closed',
+    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',
 })
 
 
@@ -307,6 +310,7 @@ def run_cycle(
         targets = recipients_for(event, snapshot, active_accounts=active)
         result = advance_delivery(conn, event, targets, now=now, transport=transport, dry_run=dry_run)
         delivery.extend(result.codes)
+    codes.update(code for code in delivery if code in _DEGRADED)
     if any(code in ('write_failed', 'desktop_unavailable', 'target_unknown', 'mail_unknown', 'nudge_unknown')
            for code in delivery):
         codes.add('delivery_degraded')
@@ -321,13 +325,15 @@ def _managed_runner(config, stop):
             env = dict(os.environ, ORCA_ENVIRONMENT=config.environment)
             env.pop('ORCA_PAIRING_CODE', None)
         # Service commands have explicit scopes and need no invoking pane identity.
-        if argv[1:3] == ['orchestration', 'send']:
+        sending_mail = argv[1:3] == ['orchestration', 'send']
+        if sending_mail:
             env = dict(os.environ)
             for name in ('ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY', 'ORCA_STRUCTURED_SESSION'):
                 env.pop(name, None)
         return run_command(argv, timeout=timeout, stop=stop,
                            max_bytes=65536 if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024,
-                           discard_stdout=argv[:2] == ['codex-auth', 'refresh-usage'], env=env)
+                           discard_stdout=argv[:2] == ['codex-auth', 'refresh-usage'], env=env,
+                           known_json_errors=ORCA_MAIL_REJECTIONS if sending_mail else ())
     return run
 
 

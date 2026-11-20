@@ -11,7 +11,7 @@ import time
 from ..directory import read_directory
 from ..quota.accounts import is_account_id
 from ..quota.model import POOLS
-from ..runner import CommandError, resolve_orca, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
 from ..timeutil import format_utc
 
 _AGENT = re.compile(r'[a-z][a-z0-9-]{0,31}')
@@ -98,6 +98,7 @@ class RuntimeSnapshot:
     recipients: tuple[Recipient, ...] = field(default=(), repr=False)
     registry_config: RegistryConfig | None = field(default=None, repr=False)
     runtime_id: str | None = field(default=None, repr=False)
+    routing_ready: bool | None = None
 
 
 @dataclass
@@ -113,6 +114,10 @@ def _key(secret, *parts):
 
 def _identifier(value):
     return isinstance(value, str) and _HANDLE.fullmatch(value) is not None
+
+
+def _process_incarnation(value):
+    return isinstance(value, str) and 0 < len(value) <= 8192 and '\x00' not in value
 
 
 def _object(value):
@@ -155,7 +160,8 @@ class RuntimeReader:
         timeout = min(timeout, remaining)
         if self.runner is run_command:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
-            return self.runner(argv, timeout=timeout, max_bytes=limit)
+            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else ()
+            return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors)
         return self.runner(argv, timeout=timeout)
 
     def query(self, *args):
@@ -202,6 +208,12 @@ def _wait(row):
     if 'agentWait' in row and wait is None:
         return False
     return None
+
+
+def _activity(value):
+    return {'working': 'running', 'running': 'running', 'done': 'idle', 'idle': 'idle',
+            'start_unknown': 'start_unknown', 'turn_start_unobserved': 'turn_start_unobserved',
+            'stalled': 'stalled'}.get(value)
 
 
 def _endpoint(row):
@@ -333,6 +345,9 @@ def _read_markers(reader, endpoint, started_at, *, stopped):
         return (), False
     if screen.get('incarnationId', endpoint.incarnation) != endpoint.incarnation:
         raise CommandError('orca_endpoint_changed')
+    actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', endpoint.handle).get('terminal')))
+    if not _same_endpoint(endpoint, actual):
+        raise CommandError('orca_endpoint_changed')
     return match_screen(endpoint.agent, lines, waiting=endpoint.waiting, stopped=stopped), True
 
 
@@ -399,8 +414,9 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes):
         live = False
     associated, mail_complete = mail
     evidence = associated.get((dispatch, task), ())
-    stopped = [payload for row, payload in evidence if row['type'] == 'escalation'
-               and row.get('to_handle') == 'run:' + run and payload.get('stopReason') in ('finished', 'exited', 'lost')]
+    stopped = [(row, payload) for row, payload in evidence if row['type'] == 'escalation'
+               and row.get('to_handle') == 'run:' + run and row.get('from_handle') == payload.get('handle')
+               and payload.get('stopReason') in ('finished', 'exited', 'lost')]
     done = worker.get('dispatchStatus') == 'completed'
     if not (live or stopped or done or worker.get('terminalState') == 'active'):
         return None
@@ -411,27 +427,44 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes):
     if (exact.get('id'), exact.get('runId'), exact.get('taskId')) != (dispatch, run, task):
         raise CommandError('orca_dispatch_changed')
     handle, incarnation = exact.get('assigneeHandle'), exact.get('processIncarnation')
+    if not _identifier(handle) or not _process_incarnation(incarnation):
+        if live or worker.get('terminalState') == 'active':
+            raise CommandError('orca_dispatch_changed')
+        codes.add('orca_dispatch_history_unverifiable')
+        return None
     done |= any(row['type'] == 'worker_done' and row.get('from_handle') == handle for row, _ in evidence)
     endpoint = endpoints.get(handle)
     observed = _object(detail.get('observation'))
-    if endpoint is not None and (
-            observed.get('exactWorker') is not True
-            or incarnation != endpoint.incarnation
-            or resource.get('endpointIncarnation', incarnation) != incarnation
-            or not _same_endpoint(endpoint, _endpoint(_object(detail.get('terminal'))))):
-        raise CommandError('orca_endpoint_changed')
-    stopped = [row for row in stopped if row.get('handle') == handle]
+    if endpoint is not None:
+        owned = resource.get('ownerDispatchId', dispatch) == dispatch
+        if not owned and not live:
+            endpoint = None
+        elif (observed.get('exactWorker') is not True
+              or resource.get('terminalHandle', handle) != handle
+              or resource.get('endpointIncarnation', incarnation) != incarnation
+              or not _same_endpoint(endpoint, _endpoint(_object(detail.get('terminal'))))):
+            raise CommandError('orca_endpoint_changed')
+    stopped = [(row, payload) for row, payload in stopped if payload.get('handle') == handle]
     started_at = _stamp(exact.get('dispatchedAt'))
-    state = worker.get('projection', {}).get('stage', {}).get('activity')
-    state = state if state in ('start_unknown', 'turn_start_unobserved', 'running', 'idle', 'stalled') else None
+    state = _activity(worker.get('projection', {}).get('stage', {}).get('activity'))
+    worker_stage = (detail.get('worker') or {}).get('stage')
+    if state is None and worker_stage in ('start_unknown', 'turn_start_unobserved'):
+        state = worker_stage
     markers, screen_known = (), False
-    if not done and endpoint is not None and (stopped or state in ('start_unknown', 'turn_start_unobserved')
-                                              or _wait(observed) is True
-                                              or (endpoint.agent in _MARKERS and state == 'running')):
+    stopped_at = _stamp(stopped[0][0].get('created_at')) if stopped else None
+    current_stop_screen = bool(stopped_at and endpoint and endpoint.last_output_at
+                               and started_at and started_at <= endpoint.last_output_at <= stopped_at)
+    current_output = bool(endpoint and endpoint.last_output_at and started_at
+                          and endpoint.last_output_at >= started_at)
+    if not done and endpoint is not None and (
+        current_stop_screen or (not stopped and (_wait(observed) is True or (
+            current_output and state in ('running', 'start_unknown', 'turn_start_unobserved')
+        )))
+    ):
         markers, screen_known = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
         if not screen_known:
             codes.add('orca_screen_incomplete')
-    stop = stopped[0]['stopReason'] if stopped and mail_complete and not done else None
+    stop = stopped[0][1]['stopReason'] if stopped and mail_complete and not done else None
     if endpoint is not None and endpoint.home is None:
         codes.add('account_home_unknown')
     registered = owner is not None and endpoint is not None
@@ -493,6 +526,15 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                      if registry_config.directory is not None else None)
         owners = _registry_owners(reader, registry_config, directory, runs, endpoints, codes)
         endpoint_owners = {runs[run].get('coordinator_handle'): item.key for run, item in owners.items()}
+        agent_places = {(row.get('worktreeId'), row.get('paneKey'), row.get('agent')): row.get('state')
+                        for row in agent_rows if row.get('kind') == 'terminal'}
+        states = {}
+        for row in terminal_rows:
+            if _identifier(row.get('tabId')) and _identifier(row.get('leafId')):
+                endpoint = endpoints.get(row.get('handle'))
+                if endpoint is not None:
+                    pane = row['tabId'] + ':' + row['leafId']
+                    states[endpoint.handle] = _activity(agent_places.get((endpoint.workspace, pane, endpoint.agent)))
         dispatch_endpoints = set()
         mail = {}
         for worker in workers:
@@ -505,7 +547,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 # A completed Dispatch closes its prior event without inspecting retained text.
                 incarnation = (worker.get('resource') or {}).get('endpointIncarnation')
                 dispatch = worker.get('dispatchId')
-                if _identifier(incarnation) and _identifier(dispatch):
+                if _process_incarnation(incarnation) and _identifier(dispatch):
                     sessions.append(Session(reader.key('dispatch', run, dispatch, incarnation),
                                             None, scope=reader.key('runtime'), done=True))
                 continue
@@ -532,6 +574,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 scope=reader.key('runtime'), live=endpoint.connected, waiting=endpoint.waiting,
                 last_progress_at=endpoint.last_output_at,
                 expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
+                state=states.get(endpoint.handle),
             ))
         reader.fence()
     except CommandError as error:
@@ -540,18 +583,22 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
     except (AttributeError, KeyError, TypeError, ValueError):
         codes.add('orca_schema')
 
-    incomplete = codes - {'account_home_unknown', 'registry_unconfigured', 'registry_unavailable'}
+    normal = {'account_home_unknown', 'registry_unconfigured', 'registry_unavailable',
+              'orca_dispatch_history_unverifiable'}
+    incomplete = codes - normal
+    route_blockers = incomplete - {'orca_screen_incomplete'}
     complete = not incomplete and census_complete
+    routing_ready = not route_blockers and census_complete
     if 'orca_runtime_changed' in codes:
         positive, sessions = False, []
-    activity = 'active' if positive else 'inactive' if census_complete and not incomplete else 'unknown'
+    activity = 'active' if positive else 'inactive' if census_complete and not route_blockers else 'unknown'
     return RuntimeSnapshot(activity, complete, reader.key('runtime') if reader.runtime_id else None,
-                           tuple(sessions), tuple(sorted(codes)), tuple(owners.values()) if complete else (),
-                           registry_config, reader.runtime_id)
+                           tuple(sessions), tuple(sorted(codes)), tuple(owners.values()) if routing_ready else (),
+                           registry_config, reader.runtime_id, routing_ready)
 
 
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:
-    if not snapshot.complete:
+    if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
         return ()
     if event.scope == 'session':
         keys = {session.owner for session in snapshot.sessions if session.key == event.scope_key}

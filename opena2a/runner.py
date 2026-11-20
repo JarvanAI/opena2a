@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import selectors
@@ -10,6 +11,11 @@ import signal
 import subprocess
 import sys
 import time
+
+ORCA_MAIL_REJECTIONS = frozenset({
+    'no_active_sender_terminal', 'sender_not_assignee', 'consumer_fenced',
+    'terminal_handle_stale', 'terminal_not_found', 'terminal_gone',
+})
 
 
 class CommandError(Exception):
@@ -69,6 +75,8 @@ def _await_output(process, timeout, stop, max_bytes):
         try:
             stdout, _ = process.communicate(timeout=min(left, 0.25) if stop is not None else left)
         except subprocess.TimeoutExpired:
+            if stop is None:
+                raise
             continue
         if max_bytes is not None and stdout and len(stdout.encode('utf-8')) > max_bytes:
             raise CommandError('output_limit')
@@ -77,7 +85,7 @@ def _await_output(process, timeout, stop, max_bytes):
 
 def run_command(
     argv: list[str], *, timeout: float = 30, stop=None, max_bytes: int | None = None,
-    discard_stdout: bool = False, env=None,
+    discard_stdout: bool = False, env=None, known_json_errors=(),
 ) -> str:
     """Run a CLI with DEVNULL stdin, bounded waiting, and fixed error codes."""
     if stop is not None and stop.is_set():
@@ -112,5 +120,12 @@ def run_command(
     except OSError:
         raise CommandError('os_error') from None
     if process.returncode != 0:
+        if known_json_errors:
+            try:
+                code = json.loads(stdout).get('error', {}).get('code')
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                code = None
+            if isinstance(code, str) and code in known_json_errors:
+                raise CommandError(code)
         raise CommandError(f'exit_{process.returncode}')
     return stdout

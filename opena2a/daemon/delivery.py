@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from uuid import uuid4
+from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
-from ..runner import CommandError, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..timeutil import format_utc, utc_now
 from .orca import (
     RuntimeReader, _endpoint, _identifier, _object, _registry_owners, _same_endpoint,
@@ -23,7 +23,9 @@ _EVENT = re.compile(r'evt_[a-f0-9]{32}')
 _CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 _RECIPIENT_KEY = re.compile(r'[a-f0-9]{64}')
 _TITLE = 'OpenA2A runtime alert'
-_MAIL_STATES = ('accepted', 'unknown', 'unreachable')
+_SENDER_TITLE = 'opena2a-daemon'
+_SENDER_STATES = ('orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected')
+_MAIL_STATES = ('accepted', 'unknown', 'unreachable', *_SENDER_STATES)
 _NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
 _READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
                   'claude': {'❯'}, 'antigravity': {'›'}}
@@ -140,15 +142,15 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) 
             state = transport.send_mail(recipient, event, receipt)
             state = state if state in _MAIL_STATES else 'unknown'
             _record(conn, event, key, 'mail', state)
-            codes.append('mail_' + state)
-            if state == 'unreachable':
+            codes.append(state if state in _SENDER_STATES else 'mail_' + state)
+            if state in ('unreachable', 'orca_sender_rejected'):
                 codes.append(_human(conn, event, transport, now, key))
             continue
 
         row = _delivery(conn, event, key)
         if row['ack_at'] is not None or row['human_at'] is not None:
             continue
-        if row['mail_status'] == 'unreachable':
+        if row['mail_status'] in ('unreachable', 'orca_sender_rejected'):
             codes.append(_human(conn, event, transport, now, key))
             continue
         if not _elapsed(now, row['mail_at'], wait_minutes):
@@ -229,14 +231,21 @@ def _body(event, receipt, *, detail=False):
         remaining = max(0, round((utc_now(event.resets_at) - utc_now(event.last_at)).total_seconds() / 60))
         estimate = f'about {event.unused_tasks:.1f} tasks' if event.unused_tasks is not None else 'task estimate unavailable'
         body += f'. {event.pool} {event.period} resets in about {remaining} min, {event.unused_points:.1f} points forecast unused, {estimate}.'
+    if detail:
+        body += f'\nAfter reading, run opena2a daemon --ack {receipt}'
     return body
+
+
+def _request_id(stage, receipt):
+    return str(uuid5(NAMESPACE_OID, f'opena2a:{stage}:{receipt}'))
 
 
 class OrcaTransport:
     def __init__(self, snapshot, channel, *, runner=run_command, wait_minutes=15, budget=15):
         self.snapshot = snapshot
         self.channel = channel
-        self.targets_known = snapshot.complete and 'registry_unavailable' not in snapshot.codes
+        ready = snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready
+        self.targets_known = ready and 'registry_unavailable' not in snapshot.codes
         self.wait_minutes = wait_minutes
         self.reader = None
         if snapshot.registry_config is not None and snapshot.runtime_id is not None:
@@ -273,12 +282,33 @@ class OrcaTransport:
             raise CommandError('target_unknown')
         return endpoint
 
+    def _sender(self):
+        result = self.reader.query('terminal', 'list', '--limit', '1000')
+        rows = result.get('terminals')
+        if (not isinstance(rows, list) or result.get('truncated') is not False
+                or result.get('totalCount', len(rows)) != len(rows)):
+            raise CommandError('orca_sender_missing')
+        matches = [row for row in rows if isinstance(row, dict) and row.get('title') == _SENDER_TITLE]
+        if len(matches) != 1:
+            raise CommandError('orca_sender_missing')
+        try:
+            expected = _endpoint(matches[0])
+            shown = _object(self.reader.query('terminal', 'show', '--terminal', expected.handle).get('terminal'))
+            current = _endpoint(shown)
+        except CommandError:
+            raise CommandError('orca_sender_stale') from None
+        if (not _same_endpoint(expected, current) or shown.get('title') != _SENDER_TITLE
+                or not current.connected or not current.writable
+                or shown.get('agentIdentity') not in (None, 'shell')):
+            raise CommandError('orca_sender_stale')
+        return current.handle
+
     def status(self, recipient, event, receipt):
         try:
             self._verified(recipient)
             result = self.reader.query('orchestration', 'inbox', '--terminal', recipient.mailbox, '--limit', '50', '--full')
             for row in result.get('messages', ()):
-                if row.get('type') != 'escalation' or row.get('to_handle') != recipient.mailbox:
+                if row.get('type') != 'status' or row.get('to_handle') != recipient.mailbox:
                     continue
                 payload = json.loads(row.get('payload', '{}'))
                 if isinstance(payload, dict) and payload.get('receiptId') == receipt and payload.get('eventId') == event.id:
@@ -290,17 +320,21 @@ class OrcaTransport:
     def send_mail(self, recipient, event, receipt):
         try:
             self._verified(recipient)
+            sender = self._sender()
             result = self.reader.query(
-                'orchestration', 'send', '--type', 'escalation', '--to', recipient.mailbox,
-                '--from', 'opena2a-daemon', '--subject', _TITLE, '--body', _body(event, receipt, detail=True),
+                'orchestration', 'send', '--type', 'status', '--to', recipient.mailbox,
+                '--from', sender, '--subject', _TITLE, '--body', _body(event, receipt, detail=True),
                 '--payload', json.dumps({'eventId': event.id, 'receiptId': receipt}),
-                '--retry-request', 'opena2a-mail-' + receipt, '--full',
+                '--retry-request', _request_id('mail', receipt), '--full',
             )
             message = result.get('message')
             if isinstance(message, dict) and _identifier(message.get('id')):
                 return 'accepted'
-        except CommandError:
-            pass
+        except CommandError as error:
+            if error.code in _SENDER_STATES:
+                return error.code
+            if error.code in ORCA_MAIL_REJECTIONS:
+                return 'orca_sender_rejected'
         return 'unknown'
 
     def send_nudge(self, recipient, event, receipt):
@@ -331,7 +365,7 @@ class OrcaTransport:
                 return 'unsafe'
             result = self.reader.query(
                 'terminal', 'send', '--terminal', endpoint.handle, '--text', _body(event, receipt),
-                '--enter', '--wait-submit', '1', '--retry-request', 'opena2a-nudge-' + receipt,
+                '--enter', '--wait-submit', '1', '--retry-request', _request_id('nudge', receipt),
             )
             send = _object(result.get('send'))
             prompt = send.get('prompt')

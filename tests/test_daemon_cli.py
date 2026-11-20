@@ -61,3 +61,107 @@ class DaemonCliTests(unittest.TestCase):
             values = dict(conn.execute('SELECT receipt_id, ack_at FROM daemon_deliveries'))
         self.assertIsNotNone(values[first])
         self.assertIsNone(values[second])
+
+    def test_once_smoke_with_synthetic_runtime_and_external_sources(self):
+        from opena2a.daemon import orca, service
+        from opena2a.quota.collect import SOURCES
+        from test_daemon_orca import SyntheticRuntime
+        fixture = Path(__file__).parent / 'fixtures' / 'quota'
+        at = '2026-09-09T10:00:00Z'
+        codex = self.root / 'synthetic-codex'
+        profile = codex / 'accounts' / 'profiles' / 'fixture-codex'
+        profile.mkdir(parents=True)
+        (codex / 'accounts' / 'current_profile').write_text('fixture-codex')
+        (profile / 'usage.json').write_text((fixture / 'codex-auth-usage.json').read_text()
+                                          .replace('2026-09-09T10:00:00+08:00', at))
+        (codex / 'sessions').mkdir()
+        (codex / 'sessions' / 'synthetic.jsonl').write_bytes((fixture / 'codex-session-new.jsonl').read_bytes())
+        (self.config / 'accounts.toml').write_text("""
+[[account]]
+id = "<codex-a>"
+agent = "codex"
+plan = "plus"
+codex_profile = "fixture-codex"
+
+[[account]]
+id = "<agy-a>"
+agent = "antigravity"
+agy_account = "fixture-agy-a"
+
+[[account]]
+id = "<grok-a>"
+agent = "grok"
+grok_account = "fixture-grok-id"
+""")
+        config = self.root / 'daemon-fixture.toml'
+        config.write_text('human_channel = "file"\n[[recipients]]\nname = "fixture-rootorc"\nmailbox = "run:run-1"\n')
+        config.chmod(0o600)
+        runtime = SyntheticRuntime()
+        runtime.terminals[-1]['lastOutputAt'] = '2026-09-09T12:00:00Z'
+        quota_calls = []
+
+        def command(argv, *, timeout):
+            if argv[1:] == ['account', 'list', '--json']:
+                quota_calls.append('orca')
+                return (fixture / 'orca-account-list.json').read_text()
+            if argv[0] == 'grok-switch':
+                self.assertEqual(argv, ['grok-switch', 'list', '--json', '--offline'])
+                quota_calls.append('grok-switch')
+                return '{"activeAccountId":"fixture-grok-id"}'
+            if argv[0] == 'agy-auth':
+                self.assertEqual(argv, ['agy-auth', 'usage', '--all', '--json'])
+                quota_calls.append('agy-auth')
+                return (fixture / 'agy-auth-usage.json').read_text()
+            if argv[0] == '/fixture/orca-ide':
+                return runtime(argv, timeout=timeout)
+            self.fail('unexpected external command')
+
+        def serve(**kwargs):
+            return service.serve(**kwargs, clock=lambda: at, runner=command)
+
+        with (patch.dict(os.environ, {'CODEX_HOME': str(codex)}),
+              patch.object(orca, 'resolve_orca', return_value='/fixture/orca-ide'),
+              patch('opena2a.quota.collect.resolve_orca', return_value='/fixture/orca-ide'),
+              patch('opena2a.cli_daemon.serve', side_effect=serve)):
+            code, out, err = self.invoke('--once', '--dry-run', '--config', str(config))
+        self.assertEqual((code, err), (0, ''))
+        payload = json.loads(out)
+        self.assertEqual(set(payload['source_costs']), set(SOURCES))
+        self.assertEqual({name: row['status'] for name, row in payload['source_costs'].items()},
+                         dict.fromkeys(SOURCES, 'ok'))
+        self.assertEqual(quota_calls, ['agy-auth', 'grok-switch', 'orca'])
+        self.assertEqual(payload['source_costs']['agy-auth']['network_calls'], 1)
+        self.assertEqual(payload['source_costs']['grok-switch']['network_calls'], 0)
+        self.assertEqual(payload['event_count'], 1)
+        self.assertEqual(payload['delivery'], ['simulated_mail'])
+        self.assertTrue((self.data / 'daemon-health.json').is_file())
+        self.assertFalse((self.data / 'human-alerts.jsonl').exists())
+        self.assertNotIn('fixture-rootorc', out)
+        self.assertNotIn('run-1', out)
+
+    def test_daemon_health_and_unit_use_sanitized_environment(self):
+        from opena2a.daemon.service import health
+        from opena2a.runner import resolve_orca
+        unit = Path(__file__).resolve().parents[1] / 'opena2a/data/systemd/opena2a.service'
+        source = unit.read_text()
+        for directive in ('Type=simple', 'ExecStart=%h/.local/bin/opena2a daemon', 'Restart=on-failure',
+                          'UMask=0077', 'KillMode=control-group'):
+            self.assertIn(directive, source)
+        for sensitive in ('ORCA_TERMINAL_HANDLE', 'ORCA_CLI_COMMAND', '/home/', 'fixture@example.com'):
+            self.assertNotIn(sensitive, source)
+        target = self.root / '.config/orca/cli/bin/orca-ide'
+        target.parent.mkdir(parents=True)
+        target.touch(mode=0o700)
+        with patch.dict(os.environ, {'HOME': str(self.root), 'PATH': ''}, clear=True):
+            self.assertEqual(resolve_orca(), str(target))
+        self.data.mkdir()
+        (self.data / 'daemon-health.json').write_text(json.dumps({
+            'mode': 'continuous', 'last_iteration_at': NOW, 'unexpected': 'fixture@example.com',
+            'sources': {'orca': {'at': NOW, 'status': 'fixture@example.com'}},
+            'degraded': ['registry_unconfigured', 'fixture@example.com'],
+        }))
+        status, payload = health(self.data, now='2031-05-01T12:02:59Z')
+        self.assertEqual(status, 0)
+        self.assertEqual(payload['sources']['orca']['status'], 'unknown')
+        self.assertNotIn('fixture@example.com', repr(payload))
+        self.assertEqual(health(self.data, now='2031-05-01T12:03:01Z')[0], 1)

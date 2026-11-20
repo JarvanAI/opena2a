@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import UUID
 from unittest.mock import patch
 
 from opena2a.daemon.events import DetectionRules, detect_events
@@ -194,8 +195,60 @@ class DeliveryTests(unittest.TestCase):
             draft = ''
             self.assertEqual(transport.send_nudge(target, self.event, receipt), 'accepted')
             self.assertIn('--wait-submit', sent[0])
-            self.assertIn('--retry-request', sent[0])
+            request = sent[0][sent[0].index('--retry-request') + 1]
+            self.assertEqual(str(UUID(request)), request)
             self.assertNotIn('invented live draft', repr(sent))
+            self.assertNotIn('opena2a daemon --ack', sent[0][sent[0].index('--text') + 1])
             runtime.changed_terminal = True
             self.assertEqual(transport.send_nudge(target, self.event, receipt), 'unsafe')
             self.assertEqual(len(sent), 1)
+
+    def test_mail_requires_a_current_exact_dedicated_shell_sender(self):
+        from opena2a.daemon import orca
+        from opena2a.daemon.delivery import OrcaTransport
+        from test_daemon_orca import SyntheticRuntime, terminal
+
+        receipt = 'receipt_' + 'c' * 32
+        runtime = SyntheticRuntime()
+        sent = []
+        sender = dict(terminal('sender', agent=None, home=None), title='opena2a-daemon')
+
+        def command(argv, *, timeout):
+            args = argv[1:-3]
+            if args[:2] == ['orchestration', 'run-show']:
+                result = {'run': {'id': 'run-1', 'coordinator_handle': 'term_owner-1'}}
+            elif args[:2] == ['terminal', 'show'] and args[3] == sender['handle']:
+                result = {'terminal': dict(sender)}
+                if stale:
+                    result['terminal']['incarnationId'] = 'replacement-process'
+            elif args[:2] == ['orchestration', 'send']:
+                sent.append(args)
+                result = {'message': {'id': 'synthetic-mail'}}
+            else:
+                return runtime(argv, timeout=timeout)
+            return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': 'runtime-test'}})
+
+        with patch.object(orca, 'resolve_orca', return_value='/fixture/orca-ide'):
+            config = orca.RegistryConfig(None, 'local', 'runtime-test', b'x' * 32, (('fixture-rootorc', 'run:run-1'),))
+            snapshot = orca.observe_runtime(config, runner=runtime, now=START)
+            target, = snapshot.recipients
+            stale = False
+            transport = OrcaTransport(snapshot, None, runner=command)
+            self.assertEqual(transport.send_mail(target, self.event, receipt), 'orca_sender_missing')
+            runtime.terminals.append(sender)
+            stale = True
+            self.assertEqual(transport.send_mail(target, self.event, receipt), 'orca_sender_stale')
+            self.assertEqual(sent, [])
+            stale = False
+            self.assertEqual(transport.send_mail(target, self.event, receipt), 'accepted')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][sent[0].index('--type') + 1], 'status')
+        self.assertEqual(sent[0][sent[0].index('--from') + 1], sender['handle'])
+        self.assertIn(f'opena2a daemon --ack {receipt}', sent[0][sent[0].index('--body') + 1])
+
+    def test_explicit_sender_rejection_escalates_directly_to_human(self):
+        self.transport.mail = 'orca_sender_rejected'
+        result = self.advance(START)
+        self.assertIn('orca_sender_rejected', result.codes)
+        self.assertEqual(self.row()['human_at'], START)
+        self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'human'])

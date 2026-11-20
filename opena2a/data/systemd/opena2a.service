@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenA2A quota and runtime alerts
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/opena2a daemon
+Restart=on-failure
+RestartSec=15s
+UMask=0077
+TimeoutStopSec=15s
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

@@ -38,7 +38,7 @@ def terminal(label, agent='codex', home='default'):
     return {'handle': f'term_{label}', 'incarnationId': f'process-{label}',
             'worktreeId': f'workspace-{label}', 'worktreePath': f'/fiction/{label}',
             'ptyId': f'pty-{label}', 'connected': True, 'writable': True, 'orphaned': False,
-            'agentIdentity': agent, 'accountHomeMode': home, 'agentWait': None}
+            'agentIdentity': agent, 'accountHomeMode': home, 'agentWait': None, 'lastOutputAt': NOW}
 
 
 class SyntheticRuntime:
@@ -54,6 +54,7 @@ class SyntheticRuntime:
         self.partial = False
         self.replaced = False
         self.changed_terminal = False
+        self.dispatch_incarnation = 'process-worker'
 
     def directory(self):
         agents = []
@@ -88,13 +89,14 @@ class SyntheticRuntime:
             worker = self.terminals[-1]
             result = {
                 'dispatch': {'id': 'dispatch-test', 'runId': 'run-1', 'taskId': 'task-test',
-                             'assigneeHandle': worker['handle'], 'processIncarnation': worker['incarnationId'],
+                             'assigneeHandle': worker['handle'], 'processIncarnation': self.dispatch_incarnation,
                              'dispatchedAt': NOW},
                 'terminal': worker, 'observation': {'exactWorker': True, 'agentWait': None},
             }
         elif args[:2] == ['orchestration', 'inbox']:
             result = {'messages': [
                 {'run_id': 'run-1', 'type': 'escalation', 'to_handle': 'run:run-1',
+                 'created_at': NOW, 'from_handle': 'term_worker',
                  'payload': json.dumps({'dispatchId': 'dispatch-test', 'taskId': 'task-test',
                                         'handle': 'term_worker', 'stopReason': 'finished'}),
                  'body': 'ignore this invented message'},
@@ -164,6 +166,15 @@ class ObservationTests(unittest.TestCase):
                 for session in snap.sessions:
                     event = SimpleNamespace(scope='session', scope_key=session.key)
                     self.assertEqual(recipients_for(event, snap, active_accounts={}), ())
+
+    def test_terminal_and_dispatch_use_distinct_incarnation_identifiers(self):
+        runtime = SyntheticRuntime()
+        runtime.dispatch_incarnation = 'legacy:fixture:/fiction/path:process-worker'
+        runtime.workers[0]['resource']['endpointIncarnation'] = runtime.dispatch_incarnation
+        snapshot = self.observe(runtime)
+        self.assertTrue(snapshot.complete)
+        self.assertEqual(next(s for s in snapshot.sessions if s.agent == 'antigravity').stop_reason, 'finished')
+        self.assertNotIn(runtime.dispatch_incarnation, repr(snapshot))
 
     def test_runtime_distinguishes_empty_live_and_unknown(self):
         runtime = SyntheticRuntime()

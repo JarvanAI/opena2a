@@ -238,6 +238,26 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         raise CheckFailure('Packaged demo snapshot does not set demo true.')
 
 
+def test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, *, cwd, env):
+    required = {
+        'opena2a/cli_daemon.py',
+        'opena2a/daemon/__init__.py',
+        'opena2a/daemon/delivery.py',
+        'opena2a/daemon/events.py',
+        'opena2a/daemon/orca.py',
+        'opena2a/daemon/service.py',
+        'opena2a/quota/retention.py',
+        'opena2a/data/rules/daemon.toml',
+        'opena2a/data/systemd/opena2a.service',
+    }
+    missing = sorted(required - members)
+    if missing:
+        raise CheckFailure('Wheel is missing daemon files: ' + ', '.join(missing))
+    result = _run([str(entrypoint), 'daemon', '--help'], cwd=cwd, env=env, timeout=15)
+    if not all(flag in result.stdout for flag in ('--once', '--health', '--ack')):
+        raise CheckFailure('Installed daemon help is missing a supported mode.')
+
+
 def _free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -440,6 +460,7 @@ def check_package():
         _run([str(entrypoint), '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
+        test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, cwd=temp, env=env)
 
         config_path = _write_fixture(temp)
         server_process, port = _start_installed_server(
