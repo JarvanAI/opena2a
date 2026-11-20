@@ -125,6 +125,10 @@ OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
 
 Human 告警写入权限为 `0600` 的 `~/.local/share/opena2a/human-alerts.jsonl`。用 `human_channel = "file"` 只写文件。默认 `"auto"` 在有 `DISPLAY` 或 `WAYLAND_DISPLAY` 且可连接桌面通知时也会尝试 `notify-send`。
 
+要把 Human 告警和每日汇总发到飞书群，请添加群自定义机器人，并在 `daemon.toml` 中设置 `human_channel = "feishu"`。将机器人的 HTTPS webhook 以 `FEISHU_WEBHOOK_URL` 写入权限为 `0600` 的 `~/.config/opena2a/secrets.env`。机器人启用签名校验时，在同一文件中设置 `FEISHU_SECRET`。两项均使用 `KEY=value` 格式。
+
+飞书告警只含范围或账号占位符、事件代码、回执号和确认命令。每日汇总包含各类计数，也可用 `opena2a daemon --summary` 查看。飞书发送失败时，服务记录 `human_channel_feishu_failed`，并写入私有 Human 告警文件。
+
 请在与服务相同的 HOME 下运行 `opena2a daemon --health --json`，并在看过告警后运行 `opena2a daemon --ack '<receipt-id>'`。两条命令都使用默认数据目录 `~/.local/share/opena2a`。在隔离 HOME 或演练中执行任一命令时，用 `OPENA2A_DATA_DIR` 指定服务或演练数据目录的绝对路径。`--config` 只指定 TOML 文件。
 
 读屏检测仅匹配可见一屏中的固定提示。滚出屏幕或被重绘覆盖的提示可能漏报。

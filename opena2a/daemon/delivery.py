@@ -1,15 +1,23 @@
 """Advance the receipt-driven delivery ladder through narrowly scoped adapters."""
 
+import base64
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+import hmac
+import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
+import time
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
+from ..paths import read_secret
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
@@ -32,6 +40,9 @@ _NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
 _READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
                   'claude': {'❯'}, 'antigravity': {'›'}}
 _STAGES = ('alert', 'escalation', 'resolution')
+FEISHU_FAILED = 'human_channel_feishu_failed'
+_FEISHU_RECIPIENT = 'human:feishu'
+_HUMAN_RECORDED = ('recorded', 'desktop_unavailable', FEISHU_FAILED)
 
 
 @dataclass(frozen=True)
@@ -109,18 +120,17 @@ def _human(conn, event, transport, now, key=None):
         row = _delivery(conn, event, key)
         if row is None or row['ack_at'] is not None:
             return 'acknowledged'
-    result = 'recorded' if current['human_at'] else transport.notify_human(event, now)
-    if result in ('recorded', 'desktop_unavailable'):
+    result = 'recorded' if current['human_at'] else transport.notify_human(event, now, conn=conn)
+    if result in _HUMAN_RECORDED:
         stage = event.delivery_stage
         column = 'human_at' if stage == 'alert' else f'{stage}_human_at'
         with conn:
             conn.execute(f'UPDATE daemon_events SET {column} = coalesce({column}, ?) WHERE id = ?', (now, event.id))
-            if key is not None:
-                conn.execute("""
-                    UPDATE daemon_deliveries SET human_at = coalesce(human_at, ?)
-                    WHERE event_id = ? AND stage = ? AND recipient_key = ? AND ack_at IS NULL
-                """, (now, event.id, stage, key))
-    return result if result in ('recorded', 'desktop_unavailable', 'write_failed') else 'write_failed'
+            conn.execute("""
+                UPDATE daemon_deliveries SET human_at = coalesce(human_at, ?)
+                WHERE event_id = ? AND stage = ? AND recipient_key IN (?, ?) AND ack_at IS NULL
+            """, (now, event.id, stage, key, _FEISHU_RECIPIENT))
+    return result if result in _HUMAN_RECORDED else 'write_failed'
 
 
 def _elapsed(now, then, timeout):
@@ -189,8 +199,8 @@ def _advance_stage(conn, event, recipients, now, transport, dry_run, notify_only
         seen = {r.key for r in recipients}
         for row in conn.execute("""
             SELECT recipient_key FROM daemon_deliveries
-            WHERE event_id = ? AND stage = ? AND ack_at IS NULL AND human_at IS NULL
-        """, (event.id, event.delivery_stage)).fetchall():
+            WHERE event_id = ? AND stage = ? AND ack_at IS NULL AND human_at IS NULL AND recipient_key <> ?
+        """, (event.id, event.delivery_stage, _FEISHU_RECIPIENT)).fetchall():
             if row['recipient_key'] not in seen:
                 codes.append(_human(conn, event, transport, now, row['recipient_key']))
     if not recipients:
@@ -268,6 +278,36 @@ def atomic_private_text(path: Path, content: str) -> None:
             staging.unlink(missing_ok=True)
 
 
+def _post_feishu(message):
+    try:
+        url = urlsplit(read_secret('FEISHU_WEBHOOK_URL', file_only=True) or '')
+        if url.scheme != 'https' or not url.hostname or url.username is not None or url.fragment:
+            raise ValueError
+        payload = {'msg_type': 'text', 'content': {'text': message}}
+        secret = read_secret('FEISHU_SECRET', file_only=True)
+        if secret:
+            timestamp = str(int(time.time()))
+            # Feishu signs an empty message using timestamp + LF + secret as the HMAC key.
+            key = f'{timestamp}\n{secret}'.encode('utf-8')
+            payload.update(timestamp=timestamp, sign=base64.b64encode(hmac.digest(key, b'', 'sha256')).decode('ascii'))
+        target = url.path or '/'
+        if url.query:
+            target += '?' + url.query
+        with closing(http.client.HTTPSConnection(url.hostname, url.port, timeout=5)) as connection:
+            connection.request('POST', target, json.dumps(payload).encode('utf-8'),
+                               headers={'Content-Type': 'application/json'})
+            with closing(connection.getresponse()) as response:
+                if 200 <= response.status < 300:
+                    result = json.loads(response.read(64 * 1024))
+                    code = result.get('code', result.get('StatusCode')) if isinstance(result, dict) else None
+                    if type(code) is int and code == 0:
+                        return True
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        pass
+    logging.getLogger(__name__).warning(FEISHU_FAILED)
+    return False
+
+
 class HumanChannel:
     def __init__(self, root, *, mode='auto', env=None, runner=run_command):
         self.path = Path(root) / 'human-alerts.jsonl'
@@ -275,7 +315,7 @@ class HumanChannel:
         self.env = os.environ if env is None else env
         self.runner = runner
 
-    def notify(self, event, now):
+    def notify(self, event, now, *, receipt=None):
         if not _valid(_EVENT, event.id) or not _valid(_CODE, event.code):
             return 'write_failed'
         record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
@@ -286,6 +326,16 @@ class HumanChannel:
             record.update(stage=event.delivery_stage, disposition=event.disposition_code)
         if is_account_id(event.account):
             record['account'] = event.account
+        if self.mode == 'feishu':
+            if not _valid(_RECEIPT, receipt):
+                return 'write_failed'
+            command = f'opena2a daemon --ack {receipt}'
+            record.update(receipt_id=receipt, ack_command=command)
+            scope = record.get('account', f'<{record["scope"]}>')
+            codes = ' '.join(code for code in (event.code, record.get('disposition')) if code)
+            if _post_feishu(f'{scope} {codes} {receipt}\n{command}'):
+                return 'recorded'
+            return 'write_failed' if self._record(record) == 'write_failed' else FEISHU_FAILED
         return self._publish(record, _TITLE, event.id)
 
     def summary(self, record):
@@ -293,6 +343,13 @@ class HumanChannel:
             return 'write_failed'
         message = (f'{record["automatic_completed"]} completed, {record["ongoing_failures"]} ongoing failures, '
                    f'{record["human_required"]} Human decisions')
+        if self.mode == 'feishu':
+            status = self._record(record)
+            if status != 'recorded':
+                return 'recorded' if status == 'duplicate' else status
+            text = (f'daily_summary automatic_completed={record["automatic_completed"]} '
+                    f'ongoing_failures={record["ongoing_failures"]} human_required={record["human_required"]}')
+            return 'recorded' if _post_feishu(text) else FEISHU_FAILED
         return self._publish(record, 'OpenA2A daily runtime summary', message)
 
     def latest_summary(self):
@@ -302,7 +359,7 @@ class HumanChannel:
             return None
         return next((item for item in _records(reversed(content.splitlines())) if _valid_summary(item)), None)
 
-    def _publish(self, record, title, message):
+    def _record(self, record):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with open(self.path, 'a+', encoding='utf-8',
@@ -314,13 +371,19 @@ class HumanChannel:
                 content = handle.read()
                 key = _record_key(record)
                 if any(_record_key(existing) == key for existing in _records(content.splitlines())):
-                    return 'recorded'
+                    return 'duplicate'
                 separator = '\n' if content and not content.endswith('\n') else ''
                 handle.write(separator + json.dumps(record) + '\n')
                 handle.flush()
                 os.fsync(fd)
         except (OSError, ValueError, AttributeError, RecursionError):
             return 'write_failed'
+        return 'recorded'
+
+    def _publish(self, record, title, message):
+        status = self._record(record)
+        if status != 'recorded':
+            return 'recorded' if status == 'duplicate' else status
         if self.mode == 'auto' and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
             try:
                 self.runner(['notify-send', title, message], timeout=5)
@@ -569,5 +632,15 @@ class OrcaTransport:
                 return 'unsafe'
         return 'unknown'
 
-    def notify_human(self, event, now):
-        return self.channel.notify(event, now)
+    def notify_human(self, event, now, *, conn):
+        if self.channel.mode != 'feishu':
+            return self.channel.notify(event, now)
+        with conn:
+            conn.execute("""
+                INSERT OR IGNORE INTO daemon_deliveries(event_id, stage, recipient_key, receipt_id)
+                VALUES (?, ?, ?, ?)
+            """, (event.id, event.delivery_stage, _FEISHU_RECIPIENT, 'receipt_' + uuid4().hex))
+            row = _delivery(conn, event, _FEISHU_RECIPIENT)
+        if row['ack_at'] is not None:
+            return 'recorded'
+        return self.channel.notify(event, now, receipt=row['receipt_id'])
