@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**目标：** 按 [0010 设计](0010-agent-os-runtime-design.md) 分九期把 AR、AC、AH 并进 OpenA2A。本文先给九期路线，再把第一期"模型目录"展开到可以直接动手的程度。第一期做完后，`opena2a models list` 能用 AA 数据、本机模型清单和标签现算出每个组合的智能档。
+**目标：** 按 [0010 设计](0010-agent-os-runtime-design.md) 分九期把 AR、AC、AH 并进 OpenA2A。本文先给九期路线，再把每一期展开到可以直接动手的程度：第二至七节是 P1"模型目录"（已于 2026-11-20 合并），第八至十三节是 P2"额度事实"。P1 做完后，`opena2a models list` 能用 AA 数据、本机模型清单和标签现算出每个组合的智能档；P2 做完后，`opena2a quota show` 能列出每个账号、每个池的用量、重置时间和消耗预测。
 
 **架构：** 继续用 OpenA2A 现有的标准库 Python，不加运行时依赖。私有数据放一个 SQLite 文件和几个 TOML 配置文件，都在仓库外；公有的映射表和规则放在包内的 `opena2a/data/`。
 
@@ -30,7 +30,7 @@
 
 排序依据：Human 定的范围顺序是"先做 suborc 选择和撞限后切换或猛蹬的判断，worker 先用固定规则"，所以 P1 到 P3 先把选择链路打通；P4、P5 解决 dogfood 里最痛的"撞限没人看见"。AC 有一万行代码，本计划不整体搬：P1 只复用它的迁移和备份写法，M0–M7 算法到 P8 再迁，公网 API 和 Docker 发布链路不迁（0010 §2、§14）。
 
-**分工（每期通用）：** rootorc（Claude Pro）只派活、看汇报、和 Human 沟通，不自己写代码。实现交给一个 suborc（派活时按额度在 Codex `gpt-6.2-sol` high 和 agy `gemini-4-neon-high` 之间选，按 R-daily-medium），在 Orca worktree 里按任务顺序做 TDD，每个任务提交一次；做完后由另一家的 suborc 只读审查整个分支，实现者修复审查意见；rootorc 核对验收证据后报告 Human。推送和开 PR 要先问 Human。
+**分工（每期通用）：** rootorc（Claude Pro）只派活、看汇报、和 Human 沟通，不自己写代码。实现交给一个 suborc（按 R-daily-medium，派活时用 `opena2a models list` 在中档和高档组合里选，再看各池额度，哪个池松用哪个；常用的是 Codex `gpt-6.2-sol` high 和 agy `gemini-4-neon-high`），在 Orca worktree 里按任务顺序做 TDD，每个任务提交一次；做完后由另一家的 suborc 只读审查整个分支，实现者修复审查意见；rootorc 核对验收证据后报告 Human。推送和开 PR 要先问 Human。
 
 ---
 
@@ -410,3 +410,466 @@ inventory = 1
 - **覆盖**：P1 覆盖 0010 的 §7.1（AA 的免费 API 部分）、§8.1（统一尺度、拐点、每家 CLI 一个清单适配器、Cursor Models 池）、§12.0、§12.1 第 1、3、4、5 项、§12.2 全部。§12.1 第 2 项（生成公共快照的代码打不开私有库）等 P3 有公共快照导出时再做，第 6 项（转公开要人确认）由第六节 b 项暂时代替。
 - **类型一致**：`CliModel`、`LabelSet`、`Resolution`、`TierRules`、`Catalog` 的名字和字段在任务 4 到 7 中一致。
 - **篇幅**：P1 部分只写了接口、测试名和断言，没有写函数体。
+
+---
+
+## 八、P2 额度事实：全局约束
+
+P2 交付 `opena2a quota`：一条命令看到所有账号、所有池的用量、重置时间和"按当前速度多久用完"（0010 §7.2、§7.3、§8.2，JAR-35 额度部分、JAR-45 agentsview 部分、JAR-48、JAR-50）。第二至七节的 P1 约束继续适用，本期另加以下几条。
+
+- **分支**：从合并 P1 之后的 `feat/agent-os-v1`（`dbb4aba`）在 Orca worktree 里开 `feat/runtime-quota`。0010、0011 由 rootorc 维护，实现者不改。
+- **账号配置**：私有文件 `config_dir()/accounts.toml`（0600），由 rootorc 写。仓库里只放 `opena2a/data/accounts.example.toml`，里面只有占位符。
+- **只读调用**：只允许下面这几条命令，每条限时 120 秒，stdin 为 DEVNULL。
+  - Orca：`<orca> account list --json`。可执行文件先取环境变量 `ORCA_CLI_COMMAND`，没有就用 `orca-ide`。Linux 上绝不用裸 `orca`，那是 GNOME 读屏程序；只有 macOS 和 Windows 才回落到 `orca`。
+  - `codex-auth refresh-usage --all`：只在缓存超过 10 分钟时运行，stdout 直接丢弃。
+  - `agy-auth usage --all --json`
+  - `grok-switch list --json`
+  - `agentsview usage daily --json --breakdown --since <YYYY-MM-DD> --no-sync`
+  - 绝不运行会改账号状态的子命令：`switch`、`use`、`login`、`rotate`、`refresh`（grok-switch 的）、`refresh-tokens`、`touch`、`add`、`remove`。
+- **只读文件**：只读 `$CODEX_HOME`（默认 `~/.codex`）下的 `accounts/current_profile`、`accounts/profiles/<profile>/usage.json`、`sessions/**/*.jsonl`。绝不打开 `auth.json` 和 `meta.json`。
+- **私有字段**：来源里的 email、user_id、account_id、providerAccountId、alias、displayName、profile 名、teamId 一律不入库、不打印，也不写进错误信息和警告。入库和输出只用占位符。
+  - 警告格式固定为三种：`code`、`code:<placeholder>`、`code=<n>`。
+  - 工具里有、配置里没有的账号只计数，不点名。
+- **时间**：入库一律是 UTC 的 `YYYY-MM-DDTHH:MM:SSZ`。各来源的单位不同：
+  - Orca 的时间戳是毫秒；
+  - codex-auth 和 Codex 日志的重置时间戳是秒；
+  - agy-auth 和 grok-switch 给 ISO 字符串。
+- **用量**：统一存"已用百分比"，是 0–100 的实数。agy-auth 给的是剩余百分比，入库前换算 `used = 100 - remaining_percent`。超出 0–100 的值跳过，并警告 `percent_out_of_range`。
+- **池和周期**：
+  - 池 id：`default`（单池的 Agent）；agy 的 `gemini`、`claude-gpt`、`argon`；cursor 的 `cursor-models`、`other`。
+  - 周期 id：`5h`、`weekly`、`monthly`。数据库列名用 `period`，因为 `window` 是 SQL 关键字。
+  - 周期按时长判断，不看字段名：300 分钟是 `5h`，10080 分钟是 `weekly`，40320–44640 分钟是 `monthly`。其他时长跳过，并警告 `window_unknown`。
+- **阈值**：新鲜度 10 分钟（0010 §7.3），和预测参数一起放在 `opena2a/data/rules/quota.toml`。
+- **测试与报告**：
+  - 真实额度数字不进仓库。测试夹具一律手写编造，不从真实输出复制；夹具里的邮箱只用 `example.com`。
+  - 实现者不直接运行上面几个工具"看看输出"，只通过测试夹具和 `opena2a quota` 命令去碰它们。
+  - 实跑报告写到私有区 `~/.local/share/opena2a/dogfood/p2-quota/report.md`。
+- **全部测试**：同 P1，`python -m unittest discover -s tests -v`，加上 `python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`。
+
+## 九、P2 审查重点
+
+以下五类情况，0010 没有写明，但最可能坑到使用者，按可能性排序。每条的测试已经加进负责它的任务。
+
+1. **codex-auth 的 `derived.five_hour_*` 名不副实**：2026-11-20 实测，prolite 账号的周窗口出现在 `derived.five_hour_*` 里，因为这组字段是按位置命名的。必须用 `rate_limit.primary_window` 和 `secondary_window` 的 `limit_window_seconds` 判断周期。由任务 10 负责。
+2. **某个来源坏了**：工具没装、超时、返回的不是 JSON、某个账号带 `usage_error`（agy 实测有 `forbidden`）、Orca 某家 `status` 不是 `ok`。这时只把这一个来源或这一个账号记为失败，其他照常；`show` 继续显示上一次的数据并标出过期。由任务 9、10、11 负责。
+3. **重置已过**：存着的 `resets_at` 早于现在，旧用量已经不对了。显示 `reset_passed`，预测也不用重置前的样本。由任务 11、12 负责。
+4. **账号对不上**：
+   - 工具里有、配置里没有的账号：不显示，只计数警告；
+   - 配置里有、工具里没有的账号：显示 `no_data`；
+   - Orca 的激活账号认不出：不入库，警告 `orca_<agent>_unattributed`。
+
+   由任务 8、9、10、11 负责。
+5. **样本太少或用量下降**：只有一个样本、样本跨度不到 15 分钟、用量变小（重置了，或者别的来源有出入）。这时预测给 `insufficient`，不能算出负速度，也不能除以零。由任务 12 负责。
+
+## 十、P2 文件结构
+
+| 文件 | 职责 |
+|---|---|
+| `opena2a/timeutil.py` | `utc_now`、`format_utc`（从 `catalog/aa.py` 移来，aa 改为导入）、`from_epoch`、`parse_iso` |
+| `opena2a/runner.py` | `run_command` 和 `CommandError`（从 `catalog/inventory.py` 移来，inventory 改为包一层）；加上 `timeout` 参数 |
+| `opena2a/quota/accounts.py` | 读取并校验私有的 `accounts.toml` |
+| `opena2a/quota/model.py` | `Observation`、`ResetCredits`、`ParseResult`、`QuotaSourceError`，池和周期的换算 |
+| `opena2a/quota/orca.py` | 解析 Orca 的 `rateLimits` |
+| `opena2a/quota/switch_tools.py` | 解析 codex-auth 缓存、agy-auth、grok-switch |
+| `opena2a/quota/codex_log.py` | 从 Codex 会话日志取最近一次 `rate_limits` |
+| `opena2a/quota/collect.py` | 按顺序调用各来源、入库、取最新值、判断过期 |
+| `opena2a/quota/forecast.py` | 消耗预测 |
+| `opena2a/quota/cache_stats.py` | 读 agentsview 日汇总，算缓存命中率 |
+| `opena2a/cli_quota.py` | `opena2a quota refresh / show / cache` |
+| `opena2a/data/accounts.example.toml` | 公有示例，只有占位符 |
+| `opena2a/data/rules/quota.toml` | 公有：新鲜度和预测参数 |
+| `opena2a/store.py` | 加迁移 2 |
+
+## 十一、P2 任务
+
+### 任务 8：公共小工具、账号配置与迁移 2
+
+**文件：**
+- 新建：`opena2a/timeutil.py`、`opena2a/runner.py`、`opena2a/quota/__init__.py`、`opena2a/quota/accounts.py`、`opena2a/data/accounts.example.toml`、`tests/test_quota_accounts.py`
+- 修改：
+  - `opena2a/catalog/aa.py`：改为从 `timeutil` 导入时间函数，并保留原名可导入。
+  - `opena2a/catalog/inventory.py`：`run_command` 改为调用 `runner.run_command(argv, timeout=30)`，把 `CommandError` 转成 `InventoryError`，错误码不变。
+  - `opena2a/store.py`：`MIGRATIONS` 加第 2 组。
+  - `tests/test_store.py`：加迁移测试。
+
+**接口：**
+- 产出：
+  - `timeutil.utc_now(now=None) -> datetime`、`timeutil.format_utc(now=None) -> str`：与 P1 行为相同。
+  - `timeutil.from_epoch(value: int | float, *, millis: bool) -> str`：返回 UTC 的 Z 字符串。
+  - `timeutil.parse_iso(value: str) -> str`：任意带时区或 `Z` 的 ISO 字符串转成 UTC 的 Z 字符串；没有时区时按 UTC 处理；格式不对时抛 `ValueError`。
+  - `runner.CommandError(code)`；`runner.run_command(argv: list[str], *, timeout: int = 30) -> str`。错误码沿用 P1：`not_installed`、`timeout`、`os_error`、`exit_<n>`。
+  - `accounts.Account`，冻结的 dataclass，字段为 `id: str`、`agent: str`、`plan: str | None`、`source_key: str | None`、`expires: date | None`、`tracked: bool`。
+  - `accounts.SOURCE_KEYS = {'codex': 'codex_profile', 'antigravity': 'agy_account', 'grok': 'grok_account'}`。
+  - `accounts.AccountError(code, path, index)`：形式同 P1 的 `LabelError`。
+  - `accounts.load_accounts(path: Path | None = None) -> list[Account]`：默认路径是 `config_dir()/accounts.toml`，文件不存在时抛 `AccountError('missing')`。
+  - 迁移 2：
+
+    ```sql
+    CREATE TABLE quota_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
+      started_at TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT, observation_count INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE quota_observations (run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+      account TEXT NOT NULL, agent TEXT NOT NULL, pool TEXT NOT NULL,
+      period TEXT NOT NULL CHECK (period IN ('5h','weekly','monthly')),
+      used_percent REAL NOT NULL, resets_at TEXT, observed_at TEXT NOT NULL);
+    CREATE INDEX quota_obs_key ON quota_observations(account, pool, period, observed_at);
+    CREATE TABLE reset_credits (run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+      account TEXT NOT NULL, observed_at TEXT NOT NULL, available INTEGER NOT NULL, expiries TEXT NOT NULL);
+    CREATE TABLE cache_stats (date TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL,
+      cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, collected_at TEXT NOT NULL,
+      PRIMARY KEY (date, model));
+    ```
+
+    `quota_observations.source` 不单独存，取所属 `quota_runs.source`。`expiries` 存 JSON 数组，内容是按时间升序的 UTC 字符串。
+
+`accounts.toml` 的格式（示例文件照此写，值全用占位符）：
+
+```toml
+[[account]]
+id = "<codex-plus>"
+agent = "codex"
+plan = "plus"
+codex_profile = "<profile directory under ~/.codex/accounts/profiles>"
+
+[[account]]
+id = "<agy-ultra>"
+agent = "antigravity"
+plan = "ultra"
+agy_account = "<agy-auth alias or id>"
+
+[[account]]
+id = "<grok-main>"
+agent = "grok"
+grok_account = "<grok-switch account id>"
+expires = 2026-12-20
+
+[[account]]
+id = "<dsh>"
+agent = "dsh"
+tracked = false
+```
+
+校验规则（错误码括在括号里）：
+- `id` 必须匹配 `^<[a-z0-9][a-z0-9-]*>$`（`id`），且不能重复（`duplicate`）；
+- `agent` 必须在 P1 的 `inventory.AGENTS` 里（`agent`）；
+- 来源键只能是本 Agent 在 `SOURCE_KEYS` 里对应的那一个（`source_key`）；
+- `expires` 必须是 TOML 日期（`expires`）；
+- 未知字段报错（`unknown_key`）；
+- claude 和 cursor 没有切换工具，只能靠 Orca 归属，所以各自最多配一个 `tracked` 账号（`single_account`）；
+- `tracked` 默认为 `true`。
+
+- [ ] **步骤 1：写会失败的测试**：
+  - `test_example_file_loads`：包内示例文件能读，`id` 全是占位符；
+  - `test_rejects_bad_placeholder`：`id = "realname"` 报 `id`；
+  - `test_rejects_duplicate_id`；
+  - `test_rejects_foreign_source_key`：codex 账号写了 `agy_account`，报 `source_key`；
+  - `test_rejects_second_claude_account`：报 `single_account`；
+  - `test_missing_file`：报 `missing`；
+  - `test_parse_iso_and_epoch`：`from_epoch(1763600000000, millis=True) == from_epoch(1763600000, millis=False)`；`parse_iso('2026-11-20T10:37:00+08:00') == '2026-11-20T02:37:00Z'`；
+  - `test_migration_2_creates_tables`：新库的 `user_version` 是 2，有四张新表；
+  - `test_v1_db_upgrades_and_keeps_data`：先只跑迁移 1、插一条 `aa_snapshots`，再 `open_db`，`user_version` 变成 2，那条数据还在。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现**上面的接口，把两个小工具移过去，并在 P1 的两个调用处改成导入。
+- [ ] **步骤 4：运行全部测试**，预期全部通过，P1 的 121 个测试一个不少。
+- [ ] **步骤 5：提交** `feat: add account config, shared time and command helpers, and quota tables`。
+
+### 任务 9：Orca `rateLimits` 解析
+
+**文件：**
+- 新建：`opena2a/quota/model.py`、`opena2a/quota/orca.py`、`tests/fixtures/quota/orca-account-list.json`（编造）、`tests/test_quota_orca.py`
+
+**接口：**
+- 使用：任务 8 的 `Account`、`from_epoch`。
+- 产出（`model.py`）：
+  - `PERIODS = ('5h', 'weekly', 'monthly')`；`POOLS = ('default', 'gemini', 'claude-gpt', 'argon', 'cursor-models', 'other')`。
+  - `period_for_minutes(minutes: float) -> str | None`。
+  - `AGY_GROUP_POOLS = {'Gemini Models': 'gemini', 'Claude and GPT models': 'claude-gpt', 'Gemini 4 Argon': 'argon'}`；`CURSOR_BUCKET_POOLS = {'Cursor Models': 'cursor-models', 'Other Models': 'other'}`。
+  - `Observation`，冻结的 dataclass：`account`、`agent`、`pool`、`period`、`used_percent: float`、`resets_at: str | None`、`observed_at: str`。
+  - `ResetCredits`，冻结的 dataclass：`account`、`observed_at`、`available: int`、`expiries: tuple[str, ...]`。
+  - `ParseResult` dataclass：`observations: list[Observation]`、`credits: list[ResetCredits]`、`warnings: list[str]`、`active: dict[str, str]`（agent 到占位符）。
+  - `QuotaSourceError(code)`。
+- 产出（`orca.py`）：`parse_orca(payload: dict, accounts: list[Account], active: dict[str, str]) -> ParseResult`。
+
+解析规则：
+- `payload` 是 `account list --json` 的完整输出。`ok` 不为真或缺 `result.rateLimits` 时抛 `QuotaSourceError('schema')`。只看 `claude`、`codex`、`antigravity`、`grok`、`cursor` 五个键，其他键忽略。绝不读 `systemDefault` 这类带身份的块。
+- **归属**：某 Agent 只配了一个 `tracked` 账号，就归给它；否则用传入的 `active[agent]`；都没有时警告 `orca_<agent>_unattributed`，这一家不入库。
+- **状态**：某家 `status` 不是 `ok`，警告 `orca_<agent>_unavailable`，这一家不入库。
+- **各家的取法**：
+  - claude：`session` 记为 `5h`，`weekly` 记为 `weekly`，池是 `default`。`fableWeekly` 和 `extraUsage` 本期忽略。
+  - codex：`session`、`weekly`、`monthly` 中不为 null 的都记下，池是 `default`，周期按 `windowMinutes` 判断。`rateLimitResetCredits` 转成一条 `ResetCredits`：`available` 取 `availableCount`，`expiries` 取 `status == 'available'` 的 `expiresAt`，按时间升序。
+  - antigravity：只用 `buckets`，不用顶层的 `session` 和 `weekly`，因为顶层是最紧那个桶的重复。池按 `group` 查 `AGY_GROUP_POOLS`，查不到警告 `orca_unknown_bucket`。
+  - grok：`weekly`，池是 `default`。
+  - cursor：只用 `buckets`，池按 `name` 查 `CURSOR_BUCKET_POOLS`；没有 `buckets` 时警告 `orca_cursor_no_buckets`。
+- **时间**：`observed_at` 取 `from_epoch(updatedAt, millis=True)`，`resets_at` 同样换算，为 null 时存 None。
+
+- [ ] **步骤 1：写会失败的测试**（夹具全是编造的，`systemDefault.email` 是 `someone@example.com`）：
+  - `test_claude_two_windows`：两条观测，周期是 `5h` 和 `weekly`，`resets_at` 等于夹具换算出的 Z 字符串；
+  - `test_agy_buckets_to_pools`：五条观测，池是 `gemini`、`claude-gpt`、`argon`，顶层的 `session` 和 `weekly` 没有重复入库；
+  - `test_cursor_monthly_two_pools`；
+  - `test_codex_reset_credits`：`available` 为 3，`expiries` 升序，不含已用的那张；
+  - `test_unavailable_provider_warns`：把 grok 的 `status` 改成 `error`，得到 `orca_grok_unavailable`，没有 grok 的观测；
+  - `test_unattributed_with_two_accounts`：配两个 codex 账号、`active` 为空，得到 `orca_codex_unattributed`；
+  - `test_unknown_window_skipped`：`windowMinutes` 为 1440 时得到 `window_unknown`；
+  - `test_never_emits_private_fields`：`json.dumps(dataclasses.asdict(result))` 里没有夹具的邮箱和 `providerAccountId`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现** `model.py` 和 `orca.py`。
+- [ ] **步骤 4：运行**，预期通过。
+- [ ] **步骤 5：提交** `feat: parse Orca rate limits into quota observations`。
+
+### 任务 10：切换工具与 Codex 日志解析
+
+**文件：**
+- 新建：`opena2a/quota/switch_tools.py`、`opena2a/quota/codex_log.py`、`tests/fixtures/quota/`（codex-auth 的 `usage.json`、agy-auth 输出、grok-switch 输出、两份 Codex 日志，全部编造）、`tests/test_quota_switch_tools.py`、`tests/test_quota_codex_log.py`
+
+**接口：**
+- 使用：任务 9 的 `model.py`；任务 8 的 `Account`、`parse_iso`、`from_epoch`。
+- 产出：
+  - `switch_tools.read_codex_auth(codex_home: Path) -> tuple[dict[str, dict], str | None, list[str]]`：返回 profile 名到 `usage.json` 内容的映射、`current_profile` 和警告。只经过模块内的 `_read_json(path: Path)` 读 JSON，只读 `profiles/*/usage.json`。坏文件警告 `codex_auth_bad_cache`。
+  - `switch_tools.parse_codex_auth(usages: dict[str, dict], current_profile: str | None, accounts: list[Account]) -> ParseResult`。
+  - `switch_tools.parse_agy_auth(payload: dict, accounts: list[Account]) -> ParseResult`。
+  - `switch_tools.parse_grok_switch(payload: dict, accounts: list[Account], now: str) -> ParseResult`。
+  - `codex_log.latest_codex_log_limits(sessions_dir: Path, now: str, *, max_age_hours: int = 24) -> CodexLogLimits | None`。`CodexLogLimits` 是 dataclass，字段为 `observed_at: str`、`plan_type: str | None`、`windows: list[tuple[str, float, str | None]]`（周期、已用、重置时间）。
+
+解析规则：
+- **codex-auth**：
+  - 对每个配了 `codex_profile` 的账号，取 `rate_limit.primary_window` 和 `secondary_window`，周期按 `limit_window_seconds / 60` 判断；`used_percent` 照用；`reset_at` 是秒。窗口为 null 就跳过。
+  - **不读** `derived`、`backend_derived`、`email`、`account_id`、`user_id`。
+  - 缺 `rate_limit` 时警告 `codex_auth_no_rate_limit:<placeholder>`，这个账号不入库。
+  - `observed_at` 取 `parse_iso(fetchedAt)`。
+  - `rate_limit_reset_credits.available_count` 存在时，生成 `ResetCredits`，`expiries` 为空元组。
+  - `current_profile` 对上某个账号时，记 `active['codex']`。
+  - 没配的 profile 合成一条警告 `codex_auth_unconfigured=<n>`。
+- **agy-auth**：
+  - `schema_version` 不是 1 时抛 `QuotaSourceError('schema_version')`。
+  - 账号按 `alias` 或 `id` 等于 `agy_account` 来匹配。
+  - 带 `usage_error` 的账号警告 `agy_usage_error:<placeholder>`，其他账号照常。
+  - 组名查 `AGY_GROUP_POOLS`，查不到警告 `agy_unknown_group`。
+  - 桶的 `window` 为 `5h` 记 `5h`，为 `weekly` 记 `weekly`，其他警告 `window_unknown`。
+  - 已用 = `100 - remaining_percent`；缺 `remaining_percent` 时用 `remaining_fraction * 100`。
+  - `resets_at` 取 `parse_iso(reset_time)`，`observed_at` 取 `parse_iso(updated_at)`。
+  - `active: true` 的账号记 `active['antigravity']`。
+  - 没配的账号警告 `agy_unconfigured=<n>`。
+- **grok-switch**：
+  - `quotas` 的键是账号 id，对应 `grok_account`。
+  - `periodType == 'USAGE_PERIOD_TYPE_WEEKLY'` 记为 `weekly`，其他警告 `window_unknown`。
+  - 已用取 `usedPercent`，`resets_at` 取 `parse_iso(resetAt)`。它没有观测时间，`observed_at` 用传入的 `now`。
+  - `activeAccountId` 对上某个账号时，记 `active['grok']`。
+- **Codex 日志**：
+  - 只看修改时间在 `max_age_hours` 内的 `sessions/**/*.jsonl`，按修改时间从新到旧。
+  - 每个文件逐行读，记住最后一条满足条件的行：`type == 'event_msg'`、`payload.type == 'token_count'`、`payload.rate_limits` 是 dict。读到第一个有这种行的文件就停。
+  - `primary` 和 `secondary` 各取 `used_percent`、`window_minutes`、`resets_at`（秒）；`plan_type` 取 `rate_limits.plan_type`；`observed_at` 取这一行的 `timestamp`。
+  - 解析不了的行跳过。除这几个字段外，日志里的任何内容都不保存、不打印。
+
+- [ ] **步骤 1：写会失败的测试**：
+  - `test_codex_auth_uses_window_seconds_not_derived_names`：夹具里 `derived.five_hour_used_percent = 80`，而 `primary_window.limit_window_seconds = 604800`、`used_percent = 80`。结果是一条 `weekly` 观测，没有 `5h`；
+  - `test_codex_auth_null_secondary_skipped`；
+  - `test_codex_auth_reset_credit_count`；
+  - `test_codex_auth_reads_only_usage_json`：临时 codex home 里放 `auth.json`、`meta.json`、`usage.json`。patch `_read_json` 记录路径，断言每个路径都以 `usage.json` 结尾；
+  - `test_codex_auth_current_profile_sets_active`；
+  - `test_agy_remaining_converted_to_used`：`remaining_percent = 40` 得到 `used_percent == 60.0`；
+  - `test_agy_usage_error_isolated`：一个账号出错，得到 `agy_usage_error:<agy-pro>`，另一个账号的观测还在；
+  - `test_agy_unconfigured_counted_not_named`：得到 `agy_unconfigured=1`，夹具里的 alias 不出现在任何警告里；
+  - `test_grok_weekly_and_active`；
+  - `test_codex_log_latest_line_wins`；
+  - `test_codex_log_ignores_old_files`：用 `os.utime` 把文件改到 25 小时前，结果是 None；
+  - `test_codex_log_bad_lines_skipped`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现**两个模块。
+- [ ] **步骤 4：运行**，预期通过。
+- [ ] **步骤 5：提交** `feat: parse codex-auth, agy-auth, grok-switch and Codex log quota data`。
+
+### 任务 11：采集、入库与取最新值
+
+**文件：**
+- 新建：`opena2a/quota/collect.py`、`tests/test_quota_collect.py`
+
+**接口：**
+- 使用：任务 8 到 10 的全部产出；`runner.run_command`。
+- 产出：
+  - `SOURCES = ('agy-auth', 'grok-switch', 'codex-auth', 'orca', 'codex-log')`：这也是执行顺序。先跑切换工具，是为了先知道各家的激活账号，再交给 Orca 归属。
+  - `SOURCE_PRIORITY = {'orca': 0, 'codex-log': 1, 'codex-auth': 2, 'agy-auth': 2, 'grok-switch': 2}`。
+  - `orca_command() -> list[str] | None`：规则见第八节；找不到时返回 None，来源状态记为 `orca_cli_missing`。
+  - `CollectResult` dataclass：`statuses: dict[str, str]`（`ok` 或错误码）、`counts: dict[str, int]`、`warnings: list[str]`。
+  - `collect_quota(conn, *, accounts: list[Account], runner=run_command, now: str | None = None, sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10) -> CollectResult`。`runner` 的签名是 `runner(argv, timeout) -> str`。`codex_home` 为 None 时先取环境变量 `CODEX_HOME`，再没有就是 `~/.codex`；Codex 日志在它下面的 `sessions/`。测试一律传临时目录。
+  - `QuotaRow`，冻结的 dataclass：`account`、`agent`、`pool: str | None`、`period: str | None`、`used_percent: float | None`、`resets_at: str | None`、`observed_at: str | None`、`source: str | None`、`age_minutes: float | None`、`flags: tuple[str, ...]`、`status: str`（取 `ok`、`no_data`、`untracked`）。
+  - `latest_quota(conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10) -> list[QuotaRow]`。
+  - `latest_credits(conn) -> list[ResetCredits]`：每个账号取最新一条。
+  - `needs_refresh(conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10) -> bool`。
+
+规则：
+- **采集**：
+  - 每个来源各写一条 `quota_runs`，它的观测和重置卡在同一个事务里写入。
+  - 一个来源出错（`CommandError`、`QuotaSourceError`、JSON 解析失败）时，`ok=0`，`error` 记错误码，其他来源照跑。
+  - codex-auth：配置里各 profile 的 `fetchedAt` 最新的也超过 `max_age_minutes` 时，先跑一次 `codex-auth refresh-usage --all`。刷新失败只加警告 `codex_auth_refresh_<code>`，照样读缓存。
+  - codex-log：`active['codex']` 对应的账号配了 `plan`，且和日志的 `plan_type` 不同，就不入库，警告 `codex_log_plan_mismatch`，因为日志可能是切换前那个账号的。没有激活账号时警告 `codex_log_unattributed`。
+- **取最新**：
+  - 每个 `(account, pool, period)` 取 `observed_at` 最新的一条；时间相同时按 `SOURCE_PRIORITY` 取优先的来源。
+  - `flags`：超过 `max_age_minutes` 加 `stale`；`resets_at` 早于现在加 `reset_passed`。
+  - 只输出配置里的账号。没有任何观测的 `tracked` 账号输出一行 `no_data`；`tracked = false` 的账号输出一行 `untracked`。
+- **要不要重查**：`needs_refresh` 在任一 `tracked` 账号没有观测、或者它最新的观测超过 `max_age_minutes` 时返回真。
+
+- [ ] **步骤 1：写会失败的测试**（runner 用假的，按 argv 返回夹具或抛 `CommandError`）：
+  - `test_one_source_failure_does_not_stop_others`：agy-auth 抛 `CommandError('timeout')`，其他来源照常；`statuses['agy-auth'] == 'timeout'`，`quota_runs` 里有它 `ok=0` 的一行；
+  - `test_active_from_switch_tools_feeds_orca`：配两个 codex 账号，`current_profile` 指向其中一个，Orca 的 codex 观测归给它；
+  - `test_latest_prefers_newest_then_source_priority`；
+  - `test_stale_and_reset_passed_flags`；
+  - `test_untracked_and_no_data_rows`；
+  - `test_orca_command_never_bare_orca_on_linux`：patch `sys.platform` 为 `linux`，环境里没有 `ORCA_CLI_COMMAND`，`shutil.which` 只认得 `orca`，结果是 None；
+  - `test_codex_refresh_only_when_cache_old`：缓存 5 分钟前的不调用 `refresh-usage`，20 分钟前的调用一次；
+  - `test_codex_log_plan_mismatch_skipped`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现** `collect.py`。
+- [ ] **步骤 4：运行**，预期通过。
+- [ ] **步骤 5：提交** `feat: collect, store and select the latest quota per account and pool`。
+
+### 任务 12：消耗预测（JAR-48）
+
+**文件：**
+- 新建：`opena2a/quota/forecast.py`、`opena2a/data/rules/quota.toml`、`tests/test_quota_forecast.py`
+
+**接口：**
+- 产出：
+  - `QuotaRules` dataclass：`max_age_minutes: int`、`lookback_hours: float`、`min_span_minutes: float`、`reset_drop_points: float`。
+  - `load_quota_rules(path: Path | None = None) -> QuotaRules`：默认读包内的 `rules/quota.toml`。
+  - `Forecast` dataclass：`status: str`、`rate_per_hour: float | None`、`exhausts_at: str | None`、`unused_at_reset: float | None`、`basis_minutes: float | None`、`sample_count: int`。
+  - `load_samples(conn, account: str, pool: str, period: str, since: str) -> list[tuple[str, float]]`：按时间升序；同一个 `observed_at` 只留一条。
+  - `forecast(samples: list[tuple[str, float]], resets_at: str | None, now: str, rules: QuotaRules) -> Forecast`。
+
+`quota.toml` 的初值：
+
+```toml
+max_age_minutes = 10
+
+[forecast]
+lookback_hours = 3
+min_span_minutes = 15
+reset_drop_points = 1.0
+```
+
+算法（按顺序判断，先命中的先返回）：
+1. 最后一个样本的已用 ≥ 100：`exhausted`。
+2. `resets_at` 不为空且不晚于 `now`：`reset_passed`。
+3. 找到最后一处"比前一个样本少了超过 `reset_drop_points`"的位置，只保留它之后的样本，再去掉早于 `now - lookback_hours` 的样本。剩下不到 2 个，或者首尾跨度不到 `min_span_minutes`：`insufficient`。
+4. 速度 = (末样本已用 − 首样本已用) ÷ 跨度小时数。速度 ≤ 0：`idle`。
+5. 用完时间 `exhausts_at` = 末样本时间 + (100 − 末样本已用) ÷ 速度。
+6. 没有 `resets_at`：`exhausts`。`exhausts_at` 早于 `resets_at`：`exhausts_before_reset`。否则是 `lasts_to_reset`，并算出 `unused_at_reset` = max(0, 100 − (末样本已用 + 速度 × 末样本到重置的小时数))。
+
+- [ ] **步骤 1：写会失败的测试**：
+  - `test_exhausts_before_reset`：样本是 10:00 的 40 和 11:00 的 52，`now` 为 11:00，重置在 18:00。结果：速度 12.0，`exhausts_at` 为当天 15:00:00Z，状态 `exhausts_before_reset`；
+  - `test_lasts_to_reset_unused`：样本是 10:00 的 40 和 11:00 的 46，`now` 为 11:00，重置在 16:00。结果：`lasts_to_reset`，`unused_at_reset == 24.0`；
+  - `test_cuts_at_reset_drop`：样本依次为 90、95、3、6，只用 3 和 6 两个；
+  - `test_insufficient_single_sample`；
+  - `test_insufficient_short_span`：跨度 10 分钟；
+  - `test_idle_flat`；
+  - `test_exhausted_at_100`；
+  - `test_ignores_samples_older_than_lookback`；
+  - `test_reset_passed`；
+  - `test_load_samples_dedups_same_time`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现**，并在 `pyproject.toml` 确认 `data/rules/*.toml` 已在 package-data 里。
+- [ ] **步骤 4：运行**，预期通过。
+- [ ] **步骤 5：提交** `feat: forecast when each quota pool runs out`。
+
+### 任务 13：agentsview 缓存命中（JAR-45 的 agentsview 部分）
+
+**文件：**
+- 新建：`opena2a/quota/cache_stats.py`、`tests/fixtures/quota/agentsview-daily.json`（编造）、`tests/test_quota_cache_stats.py`
+
+**接口：**
+- 产出：
+  - `CacheRow`，冻结的 dataclass：`date`、`model`、`input_tokens`、`cache_read_tokens`、`cache_write_tokens`。
+  - `parse_daily(payload: dict) -> list[CacheRow]`：从 `daily[].modelBreakdowns[]` 取 `modelName`、`inputTokens`、`cacheReadTokens`、`cacheCreationTokens`，忽略 `projects`、`projectBreakdowns`、`machineBreakdowns` 和 `machine_labels`，因为里面有项目名和机器名。
+  - `hit_rate(input_tokens: int, cache_read_tokens: int, cache_write_tokens: int) -> float | None`：等于 cache_read ÷ (input + cache_read + cache_write)；分母为 0 时返回 None。这和 0010 §7.4 的"缓存读取 ÷ 全部输入"一致。
+  - `collect_cache_stats(conn, *, runner=run_command, days: int = 7, now: str | None = None) -> list[CacheRow]`：`--since` 取本地日期往前 `days - 1` 天；同一天同一个模型的数据覆盖写入。
+  - `summarize(rows: list[CacheRow]) -> list[dict]`：按模型汇总这几天的数据，字段为 `model`、`input_tokens`、`cache_read_tokens`、`cache_write_tokens`、`hit_rate`，按全部输入从多到少排序。
+
+- [ ] **步骤 1：写会失败的测试**：
+  - `test_hit_rate_formula`：`hit_rate(10, 85, 5) == 0.85`；
+  - `test_zero_denominator_none`；
+  - `test_parse_ignores_projects_and_machines`：夹具的项目名 `secret-project` 不出现在结果的 `repr` 里；
+  - `test_upsert_same_day_replaces`；
+  - `test_summarize_sorted_by_input`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现**。
+- [ ] **步骤 4：运行**，预期通过。
+- [ ] **步骤 5：提交** `feat: read agentsview daily usage for cache hit rates`。
+
+### 任务 14：`opena2a quota` 命令与首次实跑
+
+**文件：**
+- 新建：`opena2a/cli_quota.py`、`tests/test_cli_quota.py`
+- 修改：
+  - `opena2a/__main__.py`：第一个参数是 `quota` 时转给 `cli_quota.main(argv[1:])`。
+  - `pyproject.toml`：`packages` 加 `opena2a.quota`。
+  - `tests/check_package.py`：检查 wheel 里有 `data/accounts.example.toml` 和 `data/rules/quota.toml`。
+
+**命令：**
+
+| 命令 | 正常输出 | 出错时 |
+|---|---|---|
+| `opena2a quota refresh [--source S]...` | 每个来源一行：`<source>: ok (<n> observations)` 或 `<source>: <code>` | 警告写到 stderr，每行以 `warning: ` 开头；至少一个来源成功时退出码 0，否则 2 |
+| `opena2a quota show [--json] [--agent A]... [--cached]` | 见下 | 没有 `accounts.toml` 时，stderr 提示 `accounts_missing: copy opena2a/data/accounts.example.toml to ~/.config/opena2a/accounts.toml and fill it`，退出码 2 |
+| `opena2a quota cache [--days N] [--json]` | 表头 `model input cache_read cache_write hit`，最后一行 `source: agentsview usage daily` | agentsview 失败时 stderr 输出 `agentsview_<code>`，退出码 2 |
+
+`show` 的行为：
+- **自动重查**：不带 `--cached` 且 `needs_refresh` 为真时，先在 stderr 打印 `refreshing quota (older than 10 minutes)`，再采集一次。
+- **文本表**：
+  - 列为 `account agent pool period used reset observed source forecast flags`。
+  - `used` 写成 `45%` 这样的整数百分比。`reset` 和 `observed` 用本地时间 `MM-DD HH:MM`。
+  - `forecast` 的写法：
+    - `exhausts_before_reset` 写 `out ~MM-DD HH:MM (before reset)`；
+    - `exhausts` 写 `out ~MM-DD HH:MM`；
+    - `lasts_to_reset` 写 `~24% unused at reset`；
+    - `idle` 写 `idle`；
+    - `exhausted` 写 `exhausted`；
+    - `reset_passed` 写 `reset passed`；
+    - `insufficient` 写 `-`。
+- **表后两类行**：
+  - 重置卡：`reset credits <codex-plus>: 3 available, next expires MM-DD HH:MM`；
+  - 30 天内到期的订阅：`note: <grok-main> subscription ends 2026-12-20`。
+- **JSON**：`{"rows": [...], "reset_credits": [...], "sources": {...}, "warnings": [...], "notes": [...]}`。
+  - `rows` 的每一行是 `QuotaRow` 的字段加上 `forecast` 对象；
+  - `sources` 是每个来源最近一次 `quota_runs` 的 `at`、`ok`、`error`；
+  - 时间一律用 UTC 的 Z 字符串。
+
+- [ ] **步骤 1：写会失败的测试**（临时 `OPENA2A_DATA_DIR` 和 `OPENA2A_CONFIG_DIR`，用 patch 注入 runner）：
+  - `test_quota_does_not_start_server`；
+  - `test_show_cached_runs_no_commands`；
+  - `test_show_refreshes_when_stale`；
+  - `test_missing_accounts_exits_2`；
+  - `test_show_json_only_placeholders`：`accounts.toml` 的 `codex_profile` 写成 `realname-profile`，夹具里的 alias 写成 `realalias`，这两个字符串都不出现在 stdout 和 stderr 里；
+  - `test_refresh_exit_codes`；
+  - `test_cache_table_footer`。
+- [ ] **步骤 2：运行**，预期失败。
+- [ ] **步骤 3：实现** `cli_quota.py`，修改 `__main__.py`、`pyproject.toml`、`check_package.py`。
+- [ ] **步骤 4：运行全部测试**，再跑 `python tests/check_package.py` 和 `python scripts/privacy_scan.py --all`，预期都通过。
+- [ ] **步骤 5：在本机实跑**（`accounts.toml` 已由 rootorc 写好，实现者不读它的内容）：依次运行 `opena2a quota refresh`、`opena2a quota show`、`opena2a quota show --json`、`opena2a quota cache`，输出存到私有区 `~/.local/share/opena2a/dogfood/p2-quota/`（目录 0700）。
+- [ ] **步骤 6：验收**：
+  - 每个 `tracked` 账号要么有数据，要么 `sources` 里有对应来源的错误码，能解释它为什么是 `no_data`；
+  - agy Ultra 账号有 `gemini` 和 `claude-gpt` 两个池，各有 `5h` 和 `weekly`；
+  - Codex 激活账号的周用量与 Orca 一致，误差在 1 个百分点以内；
+  - 隔 15 分钟以上再跑一次 `refresh`，`show` 的 `forecast` 列出现 `insufficient` 以外的结果；
+  - `grep -c -F -f ~/.config/opena2a/private-markers.txt <输出文件>` 对每个输出文件都返回 0。这条命令只打印计数，不打印命中的内容。
+
+  结论写进 `report.md`（私有区），同时列出所有警告和处理建议。
+- [ ] **步骤 7：提交** `feat: add opena2a quota commands`。推送和开 PR 由 rootorc 处理。
+
+## 十二、P2 的取舍（2026-11-20，rootorc 决定）
+
+- **不改 P1 的映射表**：`aa-map.toml` 里 agy 的 Argon 记在 `gemini` 池，但 agy-auth 和 Orca 给 Argon 单独的 `argon` 池（<agy-pro> 上实测有）。P2 只按来源如实存池；两边怎么对应，到 P3 做 `recommend` 时再定。
+- **Reset Radar 不做**：它只有网页，JAR-50 里这一项留到 P9 跟 AA Coding Agent 网页解析一起做。DSH 按花费计费，本期标为 `untracked`。
+- **Codex 日志只作兜底**：日志里没有账号身份，只能靠"激活账号 + `plan_type` 一致"来归属，所以排在 Orca 后面。
+- **分工**：
+  - 实现：agy `claude-opus-5-5` high。它在 P1 目录里算出来是中档，所在的 claude-gpt 池几乎没用；同时 Codex 激活账号的周额度快用完了（当天晚些时候重置），Gemini 池的周额度也偏紧。按 R-daily-medium，哪家额度松就派给哪家。
+  - 审查：Codex `gpt-6.2-sol` high。到审查时 Codex 已经重置，而且和实现者不是同一家。
+
+## 十三、P2 自查记录
+
+- **覆盖**：P2 覆盖 0010 的这些部分：
+  - §7.2 额度快照和重置卡；
+  - §7.3 第 0、1、2 项（Orca、本地日志、切换工具）、新鲜度 10 分钟、"拿不到就降一层并写明来源"；
+  - §7.4 agentsview 缓存命中；
+  - §8.2 的消耗预测。
+
+  §7.3 的第 3、4 项（读屏、让 Agent 自己查）和定时间隔放到 P4 常驻服务。
+- **类型一致**：`Observation`、`ResetCredits`、`ParseResult`、`QuotaRow`、`Forecast`、`QuotaRules` 的名字和字段，在任务 9 到 14 中一致；`runner(argv, timeout)` 的签名在任务 11、13、14 中一致。
+- **篇幅**：只写了接口、规则、测试名和断言，没有写函数体。
