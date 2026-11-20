@@ -1314,6 +1314,19 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 - Skill 已改为符号链接安装。
 - 结果补进 `report.md`。
 
+### 任务 22：合并后的跟进（2026-11-20，rootorc 决定）
+
+起因：P3 修复的复审（`review.md` 的"复审（任务 21）"一节）。P3 已于 `e29376b` 合并。
+
+- **R6**：排序的第一键仍是"已知不够做一次"，这一组排最后。第二键改为"是否保留池"：保留池排在所有能用的非保留池之后，然后才按容量分组。原来的做法是：一个池攒到样本以后，"容量已知"会压过保留，保留池又排回前面。
+- **R4**：`tracked = false` 的账号不报 `capacity_windows_unconfigured`。
+- **R1**：
+  - rootorc 已用 `uv tool install -e` 把 `opena2a` 装成全局命令，可编辑安装，指向主仓库。
+  - `skills/opena2a/scripts/launch_route.py` import 不到 `opena2a` 时，先找到脚本的真实路径（它通过符号链接指向仓库里的 Skill），把仓库根目录加进 `sys.path` 再试一次；还是不行，才报 `launch_opena2a_missing`。
+  - Skill 写明：`recommend` 和 `report` 用全局 `opena2a` 命令；脚本用任意 Python 3.11 以上版本都能运行。
+- **记录**：R3（N3 只处理正好 100% 的读数）和 R5（刷新出异常时，部分已经刷新的窗口也会被标记）影响很小，不改，写进第十八节。
+- 测试：`test_reserved_pool_ranks_after_usable_unreserved_even_with_samples`、`test_untracked_account_has_no_window_warning`、`test_launch_script_falls_back_to_repo_root`。
+
 ## 十八、P3 的取舍
 
 - 独立保存激活身份。P2 来源最新时间、池观测时间和账号激活时间各有自己的状态。仅从 `quota_observations` 推断激活，可能错选批量观测到的非激活账号。
