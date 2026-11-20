@@ -8,6 +8,7 @@ tasks = ["design", "review", "investigation"]
 tiers = ["medium", "high"]
 models = ["codex/gpt-6.2-sol", "antigravity/gemini-4-neon"]
 defaults = ["antigravity/gemini-4-neon/high"]
+exclude_models = ["codex/gpt-6.2-astra", "codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
 
 [super]
 tasks = ["research", "frontier", "3d"]
@@ -110,3 +111,19 @@ premise = "Recent comparable windows provide a pool-level estimate."
 [rules.R-quota-posture]
 basis = "Decision D4"
 premise = "Current capacity, reset time and reset credits support the suggested posture."
+
+[rules.R-active-account]
+basis = "0011 task 19"
+premise = "A switch tool confirmed the active account or the account has an isolated agy profile."
+
+[rules.R-catalog-availability]
+basis = "0011 tasks 17 and 19"
+premise = "The current inventory, pool mapping and inherited labels allow the combination."
+
+[rules.R-pareto-knee]
+basis = "0010 section 8.1"
+premise = "Current P1 facts show the higher effort gains enough capability for its cost."
+
+[rules.R-launch]
+basis = "Decision D6"
+premise = "The implementation has a verified local launch path for the selected combination."

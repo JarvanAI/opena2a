@@ -24,6 +24,7 @@ _RULE_IDS = frozenset({
     'R-rootorc-claude', 'R-daily-medium', 'R-super-pool', 'R-specialty',
     'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-grok-expiry',
     'R-pool-capacity', 'R-quota-posture',
+    'R-active-account', 'R-catalog-availability', 'R-pareto-knee', 'R-launch',
 })
 _ADVICE_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}')
 _TASK_KIND = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
@@ -61,6 +62,7 @@ class RouteRules:
     daily_tasks: frozenset[str]
     daily_tiers: tuple[str, ...]
     daily_models: tuple[ModelSelector, ...]
+    daily_blocked: tuple[ModelSelector, ...]
     super_tasks: frozenset[str]
     super_tiers: tuple[str, ...]
     super_models: tuple[ModelSelector, ...]
@@ -218,7 +220,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     version = _positive(data['version'])
     metadata = _metadata(data['rules'], version)
     rootorc = _section(data, 'rootorc', 'agents')
-    daily = _section(data, 'daily', 'tasks tiers models defaults')
+    daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models')
     frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models')
     worker = _section(data, 'worker', 'agents tiers weak_models cursor_models')
     blocked = _section(data, 'blocked', 'models')
@@ -247,6 +249,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         daily_tasks=daily_tasks,
         daily_tiers=_enum(daily['tiers'], TIERS),
         daily_models=daily_models,
+        daily_blocked=_selectors(daily['exclude_models'], combos),
         super_tasks=super_tasks,
         super_tiers=_enum(frontier['tiers'], TIERS),
         super_models=super_models,

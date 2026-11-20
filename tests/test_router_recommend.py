@@ -1,0 +1,209 @@
+from contextlib import closing
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from opena2a.catalog.build import Catalog
+from opena2a.quota.accounts import Account
+from opena2a.quota.collect import _save_run
+from opena2a.quota.forecast import Forecast, load_quota_rules
+from opena2a.quota.model import Observation, ParseResult, ResetCredits
+from opena2a.router.rules import load_route_rules
+from opena2a.store import open_db
+
+from opena2a.router import recommend as routing
+
+
+NOW = '2030-01-01T12:00:00Z'
+TODAY = date(2030, 1, 1)
+RESET = '2030-01-01T16:00:00Z'
+CODEX = Account('<codex-a>', 'codex', 'prolite', 'fixture-codex-source', None, True)
+CODEX_B = replace(CODEX, id='<codex-b>', source_key='fixture-alternate')
+AGY = Account('<agy-a>', 'antigravity', 'pro', 'fixture-agy-source', None, True)
+ULTRA = replace(
+    AGY, id='<agy-b>', plan='ultra', source_key='fixture-agy-b', agyw_profile='fixture_isolated',
+)
+GROK = Account('<grok-a>', 'grok', None, 'fixture-grok-source', None, True)
+CURSOR = Account('<cursor-a>', 'cursor', 'legacy', None, None, True)
+CLAUDE = Account('<claude-a>', 'claude', 'pro', None, None, True)
+DSH = Account('<dsh-a>', 'dsh', None, None, None, False)
+
+
+def combo(agent, model, effort=None, tier='low', *, pool='default', cost=3, flags=(), status='unlabeled',
+          specialty=(), default=False):
+    return {
+        'agent': agent, 'model': model, 'effort': effort,
+        'cli_model_id': f'{model}-{effort}' if agent == 'antigravity' and effort else model,
+        'tier': tier, 'pool': pool, 'cost_per_task': cost, 'flags': flags, 'status': status,
+        'is_default': default, 'specialty': specialty,
+        'labels': [{'id': 'fixture-private-label', 'evidence': 'fixture@example.com'}],
+    }
+
+
+def reason_codes(candidate):
+    return {reason['fact'] for reason in candidate['reasons']}
+
+
+class RecommendTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.conn = self.enterContext(closing(open_db(Path(temp.name) / 'test.sqlite')))
+        self.rules = load_route_rules()
+        self.quota_rules = load_quota_rules()
+
+    def route(self, models, accounts, role='suborc', task='design', specialty=None):
+        return routing.recommend(
+            self.conn, routing.RouteRequest(role, task, specialty), accounts=accounts, rules=self.rules,
+            quota_rules=self.quota_rules, catalog=Catalog(models, [], None, {}), now=NOW, today=TODAY,
+        ).to_payload()
+
+    def active(self, source, account, at=NOW):
+        _save_run(self.conn, source, at, ParseResult(active={account.agent: account.id}), None)
+
+    def usage(self, account, pool, percent, at=NOW, period='weekly', reset=RESET, source='orca', credits=()):
+        _save_run(self.conn, source, NOW, ParseResult(
+            [Observation(account.id, account.agent, pool, period, percent, reset, at)], list(credits),
+        ), None)
+
+    def test_daily_and_super_pool_route_only_eligible_models(self):
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+            combo('antigravity', 'gemini-pro-orchestrator-neon', None, 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'medium', 'medium', pool='gemini', cost=2),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini', status='discouraged'),
+            combo('antigravity', 'gemini-4-neon', 'low', 'medium', pool='gemini', status='forbidden'),
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+            combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt', cost=1),
+        ]
+        daily = self.route(models, [CODEX, AGY, ULTRA])
+        self.assertEqual((daily['primary']['model'], daily['primary']['effort']), ('gemini-4-neon', 'high'))
+        self.assertIn('claude-opus-5-5', {c['model'] for c in daily['fallbacks']})
+        self.assertTrue({'gemini-4-carbon', 'gpt-6.2-astra', 'gemini-pro-orchestrator-neon'} <= {
+            item['model'] for item in daily['excluded']
+        })
+        frontier = self.route(models, [CODEX, AGY, ULTRA], task='research')
+        self.assertIn('gpt-6.2-astra', {c['model'] for c in [frontier['primary'], *frontier['fallbacks']]})
+        self.assertNotIn('gemini-4-carbon', {c['model'] for c in [frontier['primary'], *frontier['fallbacks']]})
+        specialized = self.route(models, [CODEX, AGY, ULTRA], task='research', specialty='security')
+        self.assertEqual((specialized['primary']['model'], specialized['primary']['account']),
+                         ('gemini-4-carbon', ULTRA.id))
+        empty = self.route(models[6:], [AGY], task='frontier', specialty='security')
+        self.assertIsNone(empty['primary'])
+        self.assertIsNone(empty['posture'])
+        self.assertEqual(empty['fallbacks'], [])
+        self.assertTrue(empty['excluded'])
+        self.assertIn('super_pool_downgrade_review', empty['warnings'])
+
+    def test_fixed_claude_and_worker_order_with_expiry(self):
+        self.active('grok-switch', GROK)
+        models = [
+            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'high', 'high'),
+            combo('cursor', 'grok-4.7-high', pool='cursor-models', cost=7),
+            combo('cursor', 'composer-2.5', tier='unknown', pool='cursor-models', cost=None),
+            combo('cursor', 'cursor-grok-4.6-high', pool='cursor-models', cost=1),
+            combo('dsh', 'deepseek-flash'),
+        ]
+        accounts = [CURSOR, GROK, DSH]
+        missing = self.route(models, accounts, role='rootorc')
+        self.assertIsNone(missing['primary'])
+        self.assertTrue(missing['excluded'])
+        fixed = self.route(models, accounts + [CLAUDE], role='rootorc')
+        self.assertEqual(fixed['primary']['launch']['method'], 'existing_rootorc')
+        worker = self.route(models, accounts, role='worker')
+        self.assertEqual(worker['primary']['agent'], 'grok')
+        self.assertIn('grok_expiry_unknown:<grok-a>', worker['warnings'])
+        self.assertIn('launch_unverified', reason_codes(worker['primary']))
+        expired = self.route(models, [CURSOR, DSH, replace(GROK, expires=date(2029, 12, 30))], role='worker')
+        self.assertEqual(expired['primary']['model'], 'grok-4.7-high')
+        self.assertEqual(expired['fallbacks'][0]['model'], 'composer-2.5')
+        self.assertIn('R-grok-expiry', {row['rule'] for row in expired['excluded']})
+
+    def test_active_account_gates_and_agy_argon_pool(self):
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'high'),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-argon', 'high', 'medium', pool='gemini'),
+        ]
+        unavailable = self.route(models, [CODEX, CODEX_B, AGY])
+        self.assertIsNone(unavailable['primary'])
+        self.active('agy-auth', AGY, '2030-01-01T11:01:00Z')
+        self.active('codex-auth', CODEX)
+        self.usage(AGY, 'gemini', 38)
+        route = self.route(models, [CODEX, CODEX_B, AGY, ULTRA])
+        choices = [route['primary'], *route['fallbacks']]
+        self.assertNotIn(CODEX_B.id, {c['account'] for c in choices})
+        self.assertIn('active_account_stale:<agy-a>', route['warnings'])
+        argon = {c['account']: c for c in choices if c['model'] == 'gemini-4-argon'}
+        self.assertEqual(argon[AGY.id]['quota']['pool'], 'argon')
+        self.assertEqual(argon[AGY.id]['quota']['windows'][0]['status'], 'no_data')
+        self.assertEqual(argon[ULTRA.id]['quota']['pool'], 'gemini')
+        self.assertEqual(argon[ULTRA.id]['launch']['method'], 'agyw')
+        self.assertNotIn(ULTRA.agyw_profile, repr(route))
+        self.assertNotIn('fixture@example.com', repr(route))
+
+    def test_capacity_order_does_not_flip_on_forecast_alone(self):
+        self.active('codex-auth', CODEX)
+        self.active('agy-auth', AGY)
+        self.usage(CODEX, 'default', 23)
+        self.usage(AGY, 'gemini', 39)
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'high', cost=1),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('codex', 'gpt-6-luna', 'high'),
+        ]
+        routes = []
+        for prediction in (Forecast('exhausts_before_reset'), Forecast('lasts_to_reset', unused_at_reset=40)):
+            with patch.object(routing, 'forecast', return_value=prediction):
+                routes.append(self.route(models, [CODEX, AGY]))
+        first, second = [item['primary'] for item in routes]
+        self.assertEqual(first['account'], second['account'])
+        self.assertEqual(first['launch'], second['launch'])
+        self.assertEqual(first['posture'], second['posture'])
+        self.assertIn('prepare_fallback', reason_codes(first))
+        self.assertIn('quota_may_expire_unused', reason_codes(second))
+        self.assertEqual(first['worker']['agent'], 'codex')
+        self.assertIn('paired_worker_shares_pool', reason_codes(first))
+        self.assertIsNotNone(routes[0]['facts_as_of'])
+
+    def test_stale_quota_does_not_claim_exhausted_or_push(self):
+        self.active('codex-auth', CODEX)
+        models = [combo('codex', 'gpt-6.2-sol', 'high', 'high')]
+        old = '2030-01-01T11:45:00Z'
+        cards = ResetCredits(CODEX.id, old, 3, ('2030-01-03T12:00:00Z',) * 3)
+        self.usage(CODEX, 'default', 100, at=old, reset='2030-01-01T11:50:00Z', credits=[cards])
+        route = self.route(models, [CODEX])
+        window = route['primary']['quota']['windows'][0]
+        self.assertEqual(window['status'], 'stale')
+        self.assertEqual(window['flags'], ['stale', 'reset_passed'])
+        self.assertEqual(route['posture'], 'normal')
+        self.assertNotIn('exhausted', repr(route))
+        self.usage(CODEX, 'default', 100)
+        exhausted = self.route(models, [CODEX])
+        self.assertIsNone(exhausted['primary'])
+        self.assertIn('quota_exhausted', {item['fact'] for item in exhausted['excluded']})
+
+    def test_capacity_sorting_and_push_depend_on_independent_evidence(self):
+        from opena2a.router.capacity import TaskDelta
+
+        self.active('codex-auth', CODEX)
+        self.active('agy-auth', AGY)
+        self.usage(CODEX, 'default', 50, reset='2030-01-01T13:30:00Z')
+        self.usage(AGY, 'gemini', 20)
+        self.usage(AGY, 'gemini', 20, period='5h')
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'high', cost=5),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=1),
+        ]
+        points = [TaskDelta('weekly', 10)] * 3
+        with patch.object(routing, 'load_task_deltas', side_effect=[points, []]):
+            route = self.route(models, [CODEX, AGY])
+        self.assertEqual(route['primary']['account'], CODEX.id)
+        self.assertEqual(route['posture'], 'push')
+        self.assertIn('fast_review', reason_codes(route['primary']))

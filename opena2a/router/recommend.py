@@ -1,0 +1,457 @@
+"""Filter and rank local dispatch candidates using cached facts."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, replace
+from datetime import date, timedelta
+from itertools import count
+import math
+from uuid import uuid4
+
+from ..catalog.build import Catalog
+from ..catalog.inventory import EFFORTS, EFFORT_ORDER
+from ..quota.accounts import Account, is_account_id
+from ..quota.collect import SOURCES, ActiveAccount, QuotaRow, latest_active, latest_credits, latest_quota
+from ..quota.forecast import Forecast, QuotaRules, forecast, load_samples
+from ..quota.model import PERIODS, POOLS, ResetCredits
+from ..timeutil import format_utc, utc_now
+from .capacity import UNCERTAIN_FLAGS, PoolCapacity, WindowCapacity, current_window, estimate_capacity
+from .launch import LaunchSpec, launch_for, valid_model_id
+from .records import load_task_deltas
+from .rules import ROLES, TIERS, ModelSelector, RouteRules, RouteRulesError, account_rule
+
+
+@dataclass(frozen=True)
+class RouteRequest:
+    role: str
+    task_kind: str
+    specialty: str | None = None
+
+
+@dataclass(frozen=True)
+class Reason:
+    rule: str
+    fact: str
+    advice_ids: tuple[str, ...] = ()
+
+    def to_payload(self) -> dict:
+        payload = {'rule': self.rule, 'fact': self.fact}
+        if self.advice_ids:
+            payload['advice_ids'] = list(self.advice_ids)
+        return payload
+
+
+@dataclass(frozen=True)
+class WindowEvidence:
+    estimate: WindowCapacity
+    row: QuotaRow | None
+    status: str
+    prediction: Forecast
+
+    def to_payload(self) -> dict:
+        row = self.row
+        return {
+            **asdict(self.estimate), 'status': self.status,
+            'used_percent': row.used_percent if row else None,
+            'source': row.source if row else None,
+            'observed_at': row.observed_at if row else None,
+            'resets_at': row.resets_at if row else None,
+            'flags': [flag for flag in UNCERTAIN_FLAGS if flag == self.status or (row and flag in row.flags)],
+            'forecast': asdict(self.prediction),
+        }
+
+
+@dataclass(frozen=True)
+class QuotaEvidence:
+    pool: str
+    capacity: PoolCapacity
+    windows: tuple[WindowEvidence, ...]
+    expected_periods: tuple[str, ...]
+    valid_reset_credits: int
+    push_evidence: tuple[str, ...]
+
+    def to_payload(self) -> dict:
+        return {
+            'pool': self.pool, 'tasks_remaining': self.capacity.tasks_remaining, 'quality': self.capacity.quality,
+            'limiting_period': self.capacity.limiting_period, 'warnings': list(self.capacity.warnings),
+            'expected_periods': list(self.expected_periods), 'windows': [window.to_payload() for window in self.windows],
+            'valid_reset_credits': self.valid_reset_credits, 'push_evidence': list(self.push_evidence),
+            'fast_hint': '/fast' if self.push_evidence else None,
+        }
+
+
+@dataclass(frozen=True)
+class Candidate:
+    candidate_id: str
+    agent: str
+    account: str
+    model: str
+    cli_model_id: str
+    effort: str | None
+    covers: tuple[str, ...]
+    posture: str
+    worker: Candidate | None
+    reasons: tuple[Reason, ...]
+    quota: QuotaEvidence
+    use_agyw: bool
+
+    @property
+    def launch(self) -> LaunchSpec:
+        return launch_for(self, use_agyw=self.use_agyw)
+
+    def to_payload(self) -> dict:
+        return {
+            'candidate_id': self.candidate_id, 'agent': self.agent, 'account': self.account,
+            'model': self.model, 'cli_model_id': self.cli_model_id, 'effort': self.effort,
+            'covers': list(self.covers), 'posture': self.posture,
+            'worker': self.worker.to_payload() if self.worker else None, 'launch': self.launch.to_payload(),
+            'reasons': [reason.to_payload() for reason in self.reasons], 'quota': self.quota.to_payload(),
+        }
+
+
+@dataclass(frozen=True)
+class Exclusion:
+    agent: str
+    account: str | None
+    model: str | None
+    effort: str | None
+    rule: str
+    fact: str
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    route_id: str
+    role: str
+    task_kind: str
+    primary: Candidate | None
+    fallbacks: tuple[Candidate, ...]
+    excluded: tuple[Exclusion, ...]
+    warnings: tuple[str, ...]
+    facts_as_of: str | None
+
+    def to_payload(self) -> dict:
+        return {
+            'route_id': self.route_id, 'role': self.role, 'task_kind': self.task_kind,
+            'posture': self.primary.posture if self.primary else None,
+            'primary': self.primary.to_payload() if self.primary else None,
+            'fallbacks': [candidate.to_payload() for candidate in self.fallbacks],
+            'excluded': [asdict(exclusion) for exclusion in self.excluded],
+            'warnings': list(self.warnings), 'facts_as_of': self.facts_as_of,
+        }
+
+
+def _matches(selectors: tuple[ModelSelector, ...], combo: tuple) -> bool:
+    return any(selector.matches(combo) for selector in selectors)
+
+
+def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str, str, int, bool]:
+    """Return the governing rule, eligibility fact, role priority, and specialty match."""
+    agent, model, effort = combo = row['agent'], row['model'], row['effort']
+    tier = row['tier']
+    super_task = request.task_kind in rules.super_tasks
+    if _matches(rules.blocked_models, combo) or (agent == 'antigravity' and 'orchestrator' in model.lower()):
+        return 'R-agy-no-orchestrator', 'orchestrator_forbidden', 0, False
+    if row['status'] == 'forbidden':
+        return 'R-catalog-availability', 'label_forbidden', 0, False
+    if 'knee' in row['flags']:
+        return 'R-pareto-knee', 'knee', 0, False
+    if row['status'] == 'discouraged' and not (
+        request.role == 'suborc' and super_task and _matches(rules.super_discouraged, combo)
+    ):
+        return 'R-catalog-availability', 'label_discouraged', 0, False
+    if row['pool'] not in POOLS:
+        return 'R-catalog-availability', 'pool_unmapped', 0, False
+    if request.role == 'rootorc':
+        return 'R-rootorc-claude', 'role_eligible', 0, False
+    if request.role == 'worker':
+        if agent not in ('grok', 'cursor') and not _matches(rules.weak_models, combo):
+            return 'R-worker-order', 'worker_model_not_allowed', 0, False
+        if (agent == 'cursor' and model == 'composer-2.5' and tier == 'unknown'
+                and row['pool'] == 'cursor-models' and _matches(rules.cursor_models, combo)):
+            return 'R-cursor-composer', 'role_eligible', rules.worker_agents.index(agent), False
+        fact = 'role_eligible' if tier in rules.worker_tiers else 'tier_not_allowed'
+        return 'R-worker-order', fact, rules.worker_agents.index(agent), False
+    if super_task:
+        if tier not in rules.super_tiers or not _matches(rules.super_models, combo):
+            return 'R-super-pool', 'super_pool_ineligible', 0, False
+        if _matches(rules.specialty_models, combo):
+            if not request.specialty or request.specialty not in row['specialty']:
+                return 'R-specialty', 'specialty_required', 0, False
+            return 'R-specialty', 'role_eligible', 0, True
+        return 'R-super-pool', 'role_eligible', 1, False
+    fact = 'role_eligible'
+    if _matches(rules.daily_blocked, combo):
+        fact = 'special_purpose_only'
+    elif tier not in rules.daily_tiers:
+        fact = 'tier_not_allowed'
+    return 'R-daily-medium', fact, 0 if _matches(rules.daily_models, combo) else 1, False
+
+
+def _pool(account: Account, model: str, catalog_pool: str) -> str:
+    if account.agent == 'antigravity' and (account.plan or '').lower() == 'pro' and model == 'gemini-4-argon':
+        return 'argon'
+    return catalog_pool
+
+
+def _identity(account: Account, active: dict[str, ActiveAccount]) -> tuple[bool, str | None, str | None]:
+    if not account.tracked and account.agent != 'dsh':
+        return False, 'account_untracked', None
+    state = active.get(account.agent)
+    if state is None:
+        return False, None, None
+    if state.account == account.id:
+        warning = f'active_account_stale:{account.id}' if state.status == 'stale' else None
+        return False, None, warning
+    if account.agent == 'antigravity':
+        if account.agyw_profile is not None:
+            return True, None, None
+        return False, 'isolation_profile_missing', None
+    return False, 'active_account_unknown' if state.account is None else 'account_not_active', None
+
+
+def _valid_credits(credits: ResetCredits | None, now: str, rules: QuotaRules) -> int:
+    if credits is None:
+        return 0
+    age = utc_now(now) - utc_now(credits.observed_at)
+    if not timedelta() <= age <= timedelta(minutes=rules.max_age_minutes):
+        return 0
+    return min(credits.available, sum(expiry > now for expiry in credits.expiries))
+
+
+def _quota_evidence(
+    conn, account: Account, pool: str, rows: list[QuotaRow], credits: ResetCredits | None,
+    rules: RouteRules, quota_rules: QuotaRules, now: str,
+) -> QuotaEvidence:
+    required = rules.expected_periods(account, pool)
+    delta_since = format_utc(utc_now(now) - timedelta(days=rules.capacity_sample_days))
+    deltas = load_task_deltas(conn, account.id, pool, delta_since, now, quota_rules=quota_rules)
+    capacity = estimate_capacity(rows, deltas, rules, now, expected_periods=required)
+    lookback = format_utc(utc_now(now) - timedelta(hours=quota_rules.lookback_hours))
+    windows = []
+    by_period = {row.period: row for row in rows}
+    for estimate in capacity.windows:
+        row = by_period.get(estimate.period)
+        if row is None:
+            status, prediction = 'no_data', Forecast('insufficient')
+        elif current_window(row, now):
+            status = 'ok'
+            samples = load_samples(conn, account.id, pool, row.period, lookback, row.source, row.resets_at)
+            prediction = forecast(samples, row.resets_at, now, quota_rules, row.period)
+        else:
+            status = 'stale'
+            if row.resets_at is not None and row.resets_at <= now and 'stale' not in row.flags:
+                status = 'reset_passed'
+            prediction = Forecast(status)
+        windows.append(WindowEvidence(estimate, row, status, prediction))
+
+    valid_credits = _valid_credits(credits, now, quota_rules)
+    push_evidence = []
+    if capacity.tasks_remaining is not None and capacity.tasks_remaining >= rules.push_at_least:
+        limiting = by_period[capacity.limiting_period]
+        if limiting.resets_at is not None:
+            time_left = utc_now(limiting.resets_at) - utc_now(now)
+            if timedelta() < time_left <= timedelta(minutes=rules.push_reset_minutes):
+                push_evidence.append('limiting_reset_near')
+        if valid_credits >= rules.push_min_credits:
+            push_evidence.append('valid_reset_credits')
+    return QuotaEvidence(pool, capacity, tuple(windows), required, valid_credits, tuple(push_evidence))
+
+
+def _capacity_rank(remaining: float | None, save_below: float) -> tuple[int, float]:
+    if remaining is None:
+        return 1, 0
+    return (0 if remaining >= save_below else 2), -remaining
+
+
+def _facts_as_of(primary: Candidate | None) -> str | None:
+    if primary is None:
+        return None
+    observations = []
+    for candidate in (item for item in (primary, primary.worker) if item is not None):
+        expected = candidate.quota.expected_periods
+        if not expected:
+            return None
+        by_period = {item.estimate.period: item.row for item in candidate.quota.windows}
+        for period in expected:
+            row = by_period[period]
+            if row is None or row.observed_at is None:
+                return None
+            observations.append(row.observed_at)
+    return min(observations, default=None)
+
+
+def recommend(
+    conn, request: RouteRequest, *, accounts: list[Account], rules: RouteRules, quota_rules: QuotaRules,
+    catalog: Catalog, now: str, today: date,
+) -> Recommendation:
+    if request.role not in ROLES or request.task_kind not in rules.task_kinds:
+        raise RouteRulesError('route_input')
+    if request.specialty is not None and not valid_model_id(request.specialty):
+        raise RouteRulesError('route_input')
+    if any(not is_account_id(account.id) for account in accounts):
+        raise RouteRulesError('account_id')
+
+    now = format_utc(now)
+    active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
+    credits = {item.account: item for item in latest_credits(conn, quota_rules.max_age_minutes)}
+    quota_rows = {}
+    for row in latest_quota(conn, accounts, now, quota_rules.max_age_minutes):
+        if row.period in PERIODS and row.pool in POOLS and row.source in SOURCES:
+            quota_rows.setdefault((row.account, row.pool), []).append(row)
+    pools = {}
+    warnings = dict.fromkeys(
+        warning for warning in catalog.warnings if warning in ('aa_snapshot_missing',)
+    )
+    if any(warning.startswith('aa_snapshot_stale:') for warning in catalog.warnings):
+        warnings['aa_snapshot_stale'] = None
+    if any(warning.startswith('inventory_') for warning in catalog.warnings):
+        warnings['inventory_review'] = None
+    if any(warning.startswith(('label_', 'default_', 'specialty_', 'aa_slug_')) for warning in catalog.warnings):
+        warnings['catalog_premise_review'] = None
+    for rule_id, meta in rules.metadata.items():
+        if meta.expires is not None and meta.expires < today:
+            warnings[f'rule_premise_review:{rule_id}'] = None
+
+    def reason(rule, fact):
+        meta = rules.metadata[rule]
+        return Reason(rule, fact, meta.advice_ids)
+
+    def choices(role, excluded):
+        role_request = replace(request, role=role)
+        agents = {
+            'rootorc': rules.rootorc_agents, 'suborc': ('codex', 'antigravity'), 'worker': rules.worker_agents,
+        }[role]
+        role_rule = {'rootorc': 'R-rootorc-claude', 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
+        if role == 'suborc' and request.task_kind in rules.super_tasks:
+            role_rule = 'R-super-pool'
+        result = []
+        for agent in agents:
+            agent_accounts = [account for account in accounts if account.agent == agent]
+            rows = [row for row in catalog.rows if row['agent'] == agent
+                    and valid_model_id(row['model']) and valid_model_id(row['cli_model_id'], allow_space=True)
+                    and (row['effort'] is None or row['effort'] in EFFORTS)]
+            if not agent_accounts or not rows:
+                if excluded is not None:
+                    fact = 'inventory_unavailable' if agent_accounts else 'account_unconfigured'
+                    excluded.append(Exclusion(agent, None, None, None, role_rule, fact))
+                continue
+
+            for account in agent_accounts:
+                isolate, identity_error, identity_warning = _identity(account, active)
+                expiry_rule, expiry_warnings = account_rule(account, today, rules)
+                if identity_error is None:
+                    warnings.update(dict.fromkeys(expiry_warnings))
+                for row in rows:
+                    model, effort, tier = row['model'], row['effort'], row['tier']
+                    combo = (agent, model, effort)
+                    rule, fact, priority, specialized = _eligible(row, role_request, rules)
+                    plan = (account.plan or '').lower()
+                    if fact == 'role_eligible' and specialized and plan != 'ultra':
+                        fact = 'plan_model_unsupported'
+                    if fact == 'role_eligible' and rule == 'R-cursor-composer' and plan != 'legacy':
+                        fact = 'plan_model_unsupported'
+                    if fact == 'role_eligible' and identity_error is not None:
+                        rule, fact = 'R-active-account', identity_error
+                    if fact == 'role_eligible' and expiry_rule:
+                        rule, fact = expiry_rule, 'subscription_expired'
+
+                    if fact != 'role_eligible':
+                        if excluded is not None:
+                            excluded.append(Exclusion(agent, account.id, model, effort, rule, fact))
+                        continue
+
+                    pool = _pool(account, model, row['pool'])
+                    key = (account.id, pool)
+                    if key not in pools:
+                        pools[key] = _quota_evidence(
+                            conn, account, pool, quota_rows.get(key, []), credits.get(account.id), rules, quota_rules, now,
+                        )
+                    quota = pools[key]
+                    remaining = quota.capacity.tasks_remaining
+                    if quota.capacity.quality == 'exhausted':
+                        if excluded is not None:
+                            excluded.append(Exclusion(agent, account.id, model, effort, 'R-pool-capacity', 'quota_exhausted'))
+                        continue
+
+                    posture = 'normal'
+                    if remaining is not None and remaining < rules.save_below:
+                        posture = 'save'
+                    elif quota.push_evidence:
+                        posture = 'push'
+                    reasons = [reason(rule, fact), reason('R-pool-capacity', quota.capacity.quality)]
+                    if identity_warning:
+                        warnings[identity_warning] = None
+                        reasons.append(reason('R-active-account', 'active_account_stale'))
+                    if isolate:
+                        reasons.append(reason('R-active-account', 'isolated_profile_configured'))
+                    if agent == 'cursor' and plan == 'legacy':
+                        reasons.append(reason('R-worker-order', 'cursor_shared_pool'))
+                    if agent in ('grok', 'dsh'):
+                        reasons.append(reason('R-launch', 'launch_unverified'))
+                    if agent == 'dsh':
+                        reasons.append(reason('R-worker-order', 'low_marginal_cost'))
+                    if posture != 'normal':
+                        reasons.append(reason('R-quota-posture', 'fast_review' if posture == 'push' else 'save_quota'))
+
+                    statuses = {window.prediction.status for window in quota.windows}
+                    if 'exhausts_before_reset' in statuses:
+                        reasons.append(reason('R-quota-posture', 'prepare_fallback'))
+                    if 'lasts_to_reset' in statuses:
+                        reasons.append(reason('R-quota-posture', 'quota_may_expire_unused'))
+                    for state in ('stale', 'reset_passed'):
+                        if state in statuses:
+                            reasons.append(reason('R-pool-capacity', f'quota_{state}'))
+
+                    default = row['is_default'] or _matches(rules.default_combos, combo)
+                    cost = row['cost_per_task']
+                    if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
+                        reasons.append(reason(rule, 'task_cost_unknown'))
+                        cost = math.inf
+                    tier_index = TIERS.index(tier) if tier in TIERS else -1
+                    tier_rank = tier_index if posture == 'save' else -tier_index
+                    cursor_rank = 0
+                    if agent == 'cursor' and plan == 'legacy' and pool == 'cursor-models':
+                        if not _matches(rules.cursor_models, combo):
+                            cursor_rank = 2
+                        elif model == 'composer-2.5':
+                            cursor_rank = 1
+                    order = (
+                        priority, cursor_rank, _capacity_rank(remaining, rules.save_below), tier_rank, cost,
+                        not default, agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
+                    )
+                    candidate = Candidate(
+                        '', agent, account.id, model, row['cli_model_id'], effort, (role,), posture, None,
+                        tuple(reasons), quota, isolate,
+                    )
+                    result.append((order, candidate))
+        return [candidate for _, candidate in sorted(result, key=lambda entry: entry[0])]
+
+    excluded = []
+    candidates = choices(request.role, excluded)
+    workers = choices('worker', None) if request.role == 'suborc' and candidates else []
+    worker_options = workers if request.role == 'suborc' else candidates if request.role == 'worker' else []
+    if any(item.agent in ('codex', 'antigravity') and item.quota.capacity.tasks_remaining is not None
+           and item.quota.capacity.tasks_remaining >= rules.save_below for item in worker_options):
+        warnings['weak_worker_available'] = None
+    if request.role == 'suborc' and candidates and not workers:
+        warnings['paired_worker_unavailable'] = None
+    if not candidates and request.role == 'suborc' and request.task_kind in rules.super_tasks:
+        warnings['super_pool_downgrade_review'] = None
+    if not candidates and request.role == 'rootorc':
+        warnings['rootorc_claude_unavailable'] = None
+
+    sequence = count(1)
+    ranked = []
+    for candidate in candidates:
+        candidate_id = f'c-{next(sequence)}'
+        paired = replace(workers[0], candidate_id=f'c-{next(sequence)}') if workers else None
+        reasons = candidate.reasons
+        if paired and (paired.account, paired.quota.pool) == (candidate.account, candidate.quota.pool):
+            reasons += (reason('R-pool-capacity', 'paired_worker_shares_pool'),)
+        ranked.append(replace(candidate, candidate_id=candidate_id, worker=paired, reasons=reasons))
+    primary = ranked[0] if ranked else None
+    return Recommendation(
+        f'r-{uuid4().hex}', request.role, request.task_kind, primary, tuple(ranked[1:]), tuple(excluded),
+        tuple(warnings), _facts_as_of(primary),
+    )
