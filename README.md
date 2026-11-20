@@ -131,7 +131,7 @@ The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` w
 
 To send Human alerts and the daily summary to a Feishu group, add a custom bot to the group and set `human_channel = "feishu"` in `daemon.toml`. Store the bot's HTTPS webhook as `FEISHU_WEBHOOK_URL` in `~/.config/opena2a/secrets.env` with mode `0600`. If signature verification is enabled for the bot, set `FEISHU_SECRET` in the same file. Use `KEY=value` syntax for both entries.
 
-Feishu alerts contain a scope or account placeholder, event codes, and an acknowledgement command with its receipt. Daily summaries contain aggregate counts and remain available through `opena2a daemon --summary`. If Feishu delivery fails, the service records `human_channel_feishu_failed` and falls back to the private Human alerts file.
+Feishu alerts contain a scope or account placeholder, event codes, and an acknowledgement command with its receipt. Session alerts and `opena2a events show` also include available Orca dispatch IDs, task IDs, terminal handles, and task titles that pass the privacy checks. Daily summaries contain aggregate counts and remain available through `opena2a daemon --summary`. If Feishu delivery fails, the service records `human_channel_feishu_failed` and falls back to the private Human alerts file.
 
 Run `opena2a daemon --health --json` and acknowledge a viewed alert with `opena2a daemon --ack '<receipt-id>'` from the same HOME as the service. Both commands use the default data directory `~/.local/share/opena2a`. For an isolated HOME or drill, set `OPENA2A_DATA_DIR` to the service or drill's absolute data directory when running either command. `--config` selects the TOML file only.
 

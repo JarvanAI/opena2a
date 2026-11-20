@@ -1,6 +1,6 @@
 """Classify and maintain runtime alert lifecycles using sanitized evidence."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 import hashlib
 import json
@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..timeutil import format_utc, utc_now
-from .orca import Session
+from .orca import Session, session_reference
 
 _KEY = re.compile(r'[a-f0-9]{64}')
 _AGENTS = ('antigravity', 'claude', 'codex', 'cursor', 'grok')
@@ -70,6 +70,7 @@ class Event:
     unused_tasks: float | None = None
     delivery_stage: str = 'alert'
     disposition_code: str | None = None
+    session_ref: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 def _digest(*parts):
@@ -110,6 +111,8 @@ def event_view(conn, event_id, *, minimal=False):
         view['account'] = row['account']
     if minimal:
         return view
+    if row['scope'] == 'session':
+        view.update(_stored_session_ref(row))
     stages = ('alert', 'escalation', 'resolution') if schema >= 7 else ('alert',)
     deliveries = {stage: {'pending': 0, 'acknowledged': 0, 'human_notified': 0}
                   for stage in stages}
@@ -206,26 +209,37 @@ def write_disposition(conn, event_id, action, code, *, now, claim=None):
     return status
 
 
+def _stored_session_ref(row):
+    if row is None or 'session_ref' not in row.keys() or row['session_ref'] is None:
+        return {}
+    try:
+        return session_reference(json.loads(row['session_ref']))
+    except (ValueError, TypeError, RecursionError):
+        return {}
+
+
 def _event(row):
     return Event(row['id'], row['code'], row['severity'], row['scope'], row['scope_key'],
                  row['evidence'], row['first_at'], row['last_at'], row['account'], row['agent'],
                  row['pool'], row['period'], row['resets_at'], row['owner_key'],
-                 row['unused_points'], row['unused_tasks'])
+                 row['unused_points'], row['unused_tasks'], session_ref=_stored_session_ref(row))
 
 
 def _open(conn, code, scope, key, evidence, now, *, severity='rootorc', runtime=None,
-          account=None, agent=None, pool=None, period=None, resets_at=None, unused_points=None, unused_tasks=None):
+          account=None, agent=None, pool=None, period=None, resets_at=None, unused_points=None, unused_tasks=None,
+          session_ref=None):
     signature = _digest(code, scope, key)
     conn.execute("""
         INSERT INTO daemon_events (
             id, fingerprint, code, severity, scope, scope_key, runtime_key,
-            account, agent, pool, period, resets_at, evidence, first_at, last_at, unused_points, unused_tasks
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            account, agent, pool, period, resets_at, evidence, first_at, last_at, unused_points, unused_tasks, session_ref
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(fingerprint) WHERE closed_at IS NULL DO UPDATE SET
             last_at = max(last_at, excluded.last_at), evidence = excluded.evidence,
-            unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks
+            unused_points = excluded.unused_points, unused_tasks = excluded.unused_tasks,
+            session_ref = coalesce(excluded.session_ref, session_ref)
     """, ('evt_' + uuid4().hex, signature, code, severity, scope, key, runtime,
-          account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks))
+          account, agent, pool, period, resets_at, evidence, now, now, unused_points, unused_tasks, session_ref))
 
 
 def _close(conn, scope, key, code, now, reason):
@@ -259,17 +273,22 @@ def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
         and utc_now(now) - utc_now(item.started_at) >= timedelta(minutes=rules.startup_minutes)
     )
     start_count = (state['start_count'] if state else 0) + int(new_tick) if start_unknown else 0
+    reference = _stored_session_ref(state) if item.absent else session_reference(item.session_ref)
+    saved_ref = json.dumps(reference, ensure_ascii=False) if reference else None
     conn.execute("""
-        INSERT INTO daemon_session_health VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO daemon_session_health (
+            scope_key, runtime_key, last_at, owner_key, expected, absent_count, start_count, idle_since, session_ref
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(scope_key) DO UPDATE SET last_at = excluded.last_at, owner_key = excluded.owner_key,
             expected = excluded.expected, absent_count = excluded.absent_count,
-            start_count = excluded.start_count, idle_since = excluded.idle_since
-    """, (item.key, runtime, now, owner, expected, absent, start_count, idle_since))
+            start_count = excluded.start_count, idle_since = excluded.idle_since,
+            session_ref = coalesce(excluded.session_ref, session_ref)
+    """, (item.key, runtime, now, owner, expected, absent, start_count, idle_since, saved_ref))
 
     def signal(code, active, proof, recovered=False):
         if active:
             _open(conn, code, 'session', item.key, proof if owner else 'owner_unknown', now,
-                  runtime=runtime, agent=item.agent if item.agent in _AGENTS else None)
+                  runtime=runtime, agent=item.agent if item.agent in _AGENTS else None, session_ref=saved_ref)
         elif recovered:
             _close(conn, 'session', item.key, code, now, 'recovered')
 

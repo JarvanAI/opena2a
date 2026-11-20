@@ -11,18 +11,20 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.__main__ import main
-from opena2a.daemon.delivery import ack_delivery, advance_delivery
+from opena2a.daemon.delivery import HumanChannel, _body, ack_delivery, advance_delivery
 from opena2a.daemon.events import DetectionRules, detect_events, prune_closed_events
 from opena2a.daemon.orca import RuntimeSnapshot, Session
 from opena2a.store import MIGRATIONS, open_db
 from test_daemon_delivery import RECIPIENT, SCOPE, KEY, START, AFTER_15, AFTER_30, Transport
+from test_daemon_orca import SyntheticRuntime
 
 
 class EventsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.root / 'opena2a.sqlite'
-        self.enterContext(patch.dict('os.environ', {'OPENA2A_DATA_DIR': str(self.root)}))
+        self.enterContext(patch.dict('os.environ', {'OPENA2A_DATA_DIR': str(self.root),
+                                                    'OPENA2A_CONFIG_DIR': str(self.root)}))
         self.snapshot = RuntimeSnapshot('active', True, SCOPE, (
             Session(KEY, 'codex', scope=SCOPE, waiting=True, owner=RECIPIENT.key),
         ))
@@ -42,6 +44,55 @@ class EventsTests(unittest.TestCase):
     def test_show_missing_database_does_not_create_it(self):
         self.assertEqual(self.cli('show', 'evt_' + 'a' * 32), (1, 'unknown_event\n', ''))
         self.assertFalse(self.path.exists())
+
+    def test_session_alert_and_events_show_include_only_safe_orca_references(self):
+        from opena2a.daemon import orca
+
+        runtime = SyntheticRuntime()
+        runtime.terminals[-1]['connected'] = False
+        runtime.workers[0].update(terminalState='released', dispatchStatus='failed',
+                                  projection={'liveness': {'verdict': 'exited'}})
+        marker = 'fixture-private-profile'
+        (self.root / 'private-markers.txt').write_text(marker + '\n')
+        config = orca.RegistryConfig(None, 'local', 'runtime-test', b'x' * 32, (('root', 'run:run-1'),))
+        references = {'dispatch_id': 'dispatch-test', 'task_id': 'task-test',
+                      'task_title': runtime.task_title, 'terminal_handle': 'term_worker'}
+        with (patch.object(orca, 'resolve_orca', return_value='/test/orca-ide'), closing(open_db()) as conn):
+            snapshot = orca.observe_runtime(config, runner=runtime, now=START)
+            event, = detect_events(conn, snapshot, (), now=START, rules=DetectionRules())
+            self.assertEqual(event.code, 'ended_without_report')
+            code, output, errors = self.cli('show', event.id, '--json')
+            text_code, display, text_errors = self.cli('show', event.id)
+            self.assertEqual((code, errors, text_code, text_errors), (0, '', 0, ''))
+            view = json.loads(output)
+            self.assertEqual({key: view.get(key) for key in references}, references)
+
+            calls = []
+            receipt = 'receipt_' + 'c' * 32
+            local = HumanChannel(self.root, mode='auto', env={'DISPLAY': ':77'},
+                                 runner=lambda args, **kwargs: calls.append(args[-1]))
+            self.assertEqual(local.notify(event, START), 'recorded')
+            record = local.path.read_text()
+            feishu = HumanChannel(self.root, mode='feishu')
+            with patch('opena2a.daemon.delivery._post_feishu', side_effect=lambda body: calls.append(body) or True):
+                self.assertEqual(feishu.notify(event, START, receipt=receipt), 'recorded')
+            mail = _body(event, receipt, detail=True)
+            for body in (display, record, mail, *calls):
+                self.assertTrue(all(value in body for value in references.values()))
+
+            for private_title in (f'Review {marker.upper()}', 'Send report to fixture@example.com',
+                                  'Inspect /fiction/private-directory', 'Rotate sk-' + 'x' * 24):
+                runtime.task_title = private_title
+                snapshot = orca.observe_runtime(config, runner=runtime, now=AFTER_15)
+                updated, = detect_events(conn, snapshot, (), now=AFTER_15, rules=DetectionRules())
+                view = json.loads(self.cli('show', updated.id, '--json')[1])
+                self.assertNotIn('task_title', view)
+                self.assertEqual(view.get('task_id'), 'task-test')
+                self.assertTrue(private_title not in _body(updated, receipt, detail=True))
+                self.assertTrue(private_title not in '\n'.join(conn.iterdump()))
+            for private in ('ignore this', 'invented-account-value', '/fiction/', 'process-worker',
+                            'account_id', 'scope_key', 'runtime_key'):
+                self.assertTrue(all(private not in body for body in (output, display, record, mail, *calls)))
 
     def test_show_reads_p4_database_without_migrating_or_exposing_keys(self):
         # Use the P4 schema even when the current detection query has additional columns.
