@@ -30,6 +30,22 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn('fixture-private-selector', out.getvalue() + err.getvalue())
 
+    def test_preview_exposes_fixed_error_codes_without_private_details(self):
+        from opena2a.quota.accounts import AccountError
+        from opena2a.runner import CommandError
+
+        for error, expected in (
+            (CommandError('orca_worker_scope'), 'orca_worker_scope'),
+            (AccountError('toml', Path('/fixture/private/accounts.toml'), 0), 'toml'),
+            (ValueError('fixture private detail'), 'switch_unavailable'),
+        ):
+            with (self.subTest(expected=expected), patch('opena2a.cli_agy.sys.platform', 'linux'),
+                  patch('opena2a.cli_agy.LocalHost') as host, redirect_stdout(io.StringIO()) as out):
+                host.return_value.scan.side_effect = error
+                code = main(['agy', 'switch', '--to', '<agy-pro>', '--plan', '--json'])
+                self.assertEqual(code, 2)
+                self.assertEqual(json.loads(out.getvalue()), {'code': expected})
+
     def make_plan(self, **changes):
         from opena2a.ops.agy_switch import Census, Pane, Plan
 
