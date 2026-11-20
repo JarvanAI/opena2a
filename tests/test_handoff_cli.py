@@ -35,7 +35,7 @@ class HandoffCliTests(unittest.TestCase):
             ('handoff', cli.handoff_main, ['--summary', 'Synthetic summary']),
             ('continue', cli.continue_main, ['--from', 'claude', '--file', str(self.log)]),
             ('distill', cli.distill_main, ['--from', 'claude', '--file', str(self.log)]),
-            ('search', cli.search_main, ['needle', '--engine', 'embedded', '--path', str(self.log), '--json']),
+            ('search', cli.search_main, ['Synthetic checkpoint', '--engine', 'embedded', '--path', str(self.log), '--json']),
         ):
             with self.subTest(command=name):
                 old = self.invoke(compat, *args)
@@ -47,6 +47,11 @@ class HandoffCliTests(unittest.TestCase):
                     self.assertEqual(old[1].splitlines()[1:], new[1].splitlines()[1:])
                 else:
                     self.assertEqual(old[1], new[1])
+                    if name == 'search':
+                        self.assertEqual(json.loads(new[1])['total_hits'], 1)
+                        text_args = args[:-1]
+                        self.assertIn('Synthetic checkpoint', self.invoke(compat, *text_args)[1])
+                        self.assertEqual(self.invoke(compat, *text_args), self.invoke(main, 'handoff', name, *text_args))
         self.assertEqual(self.invoke(cli.continue_main), self.invoke(main, 'handoff', 'continue'))
 
     def test_continue_public_dialogue_and_checkpoint(self):
@@ -101,3 +106,115 @@ class HandoffCliTests(unittest.TestCase):
         (self.root / 'prompt_history.json').write_text(json.dumps(['Synthetic prompt']))
         self.assertIn('Synthetic prompt', self.invoke(main, 'handoff', 'continue',
                       '--from', 'cursor', '--file', str(cursor))[1])
+
+    def test_search_explicit_inputs_take_precedence_and_errors_exit_two(self):
+        from opena2a.handoff import cli
+
+        with patch('opena2a.handoff.search.router.AgentsViewAdapter') as agent:
+            from opena2a.handoff.search.base import SearchEnvelope
+            agent.return_value.available.return_value = True
+            agent.return_value.search.return_value = SearchEnvelope('Synthetic checkpoint', 'agentsview', None)
+            code, out, err = self.invoke(cli.search_main, 'Synthetic checkpoint', '--path', str(self.log), '--json')
+            self.assertEqual((code, err), (0, ''))
+            self.assertGreater(len(json.loads(out)['results']), 0)
+            agent.assert_not_called()
+            code, out, err = self.invoke(cli.search_main, 'Synthetic checkpoint', '--engine', 'agentsview',
+                                          '--path', str(self.log))
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('agentsview', err)
+            agent.assert_not_called()
+
+        missing = self.root / 'missing'
+        invalid = self.root / 'invalid.sqlite'
+        invalid.write_text('not a sqlite database')
+        link = self.root / 'link.sqlite'
+        link.symlink_to(invalid)
+        for path in (missing, invalid, link):
+            flags = ['--path' if path == missing else '--db', str(path)]
+            self.assertEqual(self.invoke(cli.search_main, 'Synthetic checkpoint', *flags)[0], 2)
+        huge = self.root / 'huge.jsonl'
+        with huge.open('wb') as handle:
+            handle.truncate(64 * 1024 * 1024 + 1)
+        code, out, err = self.invoke(cli.search_main, 'Synthetic checkpoint', '--path', str(huge))
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('transcript_too_large', err)
+
+    def test_handoff_outputs_use_private_paths_and_report_write_failures(self):
+        from opena2a.handoff import cli
+
+        for entry, base, flag in (
+            (cli.handoff_main, ['--summary', 'Synthetic summary'], '--output'),
+            (cli.distill_main, ['--from', 'claude', '--file', str(self.log)], '--output-playbook'),
+            (cli.distill_main, ['--from', 'claude', '--file', str(self.log)], '--output-handoff'),
+        ):
+            with self.subTest(flag=flag):
+                destination = self.root / flag[2:] / 'output'
+                self.assertEqual(self.invoke(entry, *base, flag, str(destination))[0], 0)
+                self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(destination.parent.stat().st_mode & 0o777, 0o700)
+                code, out, err = self.invoke(entry, *base, flag, str(destination.parent))
+                self.assertEqual((code, out), (2, ''))
+                self.assertEqual(err, 'Error: output_write_failed\n')
+
+    def test_search_default_index_directory_rejects_links_and_tightens_mode(self):
+        from opena2a.handoff import cli
+
+        parent = self.root / 'data' / 'handoff'
+        parent.mkdir(parents=True)
+        parent.chmod(0o755)
+        args = ['Synthetic checkpoint', '--path', str(self.log), '--engine', 'embedded']
+        self.assertEqual(self.invoke(cli.search_main, *args)[0], 0)
+        self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
+        parent.rename(parent.with_name('existing'))
+        parent.symlink_to(parent.with_name('existing'), target_is_directory=True)
+        self.assertEqual(self.invoke(cli.search_main, *args)[0], 2)
+
+    def test_continue_cli_anchor_is_unique_and_ignores_internal_claude_turns(self):
+        from opena2a.handoff.cli import continue_main
+
+        lines = [
+            {'uuid': 'fixture-thought', 'type': 'assistant', 'message': {'content': [
+                {'type': 'thinking', 'thinking': 'private thought'}]}},
+            {'uuid': 'fixture-result', 'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'content': 'private tool output'}]}},
+            {'uuid': 'fixture-reminder', 'type': 'user', 'message': {
+                'content': '<system-reminder>private notification</system-reminder>'}},
+        ]
+        with self.log.open('a') as handle:
+            handle.writelines(json.dumps(line) + '\n' for line in lines)
+        args = ['--from', 'claude', '--file', str(self.log), '--after', 'fixture-anchor']
+        for entry, prefix in ((continue_main, []), (main, ['handoff', 'continue'])):
+            code, out, err = self.invoke(entry, *prefix, *args)
+            self.assertEqual((code, err), (0, ''))
+            self.assertIn('Synthetic public result', out)
+            for hidden in ('private', 'Synthetic checkpoint'):
+                self.assertNotIn(hidden, out)
+        with self.log.open('a') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'fixture-anchor',
+                                     'message': {'content': 'Duplicated anchor'}}) + '\n')
+        code, out, err = self.invoke(continue_main, *args)
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('handoff_anchor_unverified', err)
+
+    def test_session_distill_legacy_subcommands_and_validation(self):
+        from opena2a.handoff import cli
+
+        cases = [
+            (['run', '--file', str(self.log)], 'Successfully distilled'),
+            (['inspect', str(self.log)], 'claude-code'),
+            (['send', '--summary', 'Synthetic envelope'], 'Synthetic envelope'),
+            (['search', 'Synthetic checkpoint', '--path', str(self.log)], 'Synthetic checkpoint'),
+        ]
+        for args, expected in cases:
+            with self.subTest(command=args[0]):
+                code, out, err = self.invoke(cli.distill_main, *args)
+                self.assertEqual((code, err), (0, ''))
+                self.assertIn(expected, out)
+        with self.assertRaises(SystemExit) as invalid:
+            self.invoke(cli.handoff_main)
+        self.assertEqual(invalid.exception.code, 2)
+        self.assertEqual(self.invoke(cli.distill_main, '--inspect')[0], 2)
+        with patch('opena2a.handoff.search.router.AgentsViewAdapter.available', return_value=False):
+            code, out, err = self.invoke(cli.search_main, 'Synthetic checkpoint', '--engine', 'agentsview')
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('not available', err)

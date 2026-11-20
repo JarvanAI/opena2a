@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Antigravity session log adapter.
 
 Parses ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl

@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Core engine components for session distillation."""
 
 from opena2a.handoff.core.anchor_engine import AnchorEngine

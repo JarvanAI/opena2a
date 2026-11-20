@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Grok exported conversation JSON/JSONL adapter.
 
 Parses Grok conversation dumps, JSON exports, and live ``chat_history.jsonl``

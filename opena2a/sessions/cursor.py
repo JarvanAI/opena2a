@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Cursor workspace chat and composer session adapter.
 
 Supports Cursor chat directory structures (store.db SQLite, meta.json, prompt_history.json)

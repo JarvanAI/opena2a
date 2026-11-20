@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -25,7 +26,9 @@ class DemoPreviewTests(unittest.TestCase):
     def test_preview_metadata_declares_version_license_and_snapshot(self):
         text = (REPO / 'pyproject.toml').read_text(encoding='utf-8')
         self.assertIn('version = "0.2.0a1"', text)
-        self.assertRegex(text, r'license\s*=\s*\{\s*file\s*=\s*"LICENSE"\s*\}')
+        metadata = tomllib.loads(text)['project']
+        self.assertEqual(metadata['license'], 'MIT AND Apache-2.0')
+        self.assertEqual(metadata['license-files'], ['LICENSE', 'LICENSE.agent-handoff'])
         self.assertIn('readme = "README.md"', text)
         self.assertIn('name = "JarvanAI"', text)
         self.assertIn('https://github.com/JarvanAI/opena2a', text)

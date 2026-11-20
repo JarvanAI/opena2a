@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Tests for core/state_machine.py."""
 
 from __future__ import annotations

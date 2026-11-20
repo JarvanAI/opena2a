@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Session-search: agentsview first, embedded SQLite FTS5 as the fallback."""
 
 from opena2a.handoff.search.base import BaseSearchEngine, SearchEnvelope, SearchHit

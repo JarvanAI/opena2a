@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Zero-Loss Agent-to-Agent (A2A) Handoff Envelope Generator.
 
 Outputs lightweight, high-fidelity JSON/YAML handoff envelopes for downstream Agents,
@@ -183,7 +184,6 @@ class HandoffEnvelopeGenerator:
     def write_to_file(self, result: DistillationResult, output_path: Union[str, Path]) -> Path:
         """Write handoff envelope to JSON or YAML based on file extension."""
         path = Path(output_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
 
         if path.suffix.lower() in (".yaml", ".yml"):
             content = self.to_yaml(result)

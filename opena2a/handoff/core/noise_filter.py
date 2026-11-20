@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Physical syntax noise filter for session trajectories.
 
 Pure-Python deterministic cleaning running in sub-milliseconds:

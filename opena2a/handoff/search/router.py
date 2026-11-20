@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Dispatch a search to agentsview, then to the embedded engine."""
 
 from __future__ import annotations
@@ -5,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Sequence
 
-from opena2a.handoff.search.agentsview import AgentsViewAdapter, AgentsViewError
+from opena2a.handoff.search.agentsview import AgentsViewAdapter, AgentsViewUnavailable
 from opena2a.handoff.search.base import SearchEnvelope
 from opena2a.handoff.search.embedded import EmbeddedSearchEngine
 
@@ -29,13 +30,16 @@ def search_sessions(
 
     if engine not in {"auto", "agentsview", "embedded"}:
         raise ValueError("engine must be auto, agentsview, or embedded")
-    if engine != "embedded":
+    explicit_inputs = paths is not None or db_path is not None
+    if explicit_inputs and engine == "agentsview":
+        raise ValueError("engine agentsview cannot be combined with --path or --db")
+    if engine != "embedded" and not explicit_inputs:
         adapter = AgentsViewAdapter()
         try:
             if adapter.available():
                 return adapter.search(query, project=project, limit=limit)
             if engine == "agentsview":
-                raise AgentsViewError("agentsview CLI and service are not available")
+                raise AgentsViewUnavailable("agentsview CLI and service are not available")
         except Exception:
             if engine == "agentsview":
                 raise

@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Markdown Architecture Decision Record (ADR) and Defense Playbook Generator.
 
 Produces human-readable ADR playbooks resolving compact memory loss and code review inquiries.
@@ -159,7 +160,6 @@ class PlaybookGenerator:
     def write_to_file(self, result: DistillationResult, output_path: Union[str, Path]) -> Path:
         """Render and save playbook markdown file."""
         path = Path(output_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
         content = self.generate(result)
         atomic_private_text(path, content)
         return path

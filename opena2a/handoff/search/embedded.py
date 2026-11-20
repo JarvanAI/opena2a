@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Tier 2 zero-daemon search: SQLite FTS5 trigram, optional sqlite-vec RRF.
 
 L0 uses only the Python standard library. L1 runs when ``sqlite-vec`` imports
@@ -346,6 +347,7 @@ class EmbeddedSearchEngine(BaseSearchEngine):
         vector_source: Any = None,
         max_file_bytes: int = _MAX_FILE_BYTES,
     ) -> None:
+        self.private_default = db_path is None
         self.db_path = Path(db_path) if db_path is not None else data_dir() / "handoff" / "index.sqlite"
         self.vector_source = vector_source
         self.max_file_bytes = max_file_bytes
@@ -365,6 +367,7 @@ class EmbeddedSearchEngine(BaseSearchEngine):
         *,
         project: Optional[str] = None,
         harness: Optional[str] = None,
+        _discovered: bool = False,
     ) -> List[IndexResult]:
         """Index a JSONL file or every transcript under a directory."""
 
@@ -372,12 +375,14 @@ class EmbeddedSearchEngine(BaseSearchEngine):
         if target.is_dir():
             results: List[IndexResult] = []
             for found in discover_transcripts([target]):
-                results.extend(self.index_path(found, project=project, harness=harness))
+                results.extend(self.index_path(found, project=project, harness=harness, _discovered=True))
             return results
         if not target.is_file():
             raise FileNotFoundError(target)
         if target.stat().st_size > self.max_file_bytes:
-            return [IndexResult(str(target), "", 0, True)]
+            if _discovered:
+                return [IndexResult(str(target), "", 0, True)]
+            raise ValueError("transcript_too_large")
         if not self.available():
             raise RuntimeError("SQLite FTS5 trigram is not available in this Python build")
 
@@ -468,7 +473,7 @@ class EmbeddedSearchEngine(BaseSearchEngine):
     ) -> List[IndexResult]:
         results: List[IndexResult] = []
         for root in roots:
-            results.extend(self.index_path(root, project=project))
+            results.extend(self.index_path(root, project=project, _discovered=True))
         return results
 
     def refresh(self) -> None:
@@ -488,7 +493,7 @@ class EmbeddedSearchEngine(BaseSearchEngine):
                     conn.execute("DELETE FROM index_sources WHERE path = ?", (row["path"],))
                     conn.execute("DELETE FROM sessions WHERE session_id = ?", (row["session_id"],))
                 continue
-            self.index_path(file_path, project=row["project"])
+            self.index_path(file_path, project=row["project"], _discovered=True)
 
     def search(
         self,
@@ -514,7 +519,20 @@ class EmbeddedSearchEngine(BaseSearchEngine):
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        parent = self.db_path.parent
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not stat.S_ISDIR(parent.lstat().st_mode):
+            raise ValueError("index_directory_unverified")
+        if self.private_default and os.name == "posix":
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                metadata = os.fstat(fd)
+                if metadata.st_uid != os.getuid():
+                    raise ValueError("index_directory_unverified")
+                if metadata.st_mode & 0o777 != 0o700:
+                    os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
         fd = os.open(self.db_path, os.O_CREAT | os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             metadata = os.fstat(fd)

@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Central programmatic distillation engine orchestrating adapters and core modules."""
 
 from __future__ import annotations

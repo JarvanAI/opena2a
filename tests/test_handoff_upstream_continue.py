@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """session-continue prints the shared crop and session-distill does not."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Adapter registry and auto-detection for multi-agent sessions."""
 
 from __future__ import annotations

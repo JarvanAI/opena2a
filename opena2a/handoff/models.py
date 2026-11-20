@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Data models for session distillation and normalized agent trajectories.
 
 Pure-Python deterministic data structures with strong typing.

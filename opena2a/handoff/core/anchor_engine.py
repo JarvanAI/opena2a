@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Reverse Endpoint Anchor Engine and Causal Chain Backfill.
 
 Scans the trajectory backwards (以终为始) to anchor:

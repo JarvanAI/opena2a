@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Command-line interface (CLI) for session-distill.
 
 Usage:
@@ -254,6 +255,16 @@ def handle_run(args: argparse.Namespace) -> int:
         print(f"Error during distillation: {e}", file=sys.stderr)
         return 2
 
+    playbook_path, handoff_path = None, None
+    try:
+        if args.output_playbook:
+            playbook_path = PlaybookGenerator(title=args.title).write_to_file(result, args.output_playbook)
+        if args.output_handoff:
+            handoff_path = HandoffEnvelopeGenerator().write_to_file(result, args.output_handoff)
+    except OSError:
+        print("Error: output_write_failed", file=sys.stderr)
+        return 2
+
     # Print summary
     duration_ms = result.metrics.get("duration_ms", 0)
     print(f"[session-distill] Successfully distilled session '{result.session_id}' in {duration_ms:.2f}ms")
@@ -263,18 +274,10 @@ def handle_run(args: argparse.Namespace) -> int:
     print(f"  Anti-patterns recorded: {len(result.anti_patterns)}")
     print(f"  Anchors identified: {len(result.anchors)}")
 
-    # Write playbook if requested
-    if args.output_playbook:
-        playbook_gen = PlaybookGenerator(title=args.title)
-        out_path = playbook_gen.write_to_file(result, args.output_playbook)
-        print(f"  Playbook written to: {out_path}")
-
-    # Write handoff envelope if requested
-    if args.output_handoff:
-        envelope_gen = HandoffEnvelopeGenerator()
-        out_path = envelope_gen.write_to_file(result, args.output_handoff)
-        print(f"  Handoff envelope written to: {out_path}")
-
+    if playbook_path is not None:
+        print(f"  Playbook written to: {playbook_path}")
+    if handoff_path is not None:
+        print(f"  Handoff envelope written to: {handoff_path}")
     _print_distill_brief(result)
     return 0
 
@@ -363,9 +366,12 @@ def handle_send(args: argparse.Namespace) -> int:
 
     formatted = json.dumps(envelope, indent=2, ensure_ascii=False)
     if args.output:
-        out_path = Path(args.output).resolve()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_private_text(out_path, formatted)
+        try:
+            out_path = Path(args.output).resolve()
+            atomic_private_text(out_path, formatted)
+        except OSError:
+            print("Error: output_write_failed", file=sys.stderr)
+            return 2
         print(f"[handoff send] Handoff envelope successfully written to: {out_path}")
     else:
         print(formatted)

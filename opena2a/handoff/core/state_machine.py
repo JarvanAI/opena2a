@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Decision Entity Finite State Machine (FSM).
 
 Maintains decision entity lifecycles:

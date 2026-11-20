@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Tests for all 5 session adapters."""
 
 from __future__ import annotations

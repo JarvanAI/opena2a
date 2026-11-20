@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Tier 1 adapter: agentsview CLI, with an MCP fallback.
 
 The CLI invocation follows the architecture contract::
@@ -21,8 +22,10 @@ import time
 from typing import Any, Dict, List, Optional
 
 from opena2a.handoff.search.base import RRF_K, SearchEnvelope, SearchHit, BaseSearchEngine
+from opena2a.runner import CommandError, run_command
 
 DEFAULT_PORT = 59090
+_MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 _MCP_TOOLS = ("search_sessions", "session_search")
 
 
@@ -84,6 +87,8 @@ def _as_int_list(value: Any) -> List[int]:
 def _extract_rows(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Accept CLI matches, MCP structured content, and a ready-made envelope."""
 
+    if payload.get("error") is not None or payload.get("isError") is True:
+        raise AgentsViewError("agentsview_search_failed")
     if isinstance(payload.get("structuredContent"), dict):
         return _extract_rows(payload["structuredContent"])
     for key in ("matches", "results"):
@@ -104,7 +109,7 @@ def _extract_rows(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                 continue
             if isinstance(nested, dict):
                 return _extract_rows(nested)
-    return []
+    raise AgentsViewError("agentsview_result_unverified")
 
 
 def normalize_agentsview_payload(
@@ -253,19 +258,10 @@ class AgentsViewAdapter(BaseSearchEngine):
         if project:
             command.extend(["--project", project])
         try:
-            completed = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AgentsViewError(str(exc)) from exc
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout or "").strip()
-            raise AgentsViewError(detail or f"agentsview exited {completed.returncode}")
-        payload = _parse_json_document(completed.stdout)
+            stdout = run_command(command, timeout=self.timeout, max_bytes=_MAX_OUTPUT_BYTES)
+        except CommandError as exc:
+            raise AgentsViewError(exc.code) from None
+        payload = _parse_json_document(stdout)
         return normalize_agentsview_payload(payload, query=query, project=project, limit=limit)
 
     def search_mcp(
@@ -328,19 +324,17 @@ class AgentsViewAdapter(BaseSearchEngine):
                 result = message.get("result")
                 if not isinstance(result, dict):
                     raise AgentsViewError("mcp search returned an empty result")
-                payload = result.get("structuredContent")
-                if not isinstance(payload, dict):
-                    payload = result
-                return normalize_agentsview_payload(payload, query=query, project=project, limit=limit)
+                return normalize_agentsview_payload(result, query=query, project=project, limit=limit)
             raise AgentsViewError(last_error)
         finally:
             if proc.poll() is None:
                 proc.kill()
             try:
                 proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
+            finally:
+                for pipe in (proc.stdin, proc.stdout):
+                    if pipe is not None:
+                        pipe.close()
 
     def _mcp_send(self, proc: subprocess.Popen, message: Dict[str, Any]) -> None:
         if proc.stdin is None:
@@ -358,6 +352,7 @@ class AgentsViewAdapter(BaseSearchEngine):
         fd = proc.stdout.fileno()
         os.set_blocking(fd, False)
         buf = b""
+        received = 0
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             if b"\n" in buf:
@@ -368,6 +363,8 @@ class AgentsViewAdapter(BaseSearchEngine):
                     message = json.loads(line)
                 except json.JSONDecodeError as exc:
                     raise AgentsViewError("mcp returned invalid JSON") from exc
+                if not isinstance(message, dict):
+                    raise AgentsViewError("mcp returned invalid JSON")
                 if message.get("id") == expected:
                     return message
                 continue
@@ -377,13 +374,14 @@ class AgentsViewAdapter(BaseSearchEngine):
                     raise AgentsViewError("agentsview mcp exited")
                 continue
             try:
-                chunk = proc.stdout.read(65536)
+                chunk = os.read(fd, min(65536, _MAX_OUTPUT_BYTES + 1 - received))
             except BlockingIOError:
                 continue
             if not chunk:
-                if proc.poll() is not None:
-                    raise AgentsViewError("agentsview mcp closed the pipe")
-                continue
+                raise AgentsViewError("agentsview mcp closed the pipe")
+            received += len(chunk)
+            if received > _MAX_OUTPUT_BYTES:
+                raise AgentsViewError("output_limit")
             buf += chunk
         raise AgentsViewError("agentsview mcp timed out")
 

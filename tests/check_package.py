@@ -232,8 +232,11 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         raise CheckFailure('Wheel metadata is missing JarvanAI.')
     if 'https://github.com/JarvanAI/opena2a' not in metadata:
         raise CheckFailure('Wheel metadata is missing the JarvanAI repository URL.')
-    if 'Permission is hereby granted' not in metadata:
-        raise CheckFailure('Wheel metadata is missing the MIT license text from LICENSE.')
+    if 'License-Expression: MIT AND Apache-2.0' not in metadata:
+        raise CheckFailure('Wheel metadata is missing the mixed MIT and Apache-2.0 license expression.')
+    for license_file in ('LICENSE', 'LICENSE.agent-handoff'):
+        if f'License-File: {license_file}\n' not in metadata:
+            raise CheckFailure(f'Wheel metadata is missing {license_file}.')
     if not isinstance(packaged_snapshot, dict) or packaged_snapshot.get('demo') is not True:
         raise CheckFailure('Packaged demo snapshot does not set demo true.')
 
@@ -439,6 +442,10 @@ def check_package():
         wheel_path = wheels[0]
         with zipfile.ZipFile(wheel_path) as wheel:
             members = set(wheel.namelist())
+            for license_file in ('LICENSE', 'LICENSE.agent-handoff'):
+                paths = [name for name in members if name.endswith('/licenses/' + license_file)]
+                if len(paths) != 1 or wheel.read(paths[0]) != (REPO_ROOT / license_file).read_bytes():
+                    raise CheckFailure(f'Wheel license file is absent or altered: {license_file}.')
             metadata_name = next((name for name in members if name.endswith('.dist-info/METADATA')), '')
             metadata = wheel.read(metadata_name).decode('utf-8') if metadata_name else ''
             packaged_snapshot = json.loads(wheel.read('opena2a/demo_snapshot.json')) if 'opena2a/demo_snapshot.json' in members else None

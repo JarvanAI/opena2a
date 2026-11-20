@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Claude Code session log adapter.
 
 Parses ~/.claude/projects/<slug>/<session_id>.jsonl and ~/.claude/history.jsonl

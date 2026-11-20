@@ -1,3 +1,4 @@
+# Adapted from Agent Handoff (Apache-2.0) for OpenA2A.
 """Codex session log adapter.
 
 Parses ~/.codex/archived_sessions/*.jsonl and ~/.codex/history.jsonl
