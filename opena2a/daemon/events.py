@@ -15,7 +15,7 @@ from .orca import Session
 _KEY = re.compile(r'[a-f0-9]{64}')
 _AGENTS = ('antigravity', 'claude', 'codex', 'cursor', 'grok')
 _WAIT = ('trust_wait', 'external_read_wait', 'command_wait')
-_AUTH = ('agy_unauthorized', 'authentication_failed')
+_AUTH = ('agy_unauthorized', 'agy_eligibility_failed', 'authentication_failed')
 _WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
 _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
                   *_WORKER_CODES, 'tab_missing')

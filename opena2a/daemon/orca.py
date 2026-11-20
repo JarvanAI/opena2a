@@ -1,6 +1,6 @@
 """Project local Orca observations into bounded, privacy-safe evidence."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -25,6 +25,7 @@ _AUTH = re.compile(r'Authentication failed\. Please (?:log|sign) in again\.')
 _MARKERS = {
     'antigravity': {
         'agy_unauthorized': re.compile(r'(?:Error: )?401 Unauthorized(?: from https://cloudcode-pa\.googleapis\.com(?:/[^\s]+)?)?'),
+        'agy_eligibility_failed': re.compile(r'(?:Error: )?Eligibility check failed\b[^\r\n]*loadCodeAssist[^\r\n]*:\s*EOF\.?'),
         'agy_quota_limit': re.compile(r'Individual quota reached[.!]?\s+Resets in\s+[0-9]+[hmds](?:\s+[0-9]+[hmds])*[.!]?'),
     },
 }
@@ -88,6 +89,7 @@ class Session:
     absent: bool = False
     expected: bool = False
     dispatched: bool = False
+    tab_key: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -491,7 +493,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
     """Read one configured runtime. Raw handles live only on the delivery adapter's recipients."""
     reader = RuntimeReader(registry_config, runner, registry_config.secret)
     codes, sessions = set(), []
-    owners, endpoints = {}, {}
+    owners, endpoints, tab_keys = {}, {}, {}
     positive = False
     census_complete = False
     try:
@@ -524,6 +526,8 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
             if not _same_endpoint(expected, actual):
                 raise CommandError('orca_endpoint_changed')
             endpoints[actual.handle] = actual
+            if _identifier(listed.get('tabId')):
+                tab_keys[actual.handle] = reader.key('tab', reader.runtime_id, actual.workspace, listed['tabId'])
             positive |= actual.connected and actual.agent is not None
             if cursor:
                 cursor.terminal_offset += 1
@@ -568,9 +572,10 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                                        coordinators=coordinator_handles)
             if observed is not None:
                 session, endpoint = observed
-                sessions.append(session)
                 if endpoint:
                     dispatch_endpoints.add(endpoint.handle)
+                    session = replace(session, tab_key=tab_keys.get(endpoint.handle))
+                sessions.append(session)
         for endpoint in endpoints.values():
             if endpoint.handle in dispatch_endpoints and endpoint.handle not in endpoint_owners:
                 continue
@@ -585,6 +590,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 last_progress_at=endpoint.last_output_at,
                 expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
                 state=states.get(endpoint.handle),
+                tab_key=tab_keys.get(endpoint.handle),
             ))
         reader.fence()
     except CommandError as error:

@@ -293,6 +293,17 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         'CREATE INDEX a2aops_runs_event ON a2aops_runs(event_id, state)',
     ),
+    (
+        """
+        CREATE TABLE agy_401_attempts (
+            tab_key TEXT NOT NULL,
+            event_id TEXT NOT NULL UNIQUE,
+            request_id TEXT NOT NULL UNIQUE,
+            claimed_at TEXT NOT NULL,
+            PRIMARY KEY (tab_key, event_id)
+        )
+        """,
+    ),
 )
 
 

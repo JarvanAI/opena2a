@@ -16,3 +16,12 @@ file = "P-grok-switch.md"
 [playbooks.versions]
 grok-switch = { min = "0.5.0", max = "0.5.0" }
 grok = { min = "1.0.89", max = "1.0.89" }
+
+[[playbooks]]
+id = "P-agy-auth-repair"
+title = "Antigravity authentication recovery"
+operation = "agy_auth_repair"
+file = "P-agy-auth-repair.md"
+[playbooks.versions]
+agy = { min = "1.5.13", max = "1.5.13" }
+orca = { min = "1.4.263", max = "1.4.263" }
