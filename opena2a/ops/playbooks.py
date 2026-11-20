@@ -13,6 +13,7 @@ OPERATION_BY_ID = {
     'P-agy-auth-repair': 'agy_auth_repair',
     'P-agyw-launch': 'agyw_launch',
     'P-agy-global-switch': 'agy_global_switch',
+    'P-session-relocate': 'session_relocate',
 }
 VERSION = re.compile(r'[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}')
 
