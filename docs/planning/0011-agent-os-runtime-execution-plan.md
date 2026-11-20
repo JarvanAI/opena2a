@@ -1282,6 +1282,14 @@ P3 交付 `opena2a recommend`、`opena2a report` 和共享 Skill `opena2a`（001
 - **N15**：重叠查询的下限，改为参与计算的已完成记录中最早的 `started_at` 减去 `max_age`。
 - **安装方式**〔rootorc 补〕：把 Skill 用符号链接装到 `~/.agents/skills/opena2a`，指向仓库里的 `skills/opena2a`，这样仓库里的修改会直接生效。现在那份复制品要先移进回收站（`trash`），再建链接。
 
+**复核后补两条**〔17:05，依据修复后的真实缓存〕：修复后的日常首选落在 <agy-pro> 的 gemini 池上，可它的周额度已过八成，而且是 Human 自己在用的池；<agy-ultra> 上同一个组合只排在备选第一。原因是两边容量都未知，其他条件全部打平，最后按稳定键排序。
+- **D11**：容量分组、角色偏好、默认、成本都相同时，限制窗口剩余百分比多的排前面，然后才比稳定键。这只用来打破平局，不跨池比较容量。
+- **D12**：私有 `accounts.toml` 的账号可以写 `reserved_pools = ["<pool>", ...]`，表示这些池留给 Human 交互使用。
+  - 这些池照样可选，但在同一容量分组里排到最后，理由写 `human_reserved_pool`。
+  - 示例文件里写一行注释掉的示例。
+- 测试：`test_tie_prefers_more_remaining_percent`、`test_reserved_pool_ranks_last_in_group`。
+- 验收：在真实缓存上，日常首选不落在 rootorc 标为保留的池上（除非只剩它可用）。
+
 **推后**
 - N14（把预计作废量换算成任务数）归 P4 的额度态度。
 - P1（没有"已核实的认证失效"）留到来源能给出明确的认证失败码时再接。
