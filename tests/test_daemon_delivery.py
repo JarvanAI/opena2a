@@ -119,35 +119,29 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0]), {'event_id': self.event.id, 'code': 'confirmation_wait',
                                                'at': START, 'scope': 'session'})
-        with patch('os.replace', side_effect=OSError('invented private path')):
+        with patch('os.open', side_effect=OSError('invented private path')):
             self.assertEqual(channel.notify(replace(self.event, id='evt_' + 'b' * 32), AFTER_15), 'write_failed')
 
-    def test_human_alert_file_is_written_atomically(self):
+    def test_human_alert_file_appends_to_same_private_file(self):
         from opena2a.daemon.delivery import HumanChannel
         channel = HumanChannel(self.root, mode='file')
         self.assertEqual(channel.notify(self.event, START), 'recorded')
-        good = channel.path.read_text()
-        combined = good + 'null\n{"partial"'
+        combined = channel.path.read_text() + 'null\n{"partial"'
         channel.path.write_text(combined)
         next_event = replace(self.event, id='evt_' + 'b' * 32)
-
-        def fail_rename(staging, target):
-            self.assertEqual(target, channel.path)
-            self.assertEqual(target.read_text(), combined)
-            self.assertEqual(staging.parent, target.parent)
-            self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o600)
-            record = json.loads(staging.read_text().splitlines()[-1])
-            self.assertEqual(record['event_id'], next_event.id)
-            raise OSError
-
-        with patch('opena2a.daemon.delivery.os.replace', side_effect=fail_rename) as rename:
-            self.assertEqual(channel.notify(next_event, AFTER_15), 'write_failed')
-            rename.assert_called_once()
-        self.assertEqual(channel.path.read_text(), combined)
-        self.assertFalse(rename.call_args.args[0].exists())
+        original = channel.path.stat()
+        self.assertEqual(stat.S_IMODE(original.st_mode), 0o600)
         self.assertEqual(channel.notify(next_event, AFTER_15), 'recorded')
         self.assertEqual(channel.notify(next_event, AFTER_30), 'recorded')
-        self.assertEqual(channel.path.read_text().count(next_event.id), 1)
+        updated = channel.path.stat()
+        self.assertEqual(updated.st_ino, original.st_ino)
+        self.assertEqual(stat.S_IMODE(updated.st_mode), 0o600)
+        prefix = combined + '\n'
+        content = channel.path.read_text()
+        self.assertTrue(content.startswith(prefix))
+        self.assertEqual(json.loads(content[len(prefix):]),
+                         {'event_id': next_event.id, 'code': 'confirmation_wait',
+                          'at': AFTER_15, 'scope': 'session'})
 
     def test_account_recipients_advance_independently_and_human_notice_is_coalesced(self):
         self.advance(START, (RECIPIENT, SECOND))

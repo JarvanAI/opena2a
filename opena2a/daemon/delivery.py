@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
@@ -303,12 +304,21 @@ class HumanChannel:
 
     def _publish(self, record, title, message):
         try:
-            content = self.path.read_text(encoding='utf-8') if self.path.exists() else ''
-            if any(_record_key(existing) == _record_key(record) for existing in _records(content.splitlines())):
-                return 'recorded'
-            if content and not content.endswith('\n'):
-                content += '\n'
-            atomic_private_text(self.path, content + json.dumps(record) + '\n')
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(self.path, 'a+', encoding='utf-8',
+                      opener=lambda path, flags: os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)) as handle:
+                fd = handle.fileno()
+                if os.name == 'posix' and stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+                    os.fchmod(fd, 0o600)
+                handle.seek(0)
+                content = handle.read()
+                key = _record_key(record)
+                if any(_record_key(existing) == key for existing in _records(content.splitlines())):
+                    return 'recorded'
+                separator = '\n' if content and not content.endswith('\n') else ''
+                handle.write(separator + json.dumps(record) + '\n')
+                handle.flush()
+                os.fsync(fd)
         except (OSError, ValueError, AttributeError, RecursionError):
             return 'write_failed'
         if self.mode == 'auto' and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
