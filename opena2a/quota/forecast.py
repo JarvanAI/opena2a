@@ -85,33 +85,38 @@ def forecast(
     if samples[-1][1] >= 100:
         return Forecast('exhausted', sample_count=len(samples))
 
-    if reset is not None and period in _WINDOW_MINUTES:
-        first_at = reset - timedelta(minutes=_WINDOW_MINUTES[period])
-        first_used = 0
-        last_at = utc_now(samples[-1][0])
-        last_used = samples[-1][1]
-        count = 1
-        min_span = rules.min_window_minutes
-    else:
-        start = 0
-        if reset is None:
-            for i in range(1, len(samples)):
-                if samples[i - 1][1] - samples[i][1] > rules.reset_drop_points:
-                    start = i
-        cutoff = current_time - timedelta(hours=rules.lookback_hours)
-        observations = ((utc_now(at), used) for at, used in samples[start:])
-        recent = [(at, used) for at, used in observations if at >= cutoff]
-        count = len(recent)
-        if count < 2:
-            return Forecast('insufficient', sample_count=count)
+    start = 0
+    if reset is None:
+        for i in range(1, len(samples)):
+            if samples[i - 1][1] - samples[i][1] > rules.reset_drop_points:
+                start = i
+    cutoff = current_time - timedelta(hours=rules.lookback_hours)
+    observations = ((utc_now(at), used) for at, used in samples[start:])
+    recent = [(at, used) for at, used in observations if at >= cutoff]
+    count = len(recent)
+    min_span = rules.min_span_minutes
+    span = None
+    if count >= 2:
         first_at, first_used = recent[0]
         last_at, last_used = recent[-1]
-        min_span = rules.min_span_minutes
+        span = (last_at - first_at).total_seconds() / 60
+        delta = last_used - first_used
+        if span > 0 and span >= min_span and delta <= 0:
+            return Forecast('idle', rate_per_hour=0.0, basis_minutes=span, sample_count=count)
 
-    span = (last_at - first_at).total_seconds() / 60
+    if reset is not None and period in _WINDOW_MINUTES:
+        window_start = reset - timedelta(minutes=_WINDOW_MINUTES[period])
+        last_at = utc_now(samples[-1][0])
+        last_used = samples[-1][1]
+        span = (last_at - window_start).total_seconds() / 60
+        delta = last_used
+        count = 1
+        min_span = rules.min_window_minutes
+    elif span is None:
+        return Forecast('insufficient', sample_count=count)
+
     if span <= 0 or span < min_span:
         return Forecast('insufficient', basis_minutes=span, sample_count=count)
-    delta = last_used - first_used
     if delta <= 0:
         return Forecast('idle', rate_per_hour=0.0, basis_minutes=span, sample_count=count)
     if delta < rules.min_delta_points:
