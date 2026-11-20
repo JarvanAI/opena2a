@@ -10,4 +10,4 @@ D37 固定来源为 Agent Handoff 本地提交 `1c3b67b18036954751a7705f50f59000
 | `session-distill` | 保留 stdout、指定摘要/手册路径和历史子命令 |
 | `session-search` | 支持文本与 JSON、显式引擎，自动模式从 agentsview 降级到 embedded FTS5 |
 
-在临时目录提取该提交的 `src` 和 `tests`，运行合成的 adapter、continuation、search、output 和 namespace 测试共 12 项。迁移仅提取相应源码和合成测试。实机 benchmark、真实 transcript、egg-info 和旧顶层 Python namespace 不进入迁移清单。四个专用命令通过 OpenA2A wheel 的入口完成兼容验收。
+在临时目录提取该提交的 `src` 和 `tests`，运行合成的 adapter、continuation 和 output 单元测试 12 项，以及 search 和 namespace 测试 15 项。迁移仅提取相应源码和合成测试。实机 benchmark、真实 transcript、egg-info 和旧顶层 Python namespace 不进入迁移清单。四个专用命令通过 OpenA2A wheel 的入口完成兼容验收。
