@@ -92,6 +92,8 @@ To inspect your real Arborist-Orca (AO) registry:
 
 Use `~/.config/opena2a/accounts.toml` with file mode `0600`, account placeholders and local mappings. Recommendations use the existing model inventory, AA snapshot, labels and quota cache. The CLI records each recommendation in the local SQLite database. [Example configuration](opena2a/data/accounts.example.toml)
 
+Run `opena2a accounts show` for subscription status, recorded quota usage and reset cards. Add `--json` for structured output. The command reads the local cache and labels estimated reset times `projected`. A monthly estimate requires two distinct recorded reset times one monthly window apart. Enter a known subscription renewal date as `renews_on = 2030-01-02` in `accounts.toml`.
+
 ```sh
 opena2a recommend --role suborc --task design --json
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
@@ -126,6 +128,10 @@ OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
 Store the service configuration in `~/.config/opena2a/daemon.toml` with mode `0600`. Set `orca_environment` for the intended runtime and optionally pin it with `runtime_id`. Use `registry_config` to point to the AO directory configuration. For a setup without a Registry, add one `[[recipients]]` entry per rootorc with `name` and a `mailbox` of the form `run:<run-id>`.
 
 The service writes Human alerts to `~/.local/share/opena2a/human-alerts.jsonl` with mode `0600`. Set `human_channel = "file"` to use the file alone. The default `"auto"` also tries `notify-send` when `DISPLAY` or `WAYLAND_DISPLAY` and a desktop notification session are available.
+
+To send Human alerts and the daily summary to a Feishu group, add a custom bot to the group and set `human_channel = "feishu"` in `daemon.toml`. Store the bot's HTTPS webhook as `FEISHU_WEBHOOK_URL` in `~/.config/opena2a/secrets.env` with mode `0600`. If signature verification is enabled for the bot, set `FEISHU_SECRET` in the same file. Use `KEY=value` syntax for both entries.
+
+Feishu alerts contain a scope or account placeholder, event codes, and an acknowledgement command with its receipt. Daily summaries contain aggregate counts and remain available through `opena2a daemon --summary`. If Feishu delivery fails, the service records `human_channel_feishu_failed` and falls back to the private Human alerts file.
 
 Run `opena2a daemon --health --json` and acknowledge a viewed alert with `opena2a daemon --ack '<receipt-id>'` from the same HOME as the service. Both commands use the default data directory `~/.local/share/opena2a`. For an isolated HOME or drill, set `OPENA2A_DATA_DIR` to the service or drill's absolute data directory when running either command. `--config` selects the TOML file only.
 

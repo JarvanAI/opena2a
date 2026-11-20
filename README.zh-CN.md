@@ -92,6 +92,8 @@ opena2a --demo
 
 先在 `~/.config/opena2a/accounts.toml` 中配置账号占位符及本机映射，文件权限设为 `0600`。推荐使用已有的模型清单、AA 快照、标签和额度缓存，每次结果都写入本机 SQLite。 [账号配置示例](opena2a/data/accounts.example.toml)
 
+运行 `opena2a accounts show` 查看订阅状态、已记录的额度用量和重置卡，或加 `--json` 查看结构化输出。命令读取本地缓存，推算的重置时间标为 `projected`。月度推算需要两条相隔一个月度窗口的重置记录。已知订阅续费日时，可在 `accounts.toml` 中设置 `renews_on = 2030-01-02`。
+
 ```sh
 opena2a recommend --role suborc --task design --json
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
@@ -124,6 +126,10 @@ OPENA2A_DATA_DIR="$HOME/.local/share/opena2a/daemon-drill" \
 将服务配置保存为 `~/.config/opena2a/daemon.toml`，权限设为 `0600`。用 `orca_environment` 选择要观察的 Orca Runtime，可用 `runtime_id` 锁定。用 `registry_config` 指向 AO 目录配置。没有 Registry 时，为每位 rootorc 配置一项 `[[recipients]]`，填写 canonical `name` 和格式为 `run:<run-id>` 的 `mailbox`。
 
 Human 告警写入权限为 `0600` 的 `~/.local/share/opena2a/human-alerts.jsonl`。用 `human_channel = "file"` 只写文件。默认 `"auto"` 在有 `DISPLAY` 或 `WAYLAND_DISPLAY` 且可连接桌面通知时也会尝试 `notify-send`。
+
+要把 Human 告警和每日汇总发到飞书群，请添加群自定义机器人，并在 `daemon.toml` 中设置 `human_channel = "feishu"`。将机器人的 HTTPS webhook 以 `FEISHU_WEBHOOK_URL` 写入权限为 `0600` 的 `~/.config/opena2a/secrets.env`。机器人启用签名校验时，在同一文件中设置 `FEISHU_SECRET`。两项均使用 `KEY=value` 格式。
+
+飞书告警只含范围或账号占位符、事件代码、回执号和确认命令。每日汇总包含各类计数，也可用 `opena2a daemon --summary` 查看。飞书发送失败时，服务记录 `human_channel_feishu_failed`，并写入私有 Human 告警文件。
 
 请在与服务相同的 HOME 下运行 `opena2a daemon --health --json`，并在看过告警后运行 `opena2a daemon --ack '<receipt-id>'`。两条命令都使用默认数据目录 `~/.local/share/opena2a`。在隔离 HOME 或演练中执行任一命令时，用 `OPENA2A_DATA_DIR` 指定服务或演练数据目录的绝对路径。`--config` 只指定 TOML 文件。
 
