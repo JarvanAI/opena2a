@@ -423,7 +423,7 @@ P2 交付 `opena2a quota`：一条命令看到所有账号、所有池的用量�
   - Orca：`<orca> account list --json`。可执行文件先取环境变量 `ORCA_CLI_COMMAND`，没有就用 `orca-ide`。Linux 上绝不用裸 `orca`，那是 GNOME 读屏程序；只有 macOS 和 Windows 才回落到 `orca`。
   - `codex-auth refresh-usage --all`：只在缓存超过 10 分钟时运行，stdout 直接丢弃。
   - `agy-auth usage --all --json`
-  - `grok-switch list --json`
+  - `grok-switch list --json --offline`〔2026-11-20 改，原为不带 `--offline`〕：不带 `--offline` 时，`list` 会联网查额度。遇到令牌过期或 401，它还会静默刷新令牌，并把新令牌写回快照。xAI 的 refresh token 只能用一次，和本机的定时刷新撞上，会导致整个会话被吊销。`--offline` 只读本地文件，`quotas` 为空，只用它的 `activeAccountId`。
   - `agentsview usage daily --json --breakdown --since <YYYY-MM-DD> --no-sync`
   - 绝不运行会改账号状态的子命令：`switch`、`use`、`login`、`rotate`、`refresh`（grok-switch 的）、`refresh-tokens`、`touch`、`add`、`remove`。
 - **只读文件**：只读 `$CODEX_HOME`（默认 `~/.codex`）下的 `accounts/current_profile`、`accounts/profiles/<profile>/usage.json`、`sessions/**/*.jsonl`。绝不打开 `auth.json` 和 `meta.json`。
@@ -653,6 +653,7 @@ tracked = false
   - `periodType == 'USAGE_PERIOD_TYPE_WEEKLY'` 记为 `weekly`，其他警告 `window_unknown`。
   - 已用取 `usedPercent`，`resets_at` 取 `parse_iso(resetAt)`。它没有观测时间，`observed_at` 用传入的 `now`。
   - `activeAccountId` 对上某个账号时，记 `active['grok']`。
+  - 采集时只跑 `--offline`，所以 `quotas` 总是空的。当前 Grok 账号的额度走 Orca，非激活的 Grok 账号本期没有额度，警告 `grok_inactive_untracked=<n>`。解析器仍按完整格式实现并用编造样例测试，以后 GrokSwitch 有了不刷新令牌的只读查额度方式，可以直接接上。
 - **Codex 日志**：
   - 只看修改时间在 `max_age_hours` 内的 `sessions/**/*.jsonl`，按修改时间从新到旧。
   - 每个文件逐行读，记住最后一条满足条件的行：`type == 'event_msg'`、`payload.type == 'token_count'`、`payload.rate_limits` 是 dict。读到第一个有这种行的文件就停。
@@ -858,6 +859,7 @@ reset_drop_points = 1.0
 - **不改 P1 的映射表**：`aa-map.toml` 里 agy 的 Argon 记在 `gemini` 池，但 agy-auth 和 Orca 给 Argon 单独的 `argon` 池（<agy-pro> 上实测有）。P2 只按来源如实存池；两边怎么对应，到 P3 做 `recommend` 时再定。
 - **Reset Radar 不做**：它只有网页，JAR-50 里这一项留到 P9 跟 AA Coding Agent 网页解析一起做。DSH 按花费计费，本期标为 `untracked`。
 - **Codex 日志只作兜底**：日志里没有账号身份，只能靠"激活账号 + `plan_type` 一致"来归属，所以排在 Orca 后面。
+- **grok-switch 只跑 `--offline`**〔2026-11-20，P2 实现者提问后 rootorc 核实决定〕：理由见第八节"只读调用"。代价是非激活 Grok 账号本期看不到额度。后续要在 GrokSwitch 里加一个不刷新令牌的只读查额度方式，归 P5 的 P-grok-switch。
 - **Orca 的 agy 读数不带账号**〔2026-11-20 核实〕：Orca 在默认 HOME 里跑 `agy -p /usage`，读到的是 `~/.gemini/antigravity-cli/` 里当前登录的账号，它自己不保存 agy 账号。agy-auth 的全局切换改的就是这个文件，所以任务 9 用 `active` 参数把 Orca 的 agy 读数归给 agy-auth 的激活账号。核对时按各窗口的重置时间对，不按百分比：同一时刻不同账号的重置时间不一样。agyw 给每个 profile 单独一个 HOME，从 agyw 启动的 tab 可能用的是另一个账号，Orca 和 agy-auth 都看不到。P2 不跟踪 agyw，记作已知缺口，留到 P7 的"会话所属账号"。
 - **分工**：
   - 实现：agy `claude-opus-5-5` high。它在 P1 目录里算出来是中档，所在的 claude-gpt 池几乎没用；同时 Codex 激活账号的周额度快用完了（当天晚些时候重置），Gemini 池的周额度也偏紧。按 R-daily-medium，哪家额度松就派给哪家。
