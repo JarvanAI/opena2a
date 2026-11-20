@@ -51,3 +51,55 @@ class RelocatePlanTests(unittest.TestCase):
             host.operator.return_value = None
             with self.assertRaisesRegex(PlanError, 'approval_required'):
                 store.authorize(unexpected, host, pid=7)
+
+class RelocateExecutionTests(unittest.TestCase):
+    def setUp(self):
+        from opena2a.ops.operation_plan import OperationPlans
+
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.store = OperationPlans(self.root / 'state', clock=lambda: NOW)
+        self.source = self.root / 'source' / 'fixture.jsonl'
+        self.source.parent.mkdir()
+        self.source.write_text('synthetic initial\n')
+        self.destination = self.root / 'destination' / 'fixture.jsonl'
+        self.destination.parent.mkdir()
+        (self.source.parent / 'memory').mkdir()
+        (self.destination.parent / 'memory').mkdir()
+        (self.source.parent / 'memory' / 'unique.md').write_text('synthetic memory')
+        (self.source.parent / 'memory' / 'collision.md').write_text('synthetic old')
+        (self.destination.parent / 'memory' / 'collision.md').write_text('synthetic target')
+        self.plan = {'runtime': 'fixture-runtime', 'handle': 'term_old', 'files': str(self.source),
+                     'destination': str(self.destination), 'registry': None, 'run': None}
+        self.plan_id = self.store.create(self.plan)
+        from unittest.mock import Mock
+        self.host = Mock()
+        self.host.inspect.return_value = self.plan
+        self.host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'i', (100, 1))
+        self.host.source_exited.return_value = True
+        self.host.launch_replacement.return_value = 'term_new'
+        self.host.replacement_ready.return_value = True
+        self.store.authorize(self.plan_id, self.host, pid=10)
+
+    def test_claude_relocate_preserves_session_and_memory(self):
+        from opena2a.ops.session_relocate import execute
+        self.host.exit_source.side_effect = lambda *a: self.source.write_text('synthetic final\n')
+        self.assertEqual(execute(self.store, self.plan_id, self.host, pid=10), 'relocated')
+        self.assertEqual(self.destination.read_text(), 'synthetic final\n')
+        self.assertFalse(self.source.exists())
+        self.assertEqual((self.destination.parent / 'memory' / 'unique.md').read_text(), 'synthetic memory')
+        self.assertEqual((self.destination.parent / 'memory' / 'collision.md').read_text(), 'synthetic target')
+        self.assertEqual(execute(self.store, self.plan_id, self.host, pid=10), 'relocated')
+        self.host.exit_source.assert_called_once()
+
+    def test_relocate_failure_keeps_old_tab_and_restores_files(self):
+        from opena2a.ops.session_relocate import execute, rollback
+        self.host.replacement_ready.return_value = False
+        self.assertEqual(execute(self.store, self.plan_id, self.host, pid=10), 'waiting_for_resume')
+        self.host.close_source.assert_not_called()
+        self.host.rollback_target.return_value = True
+        self.assertEqual(rollback(self.store, self.plan_id, self.host, pid=10), 'rolled_back')
+        self.assertEqual(self.source.read_text(), 'synthetic initial\n')
+        self.assertFalse(self.destination.exists())
+        self.assertFalse((self.destination.parent / 'memory' / 'unique.md').exists())
+        self.assertTrue((self.destination.parent / 'memory' / 'collision.md').is_file())
+        self.host.close_source.assert_not_called()

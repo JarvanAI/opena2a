@@ -15,3 +15,16 @@ The plan covers backup, one guarded `/exit` of the identified Agent only,
 movement, native resume, verification, and recovery. D24 applies to other
 terminal traffic. Operators handle workspace trust in the replacement tab.
 The a2aops service may report this playbook for operator action.
+
+After approval run `opena2a session relocate --apply <plan-id>`. Reissue it
+after the exit finishes and the replacement reaches an idle prompt.
+If the source coordinated a Run, invoke the same command from the verified
+replacement terminal to move the Run and Registry binding before closing the
+old tab. Check `opena2a session relocate --status <plan-id>` for the receipt.
+
+On failure use `opena2a session relocate --rollback <plan-id>`. If a binding
+has already moved, restore its approved old destination using the live
+coordinator and the existing Registry operator workflow before rolling files
+back. Restore Claude from the original shell following the manual playbook.
+A lost create receipt needs operator reconciliation before repeating the
+launch or moving the underlying files.
