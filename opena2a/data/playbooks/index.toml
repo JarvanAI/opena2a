@@ -25,3 +25,13 @@ file = "P-agy-auth-repair.md"
 [playbooks.versions]
 agy = { min = "1.5.13", max = "1.5.13" }
 orca = { min = "1.4.263", max = "1.4.263" }
+
+[[playbooks]]
+id = "P-agyw-launch"
+title = "Start an isolated Antigravity worker"
+operation = "agyw_launch"
+file = "P-agyw-launch.md"
+[playbooks.versions]
+agyw = { min = "0.3.0", max = "0.3.0" }
+agy = { min = "1.5.13", max = "1.5.13" }
+orca = { min = "1.4.263", max = "1.4.263" }

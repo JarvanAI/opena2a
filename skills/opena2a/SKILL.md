@@ -42,7 +42,7 @@ The launch script checks the cached activation for Codex and default-HOME agy. R
 
 ### Isolated agy launch
 
-1. Complete startup, login, and directory trust for the isolated HOME in a temporary terminal, then close that terminal. Run the shared script to create the work terminal and confirm the returned handle and readiness in Orca. The script resolves the profile locally and starts agy with permission prompts disabled, matching Orca's native worker startup.
+1. Use `opena2a playbook show P-agyw-launch` to check versions and complete Human startup choices, login and trust for the target directory in a temporary terminal. Close it after setup. Run the shared script to create a fresh work terminal and confirm the returned handle and readiness in Orca. Orca receives the account placeholder. The local `opena2a agy-launch` process resolves the isolated profile from the private account file before starting agyw.
 
    ```sh
    python3 ~/.agents/skills/opena2a/scripts/launch_route.py \

@@ -358,6 +358,7 @@ class CliRecommendTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(response), SECRET)
             self.assertEqual(entry(argv), 0)
             self.assertEqual(run.call_args.args[0][:3], ['/fixture/orca', 'terminal', 'create'])
+            self.assertNotIn(PROFILE, repr(run.call_args.args[0]))
             self.assertEqual(json.loads(out.getvalue())['terminal'], 'term_fixture')
             response['result'] = {'dispatchId': 'ctx_fixture', 'taskId': 'task_fixture', 'state': 'ready', 'raw': SOURCE_ID}
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(response), SECRET)
@@ -380,7 +381,7 @@ class CliRecommendTests(unittest.TestCase):
                  if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
         self.assertEqual(steps, [
             "orca terminal create --worktree '<worktree>' --json \\",
-            '--command "agyw exec \'<agyw-profile>\' --dangerously-skip-permissions --model gemini-4-neon-high"',
+            f'--command "opena2a agy-launch --account \'{ACCOUNT}\' --model gemini-4-neon-high --effort high"',
             "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
         ])
 

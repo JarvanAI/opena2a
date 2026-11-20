@@ -74,7 +74,7 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
         if candidate['launch']['method'] == 'agyw' and '--command' in step:
             index = step.index('--command')
             print(f'{indent}  {shlex.join(step[:index] + step[index + 2:])} \\')
-            # The public template uses validated model tokens and a literal profile placeholder.
+            # The command contains validated model tokens and an account placeholder.
             print(f'{indent}    --command {json.dumps(step[index + 1])}')
         else:
             print(f'{indent}  {shlex.join(step)}')
