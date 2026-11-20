@@ -264,7 +264,13 @@ class RelocationHost(LocalHost):
         if (endpoint.workspace != spec['target'] or
                 terminal.get('incarnationId', endpoint.incarnation) != endpoint.incarnation):
             raise RelocateError('launch_result_unknown')
-        shells = [process for process in self.processes().values() if self._shell_matches(process, row)]
+        shells = []
+        for process in self.processes().values():
+            try:
+                if self._shell_matches(process, row):
+                    shells.append(process)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
         if len(shells) != 1:
             raise RelocateError('launch_result_unknown')
         return {'handle': handle, 'incarnation': endpoint.incarnation, 'shell': list(shells[0].key)}

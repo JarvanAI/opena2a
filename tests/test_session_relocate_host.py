@@ -311,6 +311,26 @@ class NativeRelocationTests(unittest.TestCase):
         self.runtime.verify_registry = True
         self.assertEqual(execute(self.store, plan, self.host, pid=201), 'relocated')
 
+    def test_launch_replacement_skips_processes_that_disappear_during_shell_matching(self):
+        plan, spec = self.plan()
+        self.install_terminal('transient_a', self.source, 300)
+        self.install_terminal('transient_b', self.source, 400)
+        read_environment = self.host.environment
+        disappeared = {300: FileNotFoundError, 400: ProcessLookupError}
+
+        def environment(process):
+            if process.pid in disappeared:
+                raise disappeared[process.pid]
+            return read_environment(process)
+
+        with patch.object(self.host, 'environment', side_effect=environment) as read:
+            replacement = self.host.launch_replacement(spec, plan)
+
+        self.assertEqual(replacement, {'handle': 'term_replacement', 'incarnation': 'inc-replacement',
+                                       'shell': [200, 200]})
+        self.assertTrue(disappeared.keys() <= {call.args[0].pid for call in read.call_args_list})
+        self.assertEqual(len(self.mutations(('terminal', 'create'))), 1)
+
     def test_unknown_launch_is_fenced(self):
         plan, _ = self.plan()
         self.runtime.launch_unknown = True
