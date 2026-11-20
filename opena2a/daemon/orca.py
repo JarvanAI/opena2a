@@ -269,16 +269,24 @@ def _same_endpoint(left, right):
     )
 
 
-def _paged_workers(reader, cursor, codes):
+def _paged_workers(reader, cursor, codes, *, runs=None, run=None):
     rows, seen = [], set()
     position = cursor.worker_page if cursor else None
     started_at_head = position is None
+    base_args = ['orchestration', 'worker-list', '--limit', str(_PAGE_LIMIT), '--full']
+    expected_source = 'all' if run is None else 'flag'
+    if run is not None:
+        base_args.extend(('--run', run))
     for _ in range(8):
-        args = ['orchestration', 'worker-list', '--limit', str(_PAGE_LIMIT), '--full']
+        args = base_args.copy()
         if position:
             args.extend(('--cursor', position))
         page = reader.query(*args)
-        if page.get('scope', {}).get('source') != 'all':
+        scope = _object(page.get('scope', {}))
+        source = scope.get('source')
+        if run is None and position is None and source in ('bound', 'flag'):
+            return _workers_by_run(reader, _runs(reader) if runs is None else runs, codes)
+        if source != expected_source or (run is not None and scope.get('run') != run):
             raise CommandError('orca_worker_scope')
         rows.extend(_rows(page.get('workers')))
         paging = _object(page.get('page'))
@@ -295,8 +303,22 @@ def _paged_workers(reader, cursor, codes):
         position = following
         if cursor:
             cursor.worker_page = position
+    if run is not None:
+        raise CommandError('orca_worker_incomplete')
     codes.add('orca_worker_incomplete')
     return rows
+
+
+def _workers_by_run(reader, runs, codes):
+    workers = {}
+    for run in runs:
+        for worker in _paged_workers(reader, None, codes, run=run):
+            dispatch = worker.get('dispatchId')
+            if (worker.get('runId') != run or not _identifier(dispatch)
+                    or (dispatch in workers and workers[dispatch] != worker)):
+                raise CommandError('orca_worker_incomplete')
+            workers[dispatch] = worker
+    return list(workers.values())
 
 
 def _runs(reader):

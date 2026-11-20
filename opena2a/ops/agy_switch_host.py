@@ -291,7 +291,7 @@ class LocalHost:
         runs = _runs(reader)
         coordinators = {run.get('coordinator_handle') for run in runs.values()}
         dispatched = {}
-        for worker in _paged_workers(reader, None, codes):
+        for worker in _paged_workers(reader, None, codes, runs=runs):
             resource = worker.get('resource') or {}
             if (worker.get('terminalState') == 'active'
                     and (worker.get('projection') or {}).get('liveness', {}).get('verdict') == 'live'

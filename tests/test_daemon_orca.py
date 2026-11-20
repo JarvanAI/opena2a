@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from opena2a import runner
 from opena2a.quota.collect import ActiveAccount, orca_command
@@ -133,6 +133,57 @@ class SyntheticRuntime:
     @staticmethod
     def assert_dispatch(args):
         assert args[2:4] == ['--dispatch', 'dispatch-test']
+
+
+class WorkerInventoryTests(unittest.TestCase):
+    @staticmethod
+    def page(source, run, workers=(), *, next_cursor=None):
+        return {'scope': {'source': source, 'run': run}, 'workers': list(workers),
+                'page': {'hasMore': next_cursor is not None, 'nextCursor': next_cursor}}
+
+    def test_scoped_worker_list_paginates_all_runs_and_deduplicates_dispatches(self):
+        from opena2a.daemon.orca import _paged_workers
+
+        first = {'runId': 'run-1', 'dispatchId': 'dispatch-1'}
+        second = {'runId': 'run-1', 'dispatchId': 'dispatch-2'}
+        other = {'runId': 'run-2', 'dispatchId': 'dispatch-3'}
+        worker_list = ('orchestration', 'worker-list', '--limit', '100', '--full')
+        run_list = ('orchestration', 'run-list', '--limit', '100', '--full')
+        for source in ('bound', 'flag'):
+            with self.subTest(source=source):
+                reader = SimpleNamespace(query=Mock(side_effect=[
+                    self.page(source, 'run-1', [first]),
+                    {'runs': [{'id': 'run-1'}], 'nextCursor': 'more-runs'},
+                    {'runs': [{'id': 'run-2'}], 'nextCursor': None},
+                    self.page('flag', 'run-1', [first], next_cursor='more-workers'),
+                    self.page('flag', 'run-1', [first, second]),
+                    self.page('flag', 'run-2', [other]),
+                ]))
+                codes = set()
+                self.assertEqual(_paged_workers(reader, None, codes), [first, second, other])
+                self.assertEqual(codes, set())
+                self.assertEqual(reader.query.call_args_list, [
+                    call(*worker_list), call(*run_list), call(*run_list, '--cursor', 'more-runs'),
+                    call(*worker_list, '--run', 'run-1'),
+                    call(*worker_list, '--run', 'run-1', '--cursor', 'more-workers'),
+                    call(*worker_list, '--run', 'run-2'),
+                ])
+
+    def test_scoped_worker_list_rejects_a_missing_or_mis_scoped_run(self):
+        from opena2a.daemon.orca import _paged_workers
+
+        first = {'runId': 'run-1', 'dispatchId': 'dispatch-1'}
+        for response, code in ((runner.CommandError('timeout'), 'timeout'),
+                               (self.page('flag', 'run-1', [first]), 'orca_worker_scope'),
+                               (self.page('flag', 'run-2', [first]), 'orca_worker_incomplete')):
+            with self.subTest(code=code):
+                reader = SimpleNamespace(query=Mock(side_effect=[
+                    self.page('bound', 'run-1', [first]),
+                    {'runs': [{'id': 'run-1'}, {'id': 'run-2'}], 'nextCursor': None},
+                    self.page('flag', 'run-1', [first]), response,
+                ]))
+                with self.assertRaisesRegex(runner.CommandError, f'^{code}$'):
+                    _paged_workers(reader, None, set())
 
 
 class ObservationTests(unittest.TestCase):

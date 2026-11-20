@@ -237,8 +237,9 @@ def main(argv=None):
         return 0 if view.get('code') in _OK else 1
     except (SwitchError, LockBusy) as error:
         code = str(error)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, CommandError, AccountError,
-            StoreError, sqlite3.Error, RecursionError):
+    except (CommandError, AccountError) as error:
+        code = error.code
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StoreError, sqlite3.Error, RecursionError):
         code = 'switch_unavailable'
     _emit({'code': code}, machine)
     return 2
