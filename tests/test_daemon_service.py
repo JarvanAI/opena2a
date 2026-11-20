@@ -154,6 +154,30 @@ class ServiceTests(unittest.TestCase):
                 thread.join(4)
         self.assertFalse(thread.is_alive())
 
+    def test_dsh_scheduling_follows_p4_delivery_and_dry_run_skips_it(self):
+        from opena2a.daemon.events import _open
+        from opena2a.daemon.service import DaemonRules, run_cycle
+        from test_daemon_delivery import Transport
+
+        observed = []
+
+        class Hook(Transport):
+            def send_mail(self, recipient, event, receipt):
+                observed.append('mail')
+                return super().send_mail(recipient, event, receipt)
+
+        with self.conn:
+            _open(self.conn, 'catalog_unmapped', 'local', KEY, 'cached_catalog_delta', NOW)
+        snapshot = replace(self.snapshot, recipients=(Recipient('3' * 64, ('fixture',), 'run:fixture'),))
+        options = dict(root=self.root, registry=self.registry, accounts=[], rules=DaemonRules(),
+                       quota_rules=self.quota, now=NOW, transport=Hook(),
+                       schedule_ops=lambda *_: observed.append('ops'))
+        with patch('opena2a.daemon.service.observe_runtime', return_value=snapshot):
+            run_cycle(self.conn, **options, dry_run=True)
+            self.assertEqual(observed, [])
+            run_cycle(self.conn, **options)
+        self.assertEqual(observed, ['mail', 'ops'])
+
     def test_cycle_exception_is_recorded_and_loop_continues(self):
         from opena2a.daemon.service import DaemonConfig, DaemonRules, health, serve
         states = []

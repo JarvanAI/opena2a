@@ -1,0 +1,131 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+from pathlib import Path
+import stat
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from opena2a.daemon.events import _open, event_view
+from opena2a.runner import CommandError
+from opena2a.store import open_db
+from test_daemon_delivery import START
+
+
+SESSION = 'session-00000000-0000-4000-8000-000000000001'
+
+
+class A2AOpsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.database = self.root / 'runtime.sqlite'
+
+    def event(self):
+        with closing(open_db(self.database)) as conn, conn:
+            _open(conn, 'stalled', 'local', uuid4().hex, 'structured_stall', START)
+            return conn.execute('SELECT id FROM daemon_events ORDER BY rowid DESC').fetchone()[0]
+
+    def run_agent(self, event, runner):
+        from opena2a.ops.a2aops import run_event
+
+        with closing(open_db(self.database)) as conn:
+            return run_event(conn, self.root, event, now=START, harness=runner)
+
+    def test_first_turn_creates_session_and_restart_adopts_it(self):
+        calls = []
+
+        def harness(view, session, request):
+            calls.append((view, session))
+            return SESSION, ['events', 'escalate', view['id'], '--code', 'manual_review']
+
+        first, second = self.event(), self.event()
+        self.assertEqual(self.run_agent(first, harness), 'escalated')
+        self.assertEqual(self.run_agent(second, harness), 'escalated')
+        self.assertEqual([call[1] for call in calls], [None, SESSION])
+        self.assertEqual({call[0]['id'] for call in calls}, {first, second})
+        self.assertNotIn('deliveries', calls[0][0])
+        sid = self.root / 'a2aops-session'
+        self.assertEqual(stat.S_IMODE(sid.stat().st_mode), 0o600)
+        self.assertEqual(sid.read_text().strip(), SESSION)
+
+    def test_only_one_persistent_turn_runs_at_a_time(self):
+        from threading import Event
+
+        entered, release = Event(), Event()
+        first, second = self.event(), self.event()
+
+        def harness(view, session, request):
+            entered.set()
+            self.assertTrue(release.wait(timeout=3))
+            return SESSION, ['events', 'resolve', view['id'], '--code', 'verified']
+
+        with ThreadPoolExecutor(2) as pool:
+            active = pool.submit(self.run_agent, first, harness)
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                self.assertEqual(self.run_agent(second, harness), 'a2aops_busy')
+            finally:
+                release.set()
+            self.assertEqual(active.result(), 'resolved')
+
+    def test_scope_rejects_other_events_files_shell_and_free_text(self):
+        from opena2a.ops.a2aops import authorize_intent
+
+        first, other = self.event(), self.event()
+        with closing(open_db(self.database)) as conn:
+            view = event_view(conn, first, minimal=True)
+        for intent in (
+            ['events', 'resolve', other, '--code', 'verified'],
+            ['events', 'resolve', first, '--code', 'fixture@example.com'],
+            ['events', 'resolve', first, '--code', 'verified', '--extra'],
+            ['bash', '-c', 'pwd'], ['read_file', 'fixture.txt'], ['codex-auth', 'current'],
+            ['playbook', 'show', 'P-grok-switch'], 'escalate',
+        ):
+            self.assertIsNone(authorize_intent(view, intent))
+        self.assertEqual(authorize_intent(view, ['events', 'resolve', first, '--code', 'verified']),
+                         ('resolve', 'verified'))
+        status = self.run_agent(first, lambda view, sess, req: (SESSION, ['events', 'resolve', other, '--code', 'verified']))
+        self.assertEqual(status, 'a2aops_invalid_intent')
+
+    def test_crash_or_timeout_retains_known_session_for_next_event(self):
+        self.assertEqual(self.run_agent(self.event(), lambda *args: (SESSION, None)), 'a2aops_no_result')
+        for cause in ('timeout', 'exit_1', 'session_missing'):
+            def failure(view, session, request):
+                self.assertEqual(session, SESSION)
+                raise CommandError(cause)
+
+            expected = {'timeout': 'a2aops_timeout', 'exit_1': 'a2aops_failed',
+                        'session_missing': 'a2aops_session_unknown'}[cause]
+            self.assertEqual(self.run_agent(self.event(), failure), expected)
+        self.assertEqual((self.root / 'a2aops-session').read_text().strip(), SESSION)
+
+    def test_unknown_first_start_does_not_keep_creating_sessions(self):
+        def failed(*args):
+            raise CommandError('timeout')
+
+        self.assertEqual(self.run_agent(self.event(), failed), 'a2aops_timeout')
+        self.assertEqual(self.run_agent(self.event(), lambda *args: self.fail('created another session')),
+                         'a2aops_session_unknown')
+
+    def test_dsh_call_uses_native_profile_and_event_only_prompt(self):
+        from opena2a.ops.a2aops import NativeDsh
+
+        events = []
+
+        def runner(argv, *, env, timeout, max_bytes):
+            if argv == ['dsh', '--version']:
+                return '0.2.2-rc.3\n'
+            events.append(argv)
+            turn = Path(env['OPENA2A_A2AOPS_TURN'])
+            event = json.loads((turn / 'input.json').read_text())['event']
+            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}))
+            (turn / 'intent.json').write_text(json.dumps(['events', 'resolve', event['id'], '--code', 'verified']))
+            return json.dumps({'type': 'session', 'sessionId': SESSION}) + '\n'
+
+        invoke = NativeDsh(self.root, runner=runner)
+        event = self.event()
+        self.assertEqual(self.run_agent(event, invoke), 'resolved')
+        self.assertEqual(events[0][:3], ['dsh', '--profile', 'headless'])
+        self.assertEqual(events[0][-2:], ['--json', event])
+        self.assertNotIn('--session-id', events[0])

@@ -34,5 +34,7 @@ opena2a = [
   "data/rules/*.toml",
   "data/playbooks/index.toml",
   "data/playbooks/P-*.md",
+  "data/a2aops/patch.yml",
+  "data/a2aops/harness.mjs",
   "data/systemd/*.service",
 ]

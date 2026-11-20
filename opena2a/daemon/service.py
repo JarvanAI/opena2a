@@ -19,6 +19,7 @@ from ..catalog.build import build_catalog, load_mapping
 from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
 from ..directory import load_config as load_directory_config
+from ..ops.a2aops import NativeDsh, needs_reasoning, run_event
 from ..paths import config_dir
 from ..quota.collect import SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
 from ..quota.retention import prune_quota_history
@@ -51,6 +52,8 @@ _DEGRADED = frozenset({
     'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected',
     'orca_not_installed', 'orca_os_error', 'registry_owner_conflict', 'registry_unavailable', 'registry_unconfigured',
     'delivery_degraded', 'cycle_failed', 'cycle_failed:unexpected',
+    'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
+    'a2aops_invalid_intent', 'a2aops_no_result',
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
@@ -76,6 +79,7 @@ class DaemonConfig:
     runtime_id: str | None = field(default=None, repr=False)
     recipients: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     human_channel: str = 'auto'
+    a2aops: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,13 +125,15 @@ def load_daemon_config(path=None) -> DaemonConfig:
         raise
     except (OSError, ValueError, RecursionError):
         raise DaemonError('config_invalid') from None
-    if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel'}:
+    if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel', 'a2aops'}:
         raise DaemonError('config_invalid')
     environment = values.get('orca_environment', 'local')
     runtime_id = values.get('runtime_id')
     human = values.get('human_channel', 'auto')
+    a2aops = values.get('a2aops', False)
     if (not isinstance(environment, str) or not environment.strip() or '\x00' in environment or len(environment) > 256
-            or runtime_id is not None and not _identifier(runtime_id) or human not in ('auto', 'file')):
+            or runtime_id is not None and not _identifier(runtime_id) or human not in ('auto', 'file')
+            or type(a2aops) is not bool):
         raise DaemonError('config_invalid')
     recipients = []
     names, mailboxes = set(), set()
@@ -155,7 +161,7 @@ def load_daemon_config(path=None) -> DaemonConfig:
             directory = load_directory_config(target_dir)
         except (OSError, ValueError):
             raise DaemonError('registry_config_invalid') from None
-    return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human)
+    return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human, a2aops)
 
 
 @contextmanager
@@ -275,7 +281,7 @@ def maintain(conn, root, secret, accounts, now, rules, quota_rules):
 
 def run_cycle(
     conn, *, root, registry, accounts, rules, quota_rules, now, runner=run_command, transport=None,
-    dry_run=False, cursor=None, schedule=None, human_channel='auto', stop=None,
+    dry_run=False, cursor=None, schedule=None, human_channel='auto', stop=None, schedule_ops=None,
 ) -> CycleResult:
     now = format_utc(now)
     snapshot = observe_runtime(registry, runner=runner, now=now, cursor=cursor)
@@ -318,6 +324,15 @@ def run_cycle(
         targets = recipients_for(event, snapshot, active_accounts=active)
         result = advance_delivery(conn, event, targets, now=now, transport=transport, dry_run=dry_run)
         delivery.extend(result.codes)
+    if not dry_run and (stop is None or not stop.is_set()):
+        candidate = next((event for event in events if needs_reasoning(event) and conn.execute(
+            'SELECT 1 FROM a2aops_runs WHERE event_id = ?', (event.id,),
+        ).fetchone() is None), None)
+        if candidate is not None:
+            if schedule_ops is None:
+                codes.add('a2aops_unavailable')
+            else:
+                schedule_ops(candidate.id, now)
     codes.update(code for code in delivery if code in _DEGRADED)
     if any(code in ('write_failed', 'desktop_unavailable', 'target_unknown', 'mail_unknown', 'nudge_unknown')
            for code in delivery):
@@ -406,7 +421,7 @@ def health(root, *, now=None, max_age_minutes=3):
 
 
 def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None, transport=None,
-          clock=format_utc, once=False, dry_run=False, initial_codes=()):
+          clock=format_utc, once=False, dry_run=False, initial_codes=(), ops_harness=None):
     root = Path(root)
     stop = StopEvent() if stop is None else stop
     managed = _managed_runner(config, stop) if runner is None else runner
@@ -414,6 +429,8 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
     mode = 'once' if once else 'continuous'
     cursor = ObservationCursor()
     future = None
+    ops_future = None
+    ops_status = None
     last_costs = {}
 
     def batch(threshold, now):
@@ -422,7 +439,13 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                      schedule_minutes=threshold, blocking=False, accounts=accounts, runner=managed,
                                      max_age_minutes=quota_rules.max_age_minutes, stop=stop)
 
+    def reason(event_id, now):
+        with closing(open_db(path)) as other:
+            return run_event(other, root, event_id, now=now, harness=ops_harness)
+
     with private_lock(root / 'daemon.lock', blocking=False), closing(open_db(path)) as conn:
+        if config.a2aops and ops_harness is None and not dry_run:
+            ops_harness = NativeDsh(root, stop=stop)
         registry = RegistryConfig(config.directory, config.environment, config.runtime_id, _service_secret(root),
                                   config.recipients)
         state = {'mode': mode, 'degraded': list(initial_codes)}
@@ -432,12 +455,18 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
             atomic_private_text(root / 'daemon-health.json', json.dumps(payload))
             return payload
 
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor:
+        with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-ops') as ops_executor):
             def schedule(threshold, now):
                 nonlocal future
                 if future is None and not stop.is_set():
                     future = executor.submit(batch, threshold, now)
                 return None
+
+            def schedule_ops(event_id, now):
+                nonlocal ops_future
+                if ops_future is None and not stop.is_set():
+                    ops_future = ops_executor.submit(reason, event_id, now)
 
             try:
                 while not stop.is_set():
@@ -455,13 +484,23 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                 codes.add('quota_collection_failed')
                             finally:
                                 future = None
+                        if ops_future is not None and ops_future.done():
+                            try:
+                                ops_status = ops_future.result()
+                            except Exception:
+                                ops_status = 'a2aops_failed'
+                            finally:
+                                ops_future = None
+                        if ops_status in _DEGRADED:
+                            codes.add(ops_status)
                         state['sources'] = _latest_sources(conn)
                         write_heartbeat()
                         codes.update(maintain(conn, root, registry.secret, accounts, now, rules, quota_rules))
                         cycle = run_cycle(conn, root=root, registry=registry, accounts=accounts, rules=rules,
                                           quota_rules=quota_rules, now=now, runner=managed, transport=transport,
                                           dry_run=dry_run, cursor=cursor, schedule=None if once else schedule,
-                                          human_channel=config.human_channel, stop=stop)
+                                          human_channel=config.human_channel, stop=stop,
+                                          schedule_ops=schedule_ops if ops_harness is not None and not once else None)
                         codes.update(cycle.codes)
                         if cycle.snapshot.runtime_id and registry.runtime_id is None:
                             registry = replace(registry, runtime_id=cycle.snapshot.runtime_id)

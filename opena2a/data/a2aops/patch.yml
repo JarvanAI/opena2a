@@ -1,0 +1,42 @@
+- id: agent-instructions
+  disabled: true
+- id: working-directory
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: skill-filesystem
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: remote-access
+  disabled: true
+- id: plugin-manager
+  disabled: true
+- id: config-editor
+  disabled: true
+- id: settings
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: system-prompt
+  config:
+    personaPrefix: >
+      Review the OpenA2A runtime event named by the user message.
+      Call events_show for that ID and playbook_show if the view assigns a playbook.
+      Request a verified disposition with events_resolve or events_escalate.
+      When evidence is insufficient, escalate with insufficient_evidence.
+- insert:
+    - id: opena2a-operations
+      name: ./harness.mjs
+- id: headless-runner
+  inject:
+    - headlessStartup
+    - opena2aOps
+  config:
+    task: !!js ctx.opena2aOps.eventId
+    sessionId: !!js ctx.headlessStartup.sessionId
+    json: true

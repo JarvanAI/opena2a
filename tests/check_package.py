@@ -265,6 +265,9 @@ def _check_playbooks(members, entrypoint, *, cwd, env):
         'opena2a/cli_playbook.py',
         'opena2a/ops/__init__.py',
         'opena2a/ops/playbooks.py',
+        'opena2a/ops/a2aops.py',
+        'opena2a/data/a2aops/patch.yml',
+        'opena2a/data/a2aops/harness.mjs',
         resource_dir + 'index.toml',
         *(resource_dir + path.name for path in source_dir.glob('P-*.md')),
     }
