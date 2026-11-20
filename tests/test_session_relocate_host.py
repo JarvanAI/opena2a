@@ -252,19 +252,30 @@ class NativeRelocationTests(unittest.TestCase):
         with self.assertRaisesRegex(RelocateError, 'session_busy'):
             self.host.inspect('term_source', 'fixture-target')
         self.runtime.tail = ['❯']
+        (fds / '2').symlink_to('socket:[3]')
+        self.host.inspect('term_source', 'fixture-target')
+        for tty in ('/dev/pts/0', '/dev/tty'):
+            with self.subTest(stderr=tty):
+                (fds / '2').unlink()
+                (fds / '2').symlink_to(tty)
+                with self.assertRaisesRegex(RelocateError, 'session_busy'):
+                    self.host.inspect('term_source', 'fixture-target')
+        (fds / '2').unlink()
         (fds / '1').unlink()
         (fds / '1').symlink_to('/dev/pts/0')
         with self.assertRaisesRegex(RelocateError, 'session_busy'):
             self.host.inspect('term_source', 'fixture-target')
 
-    def test_only_nonempty_screen_draft_blocks_preview(self):
+    def test_only_absent_or_empty_screen_draft_allows_preview(self):
         for draft in (None, ''):
             with self.subTest(draft=draft):
                 self.runtime.draft = draft
                 self.host.inspect('term_source', 'fixture-target')
-        self.runtime.draft = ' '
-        with self.assertRaisesRegex(RelocateError, 'session_busy'):
-            self.host.inspect('term_source', 'fixture-target')
+        for draft in (' ', {}, [], 0):
+            with self.subTest(draft=draft):
+                self.runtime.draft = draft
+                with self.assertRaisesRegex(RelocateError, 'session_busy'):
+                    self.host.inspect('term_source', 'fixture-target')
 
     def test_config_root_link_requires_a_private_owned_directory(self):
         link = self.linked_config()
@@ -278,6 +289,17 @@ class NativeRelocationTests(unittest.TestCase):
                     self.host.inspect('term_source', 'fixture-target')
         self.config.chmod(0o700)
         with (patch('opena2a.sessions.relocation.os.getuid', return_value=self.config.stat().st_uid + 1),
+              self.assertRaisesRegex(RelocationError, 'claude_config_unverified')):
+            claude_config_root(link)
+        lstat = Path.lstat
+
+        def foreign_link_owner(path):
+            info = lstat(path)
+            if path == link:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+            return info
+
+        with (patch.object(Path, 'lstat', foreign_link_owner),
               self.assertRaisesRegex(RelocationError, 'claude_config_unverified')):
             claude_config_root(link)
         parent_link = self.root / 'external-config-parent'
@@ -305,6 +327,10 @@ class NativeRelocationTests(unittest.TestCase):
         self.runtime.version = '2.1.328'
         spec = self.host.inspect('term_source', 'fixture-target')
         self.assertEqual(spec['argv'][0], str(native))
+        native.parent.chmod(0o720)
+        with self.assertRaisesRegex(RelocateError, 'claude_executable_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        native.parent.chmod(0o700)
         native.chmod(0o722)
         with self.assertRaisesRegex(RelocateError, 'claude_executable_unverified'):
             self.host.inspect('term_source', 'fixture-target')
@@ -321,14 +347,21 @@ class NativeRelocationTests(unittest.TestCase):
         native = self.native_executable(deleted=True)
         native.unlink()
         host = RootorcHost(proc=self.proc, runner=self.runtime.run, home=self.root)
-        account = SimpleNamespace(id='fixture-claude')
+        account = SimpleNamespace(id='fixture-claude', agent='claude', tracked=True)
         with (patch.object(host, 'reader', return_value=self.runtime),
               patch.object(host, 'registry_identity', return_value=IDENTITY),
-              patch('opena2a.ops.rootorc_handoff._system_quota', return_value='threshold')):
+              patch('opena2a.quota.accounts.load_accounts', return_value=[account]),
+              patch('opena2a.ops.rootorc_handoff._system_quota', return_value='threshold') as quota):
             spec = host.prepare_backup('term_source', account, [])
             self.assertEqual(spec['config'], str(self.config))
             self.assertEqual(host.verify_claude(spec, [account], NOW, 10), 'threshold')
+            record = {'spec': spec, 'replacement': 'term_replacement'}
+            quota.return_value = 'exhausted'
+            self.assertEqual(host.takeover_source(record), 'exhausted')
             self.config.chmod(0o720)
+            self.assertFalse(host.system_claude(SimpleNamespace(pid=101), self.config))
+            with self.assertRaisesRegex(PlanError, 'claude_account_unverified'):
+                host.takeover_source(record)
             with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
                 host.verify_claude(spec, [account], NOW, 10)
         self.assertEqual(self.runtime.version_commands, [])

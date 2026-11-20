@@ -54,9 +54,13 @@ def claude_config_root(value):
     path = Path(value)
     try:
         if path.is_absolute() and path.parent.resolve(strict=True) == path.parent:
+            uid = os.getuid()
+            entry = path.lstat()
+            if stat.S_ISLNK(entry.st_mode) and entry.st_uid != uid:
+                raise RelocationError('claude_config_unverified')
             resolved = path.resolve(strict=True)
             info = resolved.stat()
-            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022:
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022:
                 return resolved
     except (OSError, RuntimeError):
         pass

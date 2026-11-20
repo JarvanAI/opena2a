@@ -25,8 +25,15 @@ class RelocateError(ValueError):
 
 def _ipc_stdio(proc):
     # A stdio server inherits Claude's controlling tty even when neither channel uses it.
+    fds = proc / 'fd'
     try:
-        return all(os.readlink(proc / 'fd' / fd).startswith(('pipe:[', 'socket:[')) for fd in ('0', '1'))
+        if not all(os.readlink(fds / fd).startswith(('pipe:[', 'socket:[')) for fd in ('0', '1')):
+            return False
+        try:
+            stderr = os.readlink(fds / '2')
+        except FileNotFoundError:
+            return True
+        return not stderr.startswith(('/dev/pts/', '/dev/tty'))
     except (FileNotFoundError, ProcessLookupError, PermissionError):
         return False
 
@@ -54,8 +61,11 @@ def _claude_executable(proc, argv0, *, check_restart):
             raise RelocateError('claude_executable_unverified')
         if deleted:
             info = executable.stat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
-                    or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
+            parent = executable.parent.stat()
+            allowed_owners = (0, os.getuid())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in allowed_owners
+                    or info.st_mode & 0o022 or not os.access(executable, os.X_OK)
+                    or parent.st_uid not in allowed_owners or parent.st_mode & 0o022):
                 raise RelocateError('claude_executable_unverified')
         return executable
     except (OSError, RuntimeError):
@@ -161,7 +171,7 @@ class RelocationHost(LocalHost):
         draft = screen.get('draft')
         if (screen.get('source') != 'screen' or screen.get('handle') != endpoint.handle
                 or screen.get('status') != 'running' or screen.get('truncated') is not False
-                or screen.get('limited') is True or (isinstance(draft, str) and draft) or not isinstance(tail, list)
+                or screen.get('limited') is True or draft not in (None, '') or not isinstance(tail, list)
                 or any(not isinstance(line, str) for line in tail)
                 or match_screen('claude', tail[-8:], waiting=True)
                 or not any(line.strip() == '❯' for line in tail[-8:])
