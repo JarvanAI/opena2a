@@ -1944,6 +1944,9 @@ P5 接入五本操作手册、一个由服务托管的 DSH 持久会话和三个
 | D30 认证失败影响推荐（已定，rootorc 2026-11-20） | 采用 A。延续 D19，只记录及上报。 |
 | D31 Human 汇总时机（已定，rootorc 2026-11-20） | 采用 A。每日汇总一次，经 P4 的 Human 通道发出。Human 未定渠道时写私有 Human 告警文件。需 Human 决定的事项即时上报。 |
 | D32 审查后的修复（已定，rootorc 2026-11-20 22:00，依据 P5 审查 `p5-handbooks/review.md`） | 合并前必须修：**I2**，DSH 会话第一次创建没拿到合法的会话 id 时（超时、中断、异常），要删掉 `starting` 占位文件，否则会永远卡在 `a2aops_session_unknown`。一并修：**N3**，`daemon --summary` 允许配合 `--config`，按配置里的 `human_channel` 发送；**N4**，在手册的维护说明里写明，工具升级后要先验收，再在 `index.toml` 里调高版本区间；**N5**，Human 告警文件改成追加写入，文件权限保持 0600。**I1**（P-agy-global-switch 缺今晚实机的 6 条规则）由 `feat/agy-seamless-switch` 分支的文档任务负责。 | P6 不改代码：服务器上在 `daemon.toml` 里显式设 `human_channel = "file"`，启用服务时由 rootorc 设置。 | — |
+| D23 再补充（2026-11-20 22:30，Human 说明） | Human 确认：codex-auth 的 switch 会等所有活跃的 Codex 会话都停下，再自动切换凭据，全程自动。Codex 有后台 app-server daemon，等待很可能发生在 daemon 重启这一环，不在 codex-auth 脚本里。实机验收的重点改为：在有活跃会话时运行一次 switch，观察它会不会等会话停下、什么时候切换、会话之后能不能继续。验证通过后，按 D22 开放 Codex 的自动切换。 | — | — |
+| D33 Human 通道用飞书（已定，Human 2026-11-20） | `human_channel` 增加 `feishu`：用飞书群的自定义机器人 webhook 发送。webhook 地址和可选的签名密钥放在私有的 `secrets.env`（`FEISHU_WEBHOOK_URL`、`FEISHU_SECRET`），不进配置文件，也不出现在日志和报错里。消息只写占位符、事件代码、回执号和确认命令。发送失败时写 Human 告警文件，并警告 `human_channel_feishu_failed`。每日汇总走同一通道。 | 在 Human 提供 webhook 之前，服务用 `file`。 | 消息会发到飞书服务器，因此只写占位符。 |
+| D34 订阅详情表（已定，rootorc 2026-11-20，起因是 Human 问"没有准确时间记录吗"） | 新增 `opena2a accounts show [--json]`：每个账号列出 Agent、套餐、状态（激活、`paused_until`、`expires`）、各池和窗口的已用量、最后记录的重置时间、按周期推算的下一次重置（来源暂时查不了时也能看到）、重置卡，以及可选字段 `renews_on`（订阅续费日，私有 `accounts.toml` 里手填）。推算时，5h 加 5 小时，weekly 加 7 天，monthly 按上一个窗口的长度，并标 `projected`。 | — | 价格和实际额度归 P8。 |
 
 ## 三十三、P5 自查记录
 
