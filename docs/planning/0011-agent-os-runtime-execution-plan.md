@@ -874,7 +874,7 @@ reset_drop_points = 1.0
 - `show` 不论是否重查、是否带 `--cached`，都输出各来源最近一次运行的警告的并集：JSON 写进 `warnings`，文本模式打到 stderr。
 
 **预测（I-3、I-4、I-5、N-7，取代任务 12 的算法）**
-- `quota.toml` 的 `[forecast]` 增加三项：`min_delta_points = 2`、`min_window_minutes = 60`、`reset_match_minutes = 5`。`QuotaRules` 增加同名字段。
+- `quota.toml` 的 `[forecast]` 增加三项：`min_delta_points = 2`、`min_window_minutes = 360`（复审后由 60 改为 360：窗口才开始一小时，平均速度不能代表一周）、`reset_match_minutes = 5`。`QuotaRules` 增加同名字段。
 - `load_samples(conn, account, pool, period, since, source: str, resets_at: str | None = None)`：
   - 只取 `source` 这一个来源的样本。`show` 传入最新那一行的来源。
   - `resets_at` 不为空时，只保留重置时间和它相差不超过 `reset_match_minutes` 的样本，这样重置前的样本不会混进来。
@@ -900,6 +900,7 @@ reset_drop_points = 1.0
 - **N-4**：重置卡的可用张数，取最新的一条；同一时间的，按 `OBSERVATION_ORDER` 的来源优先级取。下次到期时间，取最新一条带到期信息的记录，并且它和前面那条的时间相差不超过 `max_age_minutes`；否则不显示。
 - **N-6**：`load_accounts` 发现同一个 Agent 下有两个账号用了同一个来源键时，报 `accounts_duplicate_source (account entry N)`。
 - **P-1**：`run_command` 用 `start_new_session=True` 启动。超时时用 `os.killpg` 杀掉整个进程组，再取输出，抛 `CommandError('timeout')`。stdin 仍为 DEVNULL。
+- **R-1**〔复审提出〕：`run_command` 等待子进程时如果收到 `KeyboardInterrupt`，先用 `os.killpg` 杀掉整个进程组，再重新抛出。原因是 `start_new_session=True` 之后，Ctrl-C 不会传到子进程，外部命令会变成孤儿进程。
 - **N-5**：在 `quota refresh --help` 里写明，单独 `--source orca` 时，有多个账号的 Agent 无法归属。
 
 **推后**：
