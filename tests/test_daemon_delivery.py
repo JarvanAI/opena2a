@@ -1,14 +1,15 @@
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 import io
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from uuid import UUID
-from unittest.mock import patch
+from uuid import UUID, uuid4
+from unittest.mock import Mock, patch
 
 from opena2a.daemon.events import DetectionRules, detect_events
 from opena2a.daemon.orca import Recipient, RuntimeSnapshot, Session
@@ -116,7 +117,7 @@ class DeliveryTests(unittest.TestCase):
         from opena2a.daemon.service import load_daemon_config
 
         config = self.root / 'daemon.toml'
-        config.write_text('human_channel = "feishu"\n')
+        config.write_text('human_channel = "feishu"\ntransport = "webhook"\n')
         config.chmod(0o600)
         url = 'https://bot.invalid/fixture-webhook'
         secret = 'fixture-signing-value'
@@ -131,7 +132,8 @@ class DeliveryTests(unittest.TestCase):
             for response in responses:
                 response.status = 200
             partner.getresponse.side_effect = responses
-            channel = HumanChannel(self.root, mode=load_daemon_config(config).human_channel)
+            settings = load_daemon_config(config)
+            channel = HumanChannel(self.root, mode=settings.human_channel, transport=settings.transport)
             transport = OrcaTransport(snapshot, channel)
             result = advance_delivery(self.conn, event, (), now=START, transport=transport, notify_only=True)
             self.assertEqual(result.codes, ('recorded',))
@@ -205,6 +207,111 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(partner.request.call_count, 1)
             self.assertEqual(set(json.loads(partner.request.call_args.args[2])), {'msg_type', 'content'})
         self.assertEqual(channel.latest_summary()['type'], 'daily_summary')
+
+    def test_lark_cli_uses_private_recipient_and_receipts(self):
+        from opena2a.daemon.delivery import HumanChannel, OrcaTransport, advance_delivery
+        from opena2a.daemon.service import _daily_summary
+
+        recipient, message_id, token = (prefix + uuid4().hex for prefix in ('ou_', 'om_', 'fixture-token-'))
+        secrets = self.root / 'secrets.env'
+        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n')
+        secrets.chmod(0o600)
+        event = replace(self.event, severity='human')
+        snapshot = RuntimeSnapshot('active', True, SCOPE, ())
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root), FEISHU_USER_OPEN_ID='ignored'),
+              patch('opena2a.runner.subprocess.Popen') as popen,
+              patch('http.client.HTTPSConnection', side_effect=AssertionError('unexpected webhook')),
+              redirect_stdout(output), redirect_stderr(errors)):
+            process = popen.return_value.__enter__.return_value
+            process.returncode = 0
+            process.communicate.return_value = (json.dumps(dict(
+                ok=True, identity='bot', data={'message_id': message_id, 'sender': {'id': recipient}}, token=token,
+            )), None)
+            channel = HumanChannel(self.root, mode='feishu', transport='lark-cli')
+            transport = OrcaTransport(snapshot, channel)
+            self.assertEqual(advance_delivery(self.conn, event, (), now=START, transport=transport,
+                                              notify_only=True).codes, ('recorded',))
+            receipt = self.conn.execute('SELECT receipt_id FROM daemon_deliveries WHERE event_id = ?',
+                                        (event.id,)).fetchone()[0]
+            argv, options = popen.call_args.args[0], popen.call_args.kwargs
+            self.assertTrue(argv == [
+                'lark-cli', 'im', '+messages-send', '--as', 'bot', '--user-id', recipient,
+                '--text', f'<session> {event.code} {receipt}\nopena2a daemon --ack {receipt}',
+                '--idempotency-key', receipt,
+            ], 'unexpected direct-message invocation')
+            self.assertEqual(options['stdin'], subprocess.DEVNULL)
+            self.assertEqual(options['stderr'], subprocess.DEVNULL)
+            self.assertEqual(options['stdout'], subprocess.PIPE)
+            self.assertAlmostEqual(process.communicate.call_args.kwargs['timeout'], 60, delta=1)
+            self.assertFalse(channel.path.exists())
+            self.assertEqual(self.ack(receipt, START).status, 'acknowledged')
+
+            self.assertEqual(_daily_summary(self.conn, channel, START), 'recorded')
+            summary_argv = popen.call_args.args[0]
+            self.assertTrue(summary_argv[-4:-1] == [
+                '--text', 'daily_summary automatic_completed=0 ongoing_failures=0 human_required=0',
+                '--idempotency-key',
+            ], 'unexpected summary invocation')
+            self.assertRegex(summary_argv[-1], r'^receipt_[a-f0-9]{32}$')
+            self.assertNotEqual(summary_argv[-1], receipt)
+            self.assertEqual(_daily_summary(self.conn, channel, AFTER_15), 'recorded')
+            self.assertEqual(popen.call_count, 2)
+        self.assertEqual(channel.latest_summary()['type'], 'daily_summary')
+        public = '\n'.join((output.getvalue(), errors.getvalue(), channel.path.read_text(), *self.conn.iterdump()))
+        for private in (recipient, token, message_id, ' '.join(argv), ' '.join(summary_argv)):
+            self.assertTrue(private not in public, 'send details leaked')
+
+    def test_lark_cli_failures_warn_and_fall_back_without_private_details(self):
+        from opena2a.daemon.delivery import HumanChannel
+        from opena2a.runner import CommandError
+
+        recipient, message_id, token = (prefix + uuid4().hex for prefix in ('ou_', 'om_', 'fixture-token-'))
+        secrets = self.root / 'secrets.env'
+        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n')
+        secrets.chmod(0o600)
+        error_text = f'{recipient} {token} {message_id}'
+        responses = (
+            CommandError(f'timeout {error_text}'),
+            f'malformed output {error_text}',
+            json.dumps({'ok': False, 'data': {'message_id': message_id}, 'error': error_text}),
+            json.dumps({'ok': 1, 'data': {'message_id': message_id}}),
+            json.dumps({'ok': True, 'data': {'message_id': ''}, 'extra': error_text}),
+            json.dumps({'ok': True, 'data': [], 'extra': error_text}),
+            json.dumps({'ok': True, 'data': {}, 'extra': error_text}),
+        )
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root), FEISHU_USER_OPEN_ID=recipient),
+              patch('opena2a.runner.subprocess.Popen', side_effect=AssertionError('unexpected real subprocess')),
+              patch('http.client.HTTPSConnection', side_effect=AssertionError('unexpected webhook')),
+              redirect_stdout(output), redirect_stderr(errors),
+              self.assertLogs('opena2a.daemon.delivery', level='WARNING') as captured):
+            for index, response in enumerate(responses):
+                with self.subTest(case=index):
+                    event = replace(self.event, id=f'evt_{index:032x}')
+                    receipt = f'receipt_{index:032x}'
+                    runner = Mock(side_effect=response) if isinstance(response, Exception) else Mock(return_value=response)
+                    channel = HumanChannel(self.root, mode='feishu', transport='lark-cli', runner=runner)
+                    try:
+                        status = channel.notify(event, START, receipt=receipt)
+                    except (CommandError, ValueError) as error:
+                        raise self.failureException(f'unsanitized {type(error).__name__} escaped delivery') from None
+                    self.assertEqual(status, 'human_channel_feishu_failed')
+                    self.assertEqual(runner.call_count, 1)
+            secrets.unlink()
+            runner = Mock(side_effect=AssertionError('unexpected CLI'))
+            channel = HumanChannel(self.root, mode='feishu', transport='lark-cli', runner=runner)
+            self.assertEqual(channel.notify(self.event, START, receipt='receipt_' + 'f' * 32),
+                             'human_channel_feishu_failed')
+            self.assertEqual(runner.call_count, 0)
+        warnings = [record.getMessage() for record in captured.records]
+        self.assertTrue(warnings == ['human_channel_feishu_failed'] * (len(responses) + 1), 'unexpected warning')
+        fallback = channel.path.read_text()
+        self.assertEqual(len(fallback.splitlines()), len(responses) + 1)
+        self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
+        public = '\n'.join((output.getvalue(), errors.getvalue(), fallback, *captured.output))
+        for private in (recipient, token, message_id, '--user-id'):
+            self.assertTrue(private not in public, 'send details leaked')
 
     def test_human_file_channel_is_configurable_private_and_idempotent(self):
         from opena2a.daemon.delivery import HumanChannel

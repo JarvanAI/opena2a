@@ -92,6 +92,7 @@ class DaemonConfig:
     human_channel: str | None = None
     a2aops: bool = False
     account_authorizations: tuple[tuple[str, str, str], ...] = ()
+    transport: str = 'webhook'
 
 
 @dataclass(frozen=True)
@@ -138,15 +139,16 @@ def load_daemon_config(path=None) -> DaemonConfig:
     except (OSError, ValueError, RecursionError):
         raise DaemonError('config_invalid') from None
     if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel', 'a2aops',
-                      'account_authorizations'}:
+                      'account_authorizations', 'transport'}:
         raise DaemonError('config_invalid')
     environment = values.get('orca_environment', 'local')
     runtime_id = values.get('runtime_id')
     human = values.get('human_channel')
+    transport = values.get('transport', 'webhook')
     a2aops = values.get('a2aops', False)
     if (not isinstance(environment, str) or not environment.strip() or '\x00' in environment or len(environment) > 256
             or runtime_id is not None and not _identifier(runtime_id) or human not in (None, 'auto', 'file', 'feishu')
-            or type(a2aops) is not bool):
+            or transport not in ('webhook', 'lark-cli') or type(a2aops) is not bool):
         raise DaemonError('config_invalid')
     recipients = []
     names, mailboxes = set(), set()
@@ -187,7 +189,7 @@ def load_daemon_config(path=None) -> DaemonConfig:
             raise DaemonError('config_invalid')
         authorizations[event_id, operation] = decision
     return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human, a2aops,
-                        tuple((*pair, decision) for pair, decision in authorizations.items()))
+                        tuple((*pair, decision) for pair, decision in authorizations.items()), transport=transport)
 
 
 @contextmanager
@@ -664,7 +666,8 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         registry = RegistryConfig(config.directory, config.environment, config.runtime_id, _service_secret(root),
                                   config.recipients)
         state = {'mode': mode, 'degraded': list(initial_codes)}
-        summary_channel = HumanChannel(root, mode=config.human_channel or 'file', runner=managed)
+        summary_channel = HumanChannel(root, mode=config.human_channel or 'file', transport=config.transport,
+                                       runner=managed)
         if not dry_run:
             for event_id, operation, decision in config.account_authorizations:
                 if record_account_authorization(conn, event_id, operation, decision, clock()) == 'approval_invalid':
