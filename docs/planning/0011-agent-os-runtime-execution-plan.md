@@ -2084,3 +2084,95 @@ P5 接入五本操作手册、一个由服务托管的 DSH 持久会话和三个
 - 盘点跳过范围外的已识别隔离 HOME，对范围内会话保留 Orca 与进程绑定核验，前台子进程占用时等待。人工恢复允许在原 tab、HOME、目录及对话内采用已核验的模型，自动发送的恢复命令过滤控制字符。
 - 补齐 Skill 中的过期横幅、隔离会话退出顺序和草稿证据。终端续跑在认领前核对能力，读屏兼查折叠粘贴标记，退场区分 PID 重用，账号验证区分额度探针失败并兼容基础模型名。
 - 回归测试使用替身和临时状态文件，覆盖缺失终端绑定、撤销授权、路由回滚失败，以及写回、退场、回滚和解除暂停的完整流程。
+
+## 三十五、P6 迁 AH、会话搬迁与 rootorc 交接：全局约束
+
+P6 交付共享的只读会话层、兼容 AH 的四个交接命令、Claude Code 同会话搬迁，以及 rootorc 额度预警、备份和接管。依赖 P4 的观测和投递、P5 的手册和批准机制。搬迁保留同一会话及原生恢复能力。交接由继任会话读交接说明和原会话此后公开的对话，可以跨 Agent。范围见 0010 §5.3、§10.5、§10.7。[JAR-31](https://linear.app/jarvanai/issue/JAR-31) · [JAR-38](https://linear.app/jarvanai/issue/JAR-38) · [JAR-49](https://linear.app/jarvanai/issue/JAR-49)
+
+- 搬迁须由操作者为每次迁移显式发起，且在写操作前取得 D36 的当前计划批准。D24 的常规投递规则覆盖 Human 自开的 tab 和 rootorc 终端。JAR-49 的唯一输入例外是向已核验的被搬迁 Agent 提交一次 `/exit`。a2aops 在搬迁中只上报。启动用 Orca 新建 tab 的入口，目录信任交操作者处理。
+- D36 允许 Registry 内任一已核验的 rootorc 批准。缺 rootorc 批准时，从同一可信 Orca 终端问 Human 一次，收到明确的自然语言同意即可提交。批准覆盖当前计划及其中列出的回滚动作。写前复核，撤销后只允许既定回滚，范围变化时生成新计划。
+- 真实账号名、邮箱、会话内容和会话 ID 限于仓库外的本地数据。会话原文、恢复参数和备份受文件权限保护。通知和公共回执限固定状态码、占位符与事件引用。仓库夹具全部合成。
+
+## 三十六、P6 Review Focus
+
+1. **AH 兼容与来源**。安装后的旧命令复用同一实现。确认搜索退路、公开对话裁剪和原生恢复所用证据各自满足既有契约。迁入前检查来源、许可声明和夹具。
+2. **搬迁写入边界**。用真实版本确认空闲、进程身份、会话 ID 和目标 worktree 的判据。审查批准与撤销、单次退出、退出落盘后的备份、同名文件保护、崩溃后重查、绑定回读及旧 tab 的关闭条件。
+3. **额度与接管**。核对 Claude 额度窗口、独立的会话归属证据、同订阅多 rootorc 的分配和暂停账号的排除。验证接管后 Run、Registry 名字与任务归属一致，且旧协调者失去消费权。
+4. **失败可恢复**。覆盖 Orca 回执未知、Registry 冲突、信任提示和备份启动失败。对有歧义的写入先读回再重试，让事件与私有恢复记录能定位当前阶段。
+
+## 三十七、P6 文件结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `opena2a/sessions/` | AH 的五个读取适配器、统一会话事件和只读搬迁适配契约 |
+| `opena2a/handoff/`、`opena2a/__main__.py`、`pyproject.toml` | 四项交接能力、兼容入口、共享实现与安装清单 |
+| `opena2a/cli_session.py`、`opena2a/ops/session_relocate.py` | 搬迁命令、计划、执行和恢复 |
+| `opena2a/ops/rootorc_handoff.py`、`opena2a/daemon/`、`opena2a/quota/` | 备份选择及接管、事件与投递、Claude 额度及归属证据 |
+| `opena2a/data/playbooks/`、`skills/opena2a/SKILL.md` | 手册索引、版本范围、使用流程及人工接续 |
+
+## 三十八、P6 任务
+
+### 任务 47　固定 AH 迁移基线（JAR-31）
+
+- **第一步由 rootorc 决定后执行（D37）**。先在 AH 提交 `SKILL.md` 和 `references/continuation-reading.md`，将 `*.egg-info/` 加入 AH 的 `.gitignore`，生成物仅留本机。提交后用该 SHA 作为迁移基线。
+- **实施**。清点五个 adapter、四个命令及别名、格式、退出码与依赖。核对两仓库的许可声明，为复制的 AH 文件保留适用的许可和来源记录。真实 benchmark、实机测试数据及打包生成物留在源仓库或私有位置。把兼容基线落实成仅使用合成输入的测试。
+- **测试**。`test_ah_migration_baseline` 对照基线记录验证五家输入、四个命令的代表性输出和错误路径，且提交清单没有真实会话或打包生成物。
+
+### 任务 48　共享会话读取与搬迁适配契约（JAR-31、JAR-49）
+
+- **接口**。在 `opena2a/sessions/` 迁入 Claude Code、Codex、Antigravity、Cursor、Grok 的定位和解析，保留 provider 别名、显式文件和会话目录入口，产出按适配器契约排序的统一回合。搬迁用独立的精确定位，返回主文件、需搬移或原地保留的关联文件、原生恢复参数和验证所需证据，或返回需交接。路径与参数仅限本地执行器内部。
+- **实施**。兼容读取可保留 AH 的历史回退。搬迁要求源 worktree、实际配置目录、进程和会话 ID 唯一对应，模糊匹配、历史索引和解析结果仅可用于读取。Claude 实现搬迁适配。后续按 Codex → agy → grok → cursor-agent → DSH 的顺序，在隔离 worktree 实测跨目录同 ID 恢复；不能恢复就走交接。DSH 的读取适配留给后续阶段。
+- **测试**。`test_session_adapters_normalize_five_providers` 检查格式、顺序、别名及读前后文件一致；`test_relocate_requires_exact_session` 覆盖重名、历史回退、定制配置目录和不支持的适配器。
+
+### 任务 49　交接命令与安装兼容（JAR-31）
+
+- **接口**。`opena2a handoff {handoff,continue,distill,search}` 与旧命令 `session-handoff`、`session-continue`、`session-distill`、`session-search` 使用同一实现，保留已有参数、输出格式和返回码。通用旧入口的安装交接见 D38。
+- **实施**。迁移 AH 的交接 envelope、蒸馏和搜索实现。沿用 agentsview 优先及 embedded FTS5 退路和显式引擎选择。默认索引置于有权限保护的私有数据目录，保留显式 `--db`。移植 AH continuation 阅读约定，保留公开用户消息与回复，长输出用私有缓存按页读取并核对覆盖范围。接管读取从交接锚点后开始，按原会话 provider 选 reader，AO 支持时沿用其分支感知读取。
+- **测试**。`test_handoff_legacy_commands_match` 对照旧命令和新入口的成功、错误及退出码；`test_continue_public_dialogue_and_checkpoint` 覆盖锚点后公开对话、分页和内部内容过滤；`test_search_fallback_keeps_private_index` 覆盖 agentsview 不可用、显式引擎和索引位置。用安装后的 wheel 验证入口。
+
+### 任务 50　Claude 搬迁预检与批准（JAR-49，分期 2）
+
+- **接口**。`opena2a session relocate --terminal <handle> --to <worktree> [--dry-run]`。预览列出脱敏文件类别、Orca 操作、源与目标归属以及验证和回滚项。应用模式出具计划 ID，按 D36 经同一可信通道确认或撤销。
+- **实施**。在 `opena2a/data/playbooks` 注册 `P-session-relocate`，以手动手册为步骤依据，并用已实测版本设置范围。复用 P5 的 Runtime、进程归属、空闲与输入框检查。核对源和目标不同且属当前 Runtime、源 tab 独占、Claude 已空闲且无活跃工具、后台任务、草稿或待确认。计划绑定会话、终端进程身份、启动参数、目标、文件冲突和 Run/Registry 原绑定。遇未知状态转人工处置并重做预检。[Claude 手动手册](../playbooks/P-session-relocate-claude.md)
+- **测试**。`test_relocate_dry_run_and_busy_session_are_read_only` 断言预览、忙碌、版本不符、重名和状态未知时写入次数为零；`test_relocate_approval_is_bound_to_plan` 覆盖任一核验 rootorc、Human 明确同意、未批准、撤销、换绑和过期。
+
+### 任务 51　执行、验证与回滚 Claude 搬迁（JAR-49，分期 2）
+
+- **实施**。锁定该会话和目标。先备份，再经授权提交一次 `/exit`，核对旧进程确已退出且末尾已落盘，更新备份后移走 JSONL。按会话 ID 索引的 `file-history`、`session-env` 留原位，保持历史索引。将项目 memory 中目标缺少的文件合入目标，同名保留目标并报告冲突。
+- **验证与恢复**。在目标 Orca 新 tab 用 Claude 原生 `--resume` 和原模型、权限、effort 恢复。用新进程的会话记录、目录和可读上下文验证同一会话。对原 Run coordinator 按 Orca 支持的方式从新协调终端运行 `run-use`，沿现有 A-O Registry 路径以原名更新句柄和 worktree，回读两者后才关闭旧 tab。若某步失败，先确认试开的进程已退出，再恢复 JSONL、撤销本次新增的 memory 文件，并按读回结果恢复原绑定，在旧 tab 由操作者恢复原会话。写结果未知时保留恢复记录和备份，重读双方状态后再继续或回滚。
+- **测试**。`test_claude_relocate_preserves_session_and_memory` 核对退出后新增记录、同 ID、原 argv、保留目录及同名 memory；`test_relocate_failure_keeps_old_tab_and_restores_files` 在移动、恢复、Run/Registry 回读及重启边界注入失败，断言无重复退出、无覆盖和无提前关 tab。
+
+### 任务 52　Claude 额度预警与每个 rootorc 的备份（JAR-38）
+
+- **额度事实**。已用本机 `orca account list --json` 的脱敏投影核验 `rateLimits.claude` 当前有 `status=ok`、`updatedAt`、`session` 与 `weekly`，两窗有 `usedPercent` 和 `resetsAt`。P2 的 `quota/orca.py` 已映射到 `default` 池的 5h 和 weekly。本机私有配置只有一个跟踪中的 Claude 项，SQLite 中两窗来源均为 Orca，检查时缓存已过期。复用 P2 定时采集和新鲜度判定。现有 `latest_active` 只含 Codex、agy、Grok，Claude 的单账号归集要结合该 Runtime 和 rootorc 启动归属才能用于自动触发（D39）。
+- **触发与选择**。按 Registry 的 rootorc 身份建事件并核对其当前 Run，新鲜的 Claude 5h 已用 ≥90% 或周已用 ≥95% 即启动获批的备份流程。共用订阅可同时触发，每个 rootorc 单独保留一份备份，双窗连续触发、服务重启和并发轮询合并到同一次尝试。沿用 daemon 事件、投递阶梯、回执和操作认领。证据不足时向 rootorc 请求核对。
+- **启动**。按 agy Opus 5.5（仅 Ultra）、agy Carbon high、agy Hydrogen xhigh、Codex Astra 顺序检查已核验的模型、额度池和本地独立启动条件。复用 P3 的 `R-account-paused`、`paused_until` 和可用额度判据，在出计划和真正启动时都检查。当前用于 Opus 5.5 的 Ultra 路由暂停至 11-26，直接由私有配置生效。遇池将尽或容量不足时按序向下，为各 rootorc 独立分配（D42）。agy 经 `opena2a agy-launch` 和 `P-agyw-launch` 启动隔离 profile，Codex 用已核验的 Orca 启动方式。为可接管同一 Run 的备份创建独立新 tab，启动确认后由原 rootorc 写入私有交接。
+- **测试**。`test_claude_backup_thresholds_require_fresh_attribution` 覆盖等于阈值、各窗独立触发、陈旧或重置后数据、订阅归属不明；`test_backup_routes_skip_paused_and_exhausted_pools` 覆盖 Ultra 限制、暂停日期边界、池将尽和多 rootorc 分配；`test_backup_start_is_once_per_rootorc` 覆盖双窗、并发、未知创建回执和服务重启。
+
+### 任务 53　交接后接管同一 Run（JAR-38）
+
+- **接口与流程**。备份就绪后原 rootorc 用 `handoff` 留下任务状态、已决定事项、未完成事项和精确阅读锚点，事件只引用私有交接记录。确认原 rootorc 撞限后，备份先读交接和锚点后的公开对话；锚点或原会话不可核验时交 rootorc 复核。处置按 `P-rootorc-handoff` 及获批计划执行。
+- **绑定**。备份从自己的已核验终端使用 `orca orchestration run-use --id <run> --from <handle>` 接管原 Run。Orca 禁止所属或祖先 Run 的 worker 执行接管，启动阶段即验证备份具备独立协调资格。保留既有 Task、Dispatch 及邮箱，读回新 coordinator 后让 A-O Registry 原名改指备份并核对原绑定已失效。若 Orca 成功而 Registry 写入失败，先核对两边的当前绑定和请求回执。仅在归属仍与本次计划吻合时按获批路径恢复，否则停在冲突状态交给 rootorc。
+- **通知**。使用 P4 的 Run 邮件和 Human 通道记录就绪、接管和失败。D24 保护既有终端。原 Claude 额度恢复后由现任备份继续协调，下一次更替走正常交接。
+- **测试**。`test_rootorc_takeover_preserves_run_tasks_and_name` 检查阅读锚点、同 Run、既有 Task 和 Dispatch、旧协调者失效；`test_takeover_is_fenced_and_never_returns_on_reset` 覆盖权限拒绝、Run 已被其他人接管、Registry 冲突、重试、账户重置后保持现任。
+
+## 三十九、P6 取舍与验收
+
+- 共用会话定位和标准化，写操作放进有版本范围的手册与操作模块。保持正常协调角色优先走 Claude，备份路由仅用于 JAR-38。配额准备和协调者变更必须有各自的可读证据。
+- 首轮验收用合成 Claude 会话和隔离 worktree，走真实 Orca 的迁移成功和回滚。用合成额度触发一组共享订阅的备份，至少复核一个隔离 Run 的交接、接管、Registry 回读和额度恢复后继续协调。真实版本按获准目标环境现场复核。计划审查完成后按任务提交，运行 `python3 -m unittest discover -s tests`、`python3 tests/check_package.py` 和 `python3 scripts/privacy_scan.py --all`。实机记录只存私有脱敏结果。
+
+## 四十、P6 留给 rootorc 的决定
+
+| 决定 | 选项 | 推荐 |
+| --- | --- | --- |
+| D37 AH 基线提交 | A. rootorc 先在 AH 提交待迁文档与忽略规则，再固定 SHA。B. 将本地未提交内容整合到 OpenA2A 的迁移提交。 | A。可独立复核来源，生成物由 AH 的忽略规则处理。 |
+| D38 同名命令的安装交接 | A. 四个 `session-*` 保持兼容，AH 退役时交接通用 `session`、`handoff`、`agent-handoff` 入口。B. 第一版同时安装所有旧入口。 | A。先在独立环境验收四个入口，再核对卸载 AH 和安装 OpenA2A 的顺序，确保脚本最终指向 OpenA2A。 |
+| D39 Claude 会话绑定额度 | A. 复用 Orca，只对已经证实共享同一订阅的单账号配置自动触发。B. 先扩 P2 的 Orca 账号身份关联，支持多登录和不同 profile。 | A。现有来源已有两窗读数，单订阅可先验收。遇映射不明就保留人工预警。 |
+| D40 自动备份的批准时机 | A. 撞限前批准按 rootorc 绑定的具体计划，服务在条件达成时自动拉起并依获批步骤接管。B. 阈值到达后再由 rootorc 或 Human 批准。 | A。沿用 D36 的计划范围和撤销，给原 rootorc 留出写交接的时间。计划变化时重新批准。 |
+| D41 Run 与 Registry 的中间状态 | A. 先核对 Registry 可绑定，转 Run 后更新 Registry，部分失败按两边实际归属恢复。B. 先改 Registry 再绑定 Run。 | A。新 Registry 指向发布时，新协调者已能接收既有 Run 的工作。 |
+| D42 备用池将尽的判据 | A. 用 P3 新鲜容量和耗尽预测形成下切依据。B. 为备用池另定固定百分比。 | A。利用不同池和窗口已有的余量证据，用合成多 rootorc 分配测试固定下切行为。 |
+
+## 四十一、仅需 Human 决定的事项
+
+1. 隔离验收通过后，是否允许对正在使用的 rootorc 会话做一次 dogfood。若允许，由 Human 指定项目和维护时段。建议先验收隔离 Run 和临时 worktree。
+2. 若备份尚未完成账号登录、服务条款、数据使用或目录信任选项，由 Human 在目标 profile 的初次设置中作答。建议先完成要用于首跑的 profile，避免在备份流程中途等待。
