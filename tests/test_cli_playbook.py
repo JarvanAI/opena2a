@@ -21,6 +21,14 @@ class PackagedPlaybookTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), '')
         self.assertIsInstance(json.loads(out.getvalue())['playbooks'], list)
 
+    def test_agy_global_handbook_records_each_pending_experiment(self):
+        resource = Path(__file__).parents[1] / 'opena2a/data/playbooks/P-agy-global-switch.md'
+        self.assertTrue(resource.is_file())
+        body = resource.read_text(encoding='utf-8')
+        for heading in ('Experiment 1', 'Experiment 2', 'Experiment 3', 'Experiment 4', 'One-hour observation'):
+            self.assertIn(heading, body)
+        self.assertIn('All five checks remain pending', body)
+
     @staticmethod
     def run_cli():
         try:
