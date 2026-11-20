@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "data": {
+    "accounts": [
+      {
+        "id": "fixture-agy-id", "alias": "fixture-agy-a", "active": true,
+        "updated_at": "2026-09-09T10:00:00Z",
+        "groups": [
+          {"name": "Gemini Models", "buckets": [
+            {"window": "5h", "remaining_percent": 40, "reset_time": "2026-09-09T18:00:00+08:00"},
+            {"window": "weekly", "remaining_fraction": 0.7, "reset_time": null}
+          ]}
+        ]
+      },
+      {"alias": "fixture-agy-b", "active": false, "usage_error": "forbidden"},
+      {"alias": "fixture-agy-unconfigured", "active": false}
+    ]
+  }
+}

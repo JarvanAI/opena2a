@@ -1,0 +1,10 @@
+{
+  "activeAccountId": "fixture-grok-id",
+  "quotas": {
+    "fixture-grok-id": {
+      "periodType": "USAGE_PERIOD_TYPE_WEEKLY",
+      "usedPercent": 15,
+      "resetAt": "2026-09-09T20:30:00Z"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{"timestamp":"2026-09-09T09:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","primary":{"used_percent":25,"window_minutes":300,"resets_at":null}}}}
+malformed
+{"timestamp":"2026-09-09T10:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","primary":{"used_percent":30,"window_minutes":300,"resets_at":null},"secondary":{"used_percent":15,"window_minutes":10080,"resets_at":3600}}}}
+{"timestamp":"2026-09-09T10:01:00Z","type":"event_msg","payload":{"type":"not_a_token_event","rate_limits":{}}}
+{"timestamp":"invalid","type":"event_msg","payload":{"type":"token_count","rate_limits":{}}}
