@@ -1,5 +1,5 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
-from datetime import timedelta
+from datetime import datetime, timedelta
 import io
 import json
 import os
@@ -57,6 +57,54 @@ class CliQuotaTests(unittest.TestCase):
             code, out, err = self.invoke('show', '--cached', '--json')
         self.assertEqual((code, err), (0, ''))
         self.assertEqual([r['status'] for r in json.loads(out)['rows']], ['no_data', 'no_data'])
+
+    def test_show_marks_paused_rows_until_local_date(self):
+        self.write_accounts(
+            '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\npaused_until = "2030-01-02"\n'
+            '[[account]]\nid = "<agy-b>"\nagent = "antigravity"\n'
+        )
+        before = datetime(2030, 1, 1, 23, 59).astimezone()
+        at = format_utc(before - timedelta(minutes=30))
+        with closing(open_db()) as conn, conn:
+            run = conn.execute('INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, 1)',
+                               ('agy-auth', at)).lastrowid
+            conn.execute('INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                         (run, '<agy-a>', 'antigravity', 'gemini', 'weekly', 50, None, at))
+        warning = 'account_paused:<agy-a>'
+        with patch('opena2a.cli_quota.utc_now', return_value=utc_now(before)):
+            code, out, err = self.invoke('show', '--cached', '--json')
+            self.assertEqual((code, err), (0, ''))
+            payload = json.loads(out)
+            paused, other = payload['rows']
+            self.assertEqual(paused['flags'], ['stale', 'paused'])
+            self.assertEqual(other['flags'], [])
+            self.assertEqual(payload['warnings'], [warning])
+            code, out, err = self.invoke('show', '--cached')
+            self.assertEqual((code, err), (0, f'warning: {warning}\n'))
+            self.assertIn('stale,paused', out)
+
+        resumed = datetime(2030, 1, 2).astimezone()
+        with patch('opena2a.cli_quota.utc_now', return_value=utc_now(resumed)):
+            code, out, err = self.invoke('show', '--cached', '--json')
+        self.assertEqual((code, err), (0, ''))
+        payload = json.loads(out)
+        self.assertEqual(payload['rows'][0]['flags'], ['stale'])
+        self.assertEqual(payload['warnings'], [])
+
+    def test_invalid_paused_until_rejected(self):
+        for value in ('"fixture@example.com"', '"2030-02-30"', '"20300102"', '"2030-W01-3"', '2030-01-02', '7'):
+            with self.subTest(value=value):
+                self.write_accounts(
+                    '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\n'
+                    '[[account]]\nid = "<agy-b>"\nagent = "antigravity"\n'
+                    f'paused_until = {value}\n'
+                )
+                for args in (('quota', 'show', '--cached'), ('recommend', '--role', 'suborc', '--task', 'design')):
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        code = main(list(args))
+                    self.assertEqual((code, out.getvalue(), err.getvalue()),
+                                     (2, '', 'accounts_invalid_paused_until (account entry 2)\n'))
 
     def test_show_refreshes_when_stale(self):
         now = utc_now()

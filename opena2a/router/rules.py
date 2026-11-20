@@ -23,7 +23,7 @@ TIERS = ('low', 'medium', 'high', 'frontier')
 _RULE_IDS = frozenset({
     'R-rootorc-claude', 'R-daily-medium', 'R-super-pool', 'R-specialty',
     'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-subscription-expiry',
-    'R-pool-capacity', 'R-quota-posture',
+    'R-account-paused', 'R-pool-capacity', 'R-quota-posture',
     'R-active-account', 'R-catalog-availability', 'R-pareto-knee', 'R-launch',
 })
 _ADVICE_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}')

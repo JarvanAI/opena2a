@@ -42,6 +42,9 @@ def _clock() -> tuple[str, date]:
 
 
 def print_route_error(error: Exception) -> int:
+    if isinstance(error, AccountError) and error.code == 'invalid_paused_until':
+        print(error.cli_message(), file=sys.stderr)
+        return 2
     for error_type, prefix in ((AccountError, 'accounts_'), (LabelError, 'labels_'), (MappingError, 'mapping_'),
                                (StoreError, 'store_'), (RouteRulesError, ''), (ReportError, '')):
         if isinstance(error, error_type):
@@ -99,7 +102,8 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
         _print_candidate(candidate, 'Fallback')
     for row in payload['excluded']:
         keys = ' '.join(row[key] for key in ('agent', 'account', 'model', 'effort') if row[key])
-        print(f"Excluded {keys} [{row['rule']}, {row['fact']}]")
+        until = f" until {row['paused_until']}" if 'paused_until' in row else ''
+        print(f"Excluded {keys} [{row['rule']}, {row['fact']}{until}]")
     for warning in payload['warnings']:
         print(f'Warning {warning}')
 

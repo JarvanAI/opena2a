@@ -18,6 +18,7 @@ agy_account = "<agy-auth alias or id>"
 # Optional isolated agy HOME name, separate from the agy-auth identity.
 # agyw_profile = "<agyw-profile>"
 # reserved_pools = ["gemini"]  # Prefer other pools in the same capacity group.
+# paused_until = "2030-01-02"  # Resume recommendations on this local date.
 
 [[account]]
 id = "<grok-main>"
