@@ -264,6 +264,16 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM decisions NATURAL JOIN outcomes').fetchone()[0], 1)
             self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_migration_6_appends_daemon_events_and_deliveries(self):
+        with patch.object(store_mod, 'MIGRATIONS', MIGRATIONS[:5]):
+            with contextlib.closing(open_db()) as conn:
+                self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 5)
+        with contextlib.closing(open_db()) as conn:
+            self.assertGreaterEqual(conn.execute('PRAGMA user_version').fetchone()[0], 6)
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue({'daemon_events', 'daemon_deliveries', 'daemon_session_health'} <= tables)
+            self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
+
 
 if __name__ == '__main__':
     unittest.main()

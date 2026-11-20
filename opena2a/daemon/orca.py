@@ -16,8 +16,15 @@ from ..timeutil import format_utc
 
 _AGENT = re.compile(r'[a-z][a-z0-9-]{0,31}')
 _HANDLE = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}')
+_CONFIRMATION = {
+    'trust_wait': re.compile(r'Do you trust the files in this folder\?'),
+    'external_read_wait': re.compile(r'Allow reading files outside the workspace\?'),
+    'command_wait': re.compile(r'Do you want to run this command\?'),
+}
+_AUTH = re.compile(r'Authentication failed\. Please (?:log|sign) in again\.')
 _MARKERS = {
     'antigravity': {
+        'agy_unauthorized': re.compile(r'(?:Error: )?401 Unauthorized(?: from https://cloudcode-pa\.googleapis\.com(?:/[^\s]+)?)?'),
         'agy_quota_limit': re.compile(r'Individual quota reached[.!]?\s+Resets in\s+[0-9]+[hmds](?:\s+[0-9]+[hmds])*[.!]?'),
     },
 }
@@ -78,6 +85,7 @@ class Session:
     last_progress_at: str | None = None
     state: str | None = None
     absent: bool = False
+    expected: bool = False
 
 
 @dataclass(frozen=True)
@@ -289,7 +297,13 @@ def _mail(reader, run):
 
 def match_screen(agent, lines, *, waiting=None, stopped=False):
     """Match whole lines for the applicable Agent and current turn."""
-    patterns = _MARKERS.get(agent, {})
+    patterns = dict(_MARKERS.get(agent, {}))
+    if not stopped:
+        patterns.pop('agy_quota_limit', None)
+    if agent in ('antigravity', 'claude', 'codex', 'cursor', 'grok'):
+        patterns['authentication_failed'] = _AUTH
+    if waiting is not False and not stopped and agent in ('antigravity', 'claude', 'codex', 'cursor'):
+        patterns.update(_CONFIRMATION)
     return tuple(code for code, pattern in patterns.items()
                  if any(pattern.fullmatch(line.strip()) for line in lines))
 
@@ -306,7 +320,7 @@ def _read_markers(reader, endpoint, started_at, *, stopped):
         screen = _object(reader.query(*args, '--cursor', str(cursor), *limits).get('terminal'))
         if screen.get('source') != 'stream' or screen.get('limited') is True:
             return (), False
-    elif screen.get('source') != 'screen':
+    elif screen.get('source') != 'screen' or screen.get('limited') is True:
         return (), False
     lines = screen.get('tail')
     if (screen.get('handle') != endpoint.handle or screen.get('truncated') is not False
@@ -408,19 +422,22 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes):
     state = state if state in ('start_unknown', 'turn_start_unobserved', 'running', 'idle', 'stalled') else None
     markers, screen_known = (), False
     if not done and endpoint is not None and (stopped or state in ('start_unknown', 'turn_start_unobserved')
-                                              or _wait(observed) is True):
+                                              or _wait(observed) is True
+                                              or (endpoint.agent in _MARKERS and state == 'running')):
         markers, screen_known = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
         if not screen_known:
             codes.add('orca_screen_incomplete')
     stop = stopped[0]['stopReason'] if stopped and mail_complete and not done else None
     if endpoint is not None and endpoint.home is None:
         codes.add('account_home_unknown')
+    registered = owner is not None and endpoint is not None
     return Session(
         reader.key('dispatch', run, dispatch, incarnation), endpoint.agent if endpoint else None,
         owner=owner.key if owner else None, home=endpoint.home if endpoint else None,
         pools=endpoint.pools if endpoint else (), scope=reader.key('runtime'), live=live,
         stop_reason=stop, done=done, markers=markers, screen_known=screen_known, waiting=_wait(observed),
         started_at=started_at, last_progress_at=endpoint.last_output_at if endpoint else None, state=state,
+        expected=registered and live is True,
     ), endpoint
 
 
@@ -510,6 +527,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 owner=endpoint_owners.get(endpoint.handle), home=endpoint.home, pools=endpoint.pools,
                 scope=reader.key('runtime'), live=endpoint.connected, waiting=endpoint.waiting,
                 last_progress_at=endpoint.last_output_at,
+                expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
             ))
         reader.fence()
     except CommandError as error:
@@ -533,6 +551,7 @@ def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]
         return ()
     if event.scope == 'session':
         keys = {session.owner for session in snapshot.sessions if session.key == event.scope_key}
+        keys.add(getattr(event, 'owner', None))
     elif event.scope == 'account':
         active = active_accounts.get(event.agent)
         if (active is None or active.status != 'known' or active.account != event.account
