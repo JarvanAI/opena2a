@@ -30,6 +30,15 @@ RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
 DISPOSITION_CODES = {'resolve': RESULT_CODES, 'escalate': ESCALATION_CODES}
+ADVICE_CODES = frozenset({'advice_only', 'manual_switch_review', 'credits_unknown', 'credits_available',
+                          'quota_stop_unverified', 'compatible_quota_unavailable', 'model_unverified',
+                          'repair_review_required', 'recommend_route', 'recommend_probe',
+                          'review_pending', 'unsupported_version', 'playbook_unavailable'})
+CONTINUATION_STATES = frozenset({'accepted', 'unreachable', 'unsafe', 'unknown'})
+ACCOUNT_OPERATIONS = {
+    'grok_isolated_run': 'grok', 'grok_switch': 'grok', 'grok_refresh': 'grok', 'grok_rotate': 'grok',
+    'agy_global_switch': 'antigravity', 'agy_refresh': 'antigravity', 'agy_rotate': 'antigravity',
+}
 _CLAIM_TABLES = ('playbook_runs', 'a2aops_runs')
 
 
@@ -121,6 +130,29 @@ def event_view(conn, event_id, *, minimal=False):
                                'delivery': 'complete' if row[f'{stage}_delivered_at'] else 'pending'}
         if view['resolution']:
             view['status'] = 'resolved'
+    if schema >= 9:
+        run = conn.execute("""
+            SELECT result_code, target_account FROM playbook_runs
+            WHERE event_id = ? AND step = 'advice' AND state = 'finished'
+        """, (event_id,)).fetchone()
+        view['advice'] = None
+        if run and run['result_code'] in ADVICE_CODES:
+            view['advice'] = {'code': run['result_code'], 'evidence': view['evidence'],
+                              'next_step': 'review_playbook' if view['playbook'] else 'manual_review'}
+            if is_account_id(run['target_account']):
+                view['advice']['target'] = run['target_account']
+        if view['code'] == 'agy_unauthorized':
+            attempt = conn.execute('SELECT mail_status FROM agy_401_attempts WHERE event_id = ?', (event_id,)).fetchone()
+            if attempt is not None:
+                status = attempt['mail_status']
+                view['continuation'] = status if status in CONTINUATION_STATES else 'unknown'
+        view['authorizations'] = {
+            row['operation']: row['decision']
+            for row in conn.execute("""
+                SELECT operation, decision FROM daemon_authorizations WHERE event_id = ? ORDER BY id
+            """, (event_id,))
+            if row['operation'] in ACCOUNT_OPERATIONS and row['decision'] in ('approved', 'revoked')
+        }
     return view
 
 
@@ -162,6 +194,12 @@ def write_disposition(conn, event_id, action, code, *, now, claim=None):
             UPDATE daemon_events SET {column} = ?, {timestamp} = ?,
                 disposition_owner = coalesce(disposition_owner, ?) WHERE id = ?
         """, (code, format_utc(now), row['owner_key'], event_id))
+        stage = 'resolution' if action == 'resolve' else 'escalation'
+        conn.execute("""
+            INSERT INTO daemon_deliveries(event_id, stage, recipient_key, receipt_id)
+            SELECT event_id, ?, recipient_key, 'receipt_' || lower(hex(randomblob(16)))
+            FROM daemon_deliveries WHERE event_id = ? AND stage = 'alert'
+        """, (stage, event_id))
     return status
 
 

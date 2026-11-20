@@ -182,6 +182,70 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(result.codes, ('target_unknown',))
         self.assertEqual(self.transport.calls, [])
 
+    def test_protected_coordinator_uses_human_fallback_without_terminal_input(self):
+        from opena2a.daemon.delivery import advance_delivery
+
+        for at in (START, AFTER_15, AFTER_30):
+            advance_delivery(self.conn, self.event, (RECIPIENT,), now=at, transport=self.transport,
+                             notify_only=True)
+        self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'human'])
+
+    def test_human_decision_is_not_delayed_by_rootorc_mail(self):
+        from opena2a.daemon.delivery import advance_delivery
+
+        event = replace(self.event, severity='human')
+        result = advance_delivery(self.conn, event, (RECIPIENT,), now=START,
+                                  transport=self.transport, notify_only=True)
+        self.assertIn('recorded', result.codes)
+        self.assertEqual(sum(call[0] == 'human' for call in self.transport.calls), 1)
+
+    def test_401_continuation_sends_mail_only_to_exact_dispatch(self):
+        from opena2a.daemon import orca
+        from opena2a.daemon.delivery import OrcaTransport
+        from test_daemon_orca import SyntheticRuntime, terminal
+
+        runtime = SyntheticRuntime()
+        sender = dict(terminal('daemon', None), title='opena2a-daemon')
+        runtime.terminals.insert(-1, sender)
+        worker = runtime.terminals[-1]
+        endpoint = orca._endpoint(worker)
+        calls = []
+        coordinator = 'term_owner-1'
+
+        def run(argv, *, timeout):
+            args = argv[1:-3]
+            if args[:2] == ['orchestration', 'run-show']:
+                result = {'run': {'id': 'run-1', 'coordinator_handle': coordinator}}
+            elif args[:2] == ['orchestration', 'send']:
+                calls.append(args)
+                result = {'message': {'id': 'message-test'}}
+            elif args[:2] == ['terminal', 'read']:
+                result = {'terminal': {'handle': args[3], 'source': 'screen', 'status': 'running',
+                                       'truncated': False, 'tail': ['401 Unauthorized'], 'draft': ''}}
+            elif args[:2] == ['orchestration', 'worker-show']:
+                result = json.loads(runtime(argv, timeout=timeout))['result']
+                result['worker'] = {'stage': 'idle'}
+            else:
+                return runtime(argv, timeout=timeout)
+            return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': 'runtime-test'}})
+
+        binding = orca.WorkerBinding('dispatch-test', 'task-test', 'run-1', 'process-worker', endpoint)
+        session = Session(KEY, 'antigravity', owner=RECIPIENT.key, live=True, waiting=False, state='idle',
+                          dispatched=True, binding=binding)
+        cfg = orca.RegistryConfig(None, 'local', 'runtime-test', b'x' * 32)
+        snapshot = RuntimeSnapshot('active', True, SCOPE, registry_config=cfg, runtime_id='runtime-test')
+        event = replace(self.event, code='agy_unauthorized')
+        with patch.object(orca, 'resolve_orca', return_value='/fixture/orca'):
+            transport = OrcaTransport(snapshot, None, runner=run)
+            status = transport.send_401_continue(session, event, '00000000-0000-4000-8000-000000000000')
+            self.assertEqual(status, 'accepted')
+            coordinator = worker['handle']
+            self.assertEqual(transport.send_401_continue(session, event,
+                                                        '00000000-0000-4000-8000-000000000000'), 'unsafe')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][calls[0].index('--to') + 1], 'dispatch:dispatch-test')
+        self.assertEqual(calls[0][calls[0].index('--body') + 1], '继续')
+
     def test_unowned_session_event_is_recorded_not_escalated(self):
         unowned = RuntimeSnapshot('active', True, SCOPE, (
             Session('9' * 64, 'codex', scope=SCOPE, waiting=True),

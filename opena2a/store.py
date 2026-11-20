@@ -304,6 +304,26 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        'ALTER TABLE playbook_runs ADD COLUMN target_account TEXT',
+        'ALTER TABLE agy_401_attempts ADD COLUMN mail_status TEXT',
+        """
+        CREATE TABLE daemon_summary_days (
+            day TEXT PRIMARY KEY,
+            recorded_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE daemon_authorizations (
+            id INTEGER PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES daemon_events(id) ON DELETE CASCADE,
+            operation TEXT NOT NULL,
+            decision TEXT NOT NULL CHECK (decision IN ('approved', 'revoked')),
+            recorded_at TEXT NOT NULL
+        )
+        """,
+        'CREATE INDEX daemon_authorizations_event ON daemon_authorizations(event_id, operation, id DESC)',
+    ),
 )
 
 

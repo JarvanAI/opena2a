@@ -55,7 +55,7 @@ class AgyRepairTests(unittest.TestCase):
             path = Path(root) / 'runtime.sqlite'
             original = Session(KEY, 'antigravity', scope=SCOPE, live=True, waiting=False, dispatched=True,
                                markers=('agy_unauthorized',), screen_known=True, tab_key='5' * 64,
-                               last_progress_at=START)
+                               last_progress_at=START, state='idle')
             for i in range(4):
                 with closing(open_db(path)) as conn:
                     session = replace(original, key=str(i) * 64)
@@ -75,7 +75,7 @@ class AgyRepairTests(unittest.TestCase):
 
         with TemporaryDirectory() as root, closing(open_db(Path(root) / 'runtime.sqlite')) as conn:
             session = Session(KEY, 'antigravity', scope=SCOPE, live=True, waiting=False, dispatched=True,
-                              markers=('agy_unauthorized',), screen_known=True, tab_key='5' * 64)
+                              markers=('agy_unauthorized',), screen_known=True, tab_key='5' * 64, state='idle')
             for updates, code in (
                 ({'dispatched': False}, 'notify_only'), ({'waiting': True}, 'manual_review'),
                 ({'live': False}, 'manual_review'), ({'tab_key': None}, 'manual_review'),

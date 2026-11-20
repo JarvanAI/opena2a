@@ -52,6 +52,7 @@ def claim_401_mail(conn, event_id, session, *, now):
     tab = session.tab_key
     if (not valid_event_id(event_id) or not isinstance(tab, str) or _KEY.fullmatch(tab) is None
             or session.agent != 'antigravity' or session.live is not True or session.waiting is not False
+            or session.state not in ('idle', 'stalled')
             or session.done or session.stop_reason is not None
             or not session.screen_known or 'agy_unauthorized' not in session.markers
             or 'agy_eligibility_failed' in session.markers):
@@ -71,5 +72,7 @@ def claim_401_mail(conn, event_id, session, *, now):
         used = conn.execute('SELECT count(*) FROM agy_401_attempts WHERE tab_key = ?', (tab,)).fetchone()[0]
         if used >= 3:
             return AgyContinuation('repair_review_required')
-        conn.execute('INSERT INTO agy_401_attempts VALUES (?, ?, ?, ?)', (tab, event_id, nonce, format_utc(now)))
+        conn.execute("""
+            INSERT INTO agy_401_attempts(tab_key, event_id, request_id, claimed_at) VALUES (?, ?, ?, ?)
+        """, (tab, event_id, nonce, format_utc(now)))
     return AgyContinuation('mail_continue', nonce)

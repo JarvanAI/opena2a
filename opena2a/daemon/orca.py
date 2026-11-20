@@ -69,6 +69,15 @@ class Recipient:
     endpoint: Endpoint | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True, repr=False)
+class WorkerBinding:
+    dispatch: str
+    task: str
+    run: str
+    process: str
+    endpoint: Endpoint
+
+
 @dataclass(frozen=True)
 class Session:
     key: str
@@ -90,6 +99,7 @@ class Session:
     expected: bool = False
     dispatched: bool = False
     tab_key: str | None = field(default=None, repr=False)
+    binding: WorkerBinding | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -467,7 +477,8 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
                           and endpoint.last_output_at >= started_at)
     if not done and endpoint is not None and (
         current_stop_screen or (not stopped and (_wait(observed) is True or (
-            current_output and state in ('running', 'start_unknown', 'turn_start_unobserved')
+            current_output and (state in ('running', 'start_unknown', 'turn_start_unobserved')
+                                or endpoint.agent == 'antigravity' and state in ('idle', 'stalled'))
         )))
     ):
         markers, screen_known, agy_chrome_only = _read_markers(reader, endpoint, started_at, stopped=bool(stopped))
@@ -486,6 +497,8 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
         stop_reason=stop, done=done, markers=markers, screen_known=screen_known, waiting=_wait(observed),
         started_at=started_at, last_progress_at=last_progress_at, state=state,
         expected=registered and live is True, dispatched=handle not in coordinators,
+        binding=WorkerBinding(dispatch, task, run, incarnation, endpoint)
+        if registered and handle not in coordinators and live is True else None,
     ), endpoint
 
 

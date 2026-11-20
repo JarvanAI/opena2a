@@ -14,26 +14,36 @@ import sys
 from threading import Event as StopEvent
 import time
 import tomllib
+from uuid import NAMESPACE_OID, uuid5
 
 from ..catalog.build import build_catalog, load_mapping
 from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
 from ..directory import load_config as load_directory_config
 from ..ops.a2aops import NativeDsh, needs_reasoning, run_event
+from ..ops.agy import claim_401_mail, repair_advice
+from ..ops.codex import advise_switch
+from ..ops.grok import advise_isolation
+from ..ops.playbooks import PlaybookError, load_playbooks
 from ..paths import config_dir
 from ..quota.collect import SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
 from ..router.rules import load_route_rules
-from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
 from .delivery import HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
-from .events import DetectionRules, _close, _open, detect_events, prune_closed_events
+from .events import (
+    ACCOUNT_OPERATIONS, CONTINUATION_STATES, DetectionRules, _close, _open, detect_events, event_view, playbook_for,
+    prune_closed_events, valid_event_id,
+)
 from .orca import ObservationCursor, RegistryConfig, _identifier, _key, observe_runtime, recipients_for
 
 _DATA = Path(__file__).resolve().parents[1] / 'data'
 _NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}')
+_TOOL_VERSION = re.compile(r'(?:^|\s)[vV]?([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)')
+_TOOLS = ('agy', 'agy-auth', 'agyw', 'codex', 'codex-auth', 'grok', 'grok-switch', 'orca')
 _RESULT = re.compile(r'(?:(?:exit_-?[0-9]{1,3})|ok|timeout|not_installed|os_error|stopped|no_data|bad_json|'
                      r'output_limit|schema|orca_cli_missing|unknown)')
 _CYCLE_ERRORS = (
@@ -54,6 +64,7 @@ _DEGRADED = frozenset({
     'delivery_degraded', 'cycle_failed', 'cycle_failed:unexpected',
     'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
     'a2aops_invalid_intent', 'a2aops_no_result',
+    'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified',
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
@@ -78,8 +89,9 @@ class DaemonConfig:
     environment: str = field(default='local', repr=False)
     runtime_id: str | None = field(default=None, repr=False)
     recipients: tuple[tuple[str, str], ...] = field(default=(), repr=False)
-    human_channel: str = 'auto'
+    human_channel: str | None = None
     a2aops: bool = False
+    account_authorizations: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -125,14 +137,15 @@ def load_daemon_config(path=None) -> DaemonConfig:
         raise
     except (OSError, ValueError, RecursionError):
         raise DaemonError('config_invalid') from None
-    if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel', 'a2aops'}:
+    if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel', 'a2aops',
+                      'account_authorizations'}:
         raise DaemonError('config_invalid')
     environment = values.get('orca_environment', 'local')
     runtime_id = values.get('runtime_id')
-    human = values.get('human_channel', 'auto')
+    human = values.get('human_channel')
     a2aops = values.get('a2aops', False)
     if (not isinstance(environment, str) or not environment.strip() or '\x00' in environment or len(environment) > 256
-            or runtime_id is not None and not _identifier(runtime_id) or human not in ('auto', 'file')
+            or runtime_id is not None and not _identifier(runtime_id) or human not in (None, 'auto', 'file')
             or type(a2aops) is not bool):
         raise DaemonError('config_invalid')
     recipients = []
@@ -161,7 +174,20 @@ def load_daemon_config(path=None) -> DaemonConfig:
             directory = load_directory_config(target_dir)
         except (OSError, ValueError):
             raise DaemonError('registry_config_invalid') from None
-    return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human, a2aops)
+    entries = values.get('account_authorizations', [])
+    if not isinstance(entries, list):
+        raise DaemonError('config_invalid')
+    authorizations = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'event_id', 'operation', 'decision'}:
+            raise DaemonError('config_invalid')
+        event_id, operation, decision = (entry[key] for key in ('event_id', 'operation', 'decision'))
+        if (not valid_event_id(event_id) or not isinstance(operation, str) or operation not in ACCOUNT_OPERATIONS
+                or decision not in ('approved', 'revoked') or (event_id, operation) in authorizations):
+            raise DaemonError('config_invalid')
+        authorizations[event_id, operation] = decision
+    return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human, a2aops,
+                        tuple((*pair, decision) for pair, decision in authorizations.items()))
 
 
 @contextmanager
@@ -279,9 +305,147 @@ def maintain(conn, root, secret, accounts, now, rules, quota_rules):
     return codes
 
 
+def account_write_status(conn, event_id, operation):
+    if operation == 'codex_switch':
+        return 'advice_only'
+    if operation == 'login':
+        return 'human_required'
+    if operation not in ACCOUNT_OPERATIONS or not valid_event_id(event_id):
+        return 'approval_required'
+    row = conn.execute("""
+        SELECT decision FROM daemon_authorizations
+        WHERE event_id = ? AND operation = ? ORDER BY id DESC LIMIT 1
+    """, (event_id, operation)).fetchone()
+    return row['decision'] if row is not None else 'approval_required'
+
+
+def record_account_authorization(conn, event_id, operation, decision, now):
+    if not valid_event_id(event_id) or operation not in ACCOUNT_OPERATIONS or decision not in ('approved', 'revoked'):
+        return 'approval_invalid'
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        event = conn.execute('SELECT * FROM daemon_events WHERE id = ?', (event_id,)).fetchone()
+        if (event is None or event['agent'] != ACCOUNT_OPERATIONS[operation] or event['scope'] != 'account'
+                or event['severity'] == 'human' or decision == 'approved' and (event['resolved_at'] or event['closed_at'])):
+            return 'approval_invalid'
+        if account_write_status(conn, event_id, operation) != decision:
+            conn.execute("""
+                INSERT INTO daemon_authorizations(event_id, operation, decision, recorded_at) VALUES (?, ?, ?, ?)
+            """, (event_id, operation, decision, format_utc(now)))
+    return decision
+
+
+def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=None, agy_context=None):
+    view = event_view(conn, event_id, minimal=True)
+    if view is None or view['severity'] == 'human' or view['playbook'] is None:
+        return 'event_unavailable'
+    try:
+        book = load_playbooks()[view['playbook']]
+    except (PlaybookError, KeyError):
+        return 'playbook_unavailable'
+    account = None
+    if not book.supports(tool_versions):
+        result = 'unsupported_version'
+    elif book.operation == 'codex_switch':
+        result = 'model_unverified'
+        if codex_context is not None:
+            advice = advise_switch(conn, now=now, versions=tool_versions, **codex_context)
+            result, account = advice.code, advice.account
+    elif book.operation == 'grok_switch':
+        result = advise_isolation(versions=tool_versions, global_account=view.get('account'),
+                                  target=None, rows=(), now=now,
+                                  approved=account_write_status(conn, event_id, 'grok_isolated_run') == 'approved')
+    elif book.operation == 'agy_auth_repair':
+        result = repair_advice(versions=tool_versions, **agy_context) if agy_context else 'repair_review_required'
+    else:
+        result = 'review_pending'
+    now = format_utc(now)
+    request = str(uuid5(NAMESPACE_OID, f'opena2a:advice:{event_id}'))
+    with conn:
+        saved = conn.execute("""
+            INSERT OR IGNORE INTO playbook_runs(
+                request_id, event_id, operation, step, state, claimed_at, finished_at, result_code, target_account
+            )
+            SELECT ?, id, ?, 'advice', 'finished', ?, ?, ?, ? FROM daemon_events
+            WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
+        """, (request, book.operation, now, now, result, account, event_id)).rowcount
+    return result if saved else 'already_claimed'
+
+
+def _playbook_versions(book_id, runner):
+    try:
+        book = load_playbooks()[book_id]
+    except (PlaybookError, KeyError):
+        return {}
+    versions = {}
+    for tool in (tool for tool in _TOOLS if tool in book.versions):
+        command = resolve_orca() if tool == 'orca' else tool
+        if command is None:
+            continue
+        try:
+            version = _TOOL_VERSION.search(runner([command, '--version'], timeout=5))
+        except (CommandError, OSError, ValueError, TypeError):
+            continue
+        if version:
+            versions[tool] = version[1]
+    return versions
+
+
+def _daily_summary(conn, channel, now):
+    at = utc_now(now).astimezone()
+    day = at.date().isoformat()
+    if conn.execute('SELECT 1 FROM daemon_summary_days WHERE day = ?', (day,)).fetchone():
+        return 'recorded'
+    previous_day = at.date() - timedelta(days=1)
+    completed = sum(
+        utc_now(row['finished_at']).astimezone().date() == previous_day
+        for row in conn.execute("""
+            SELECT finished_at FROM playbook_runs WHERE state = 'finished' AND step <> 'advice'
+                AND result_code IN ('verified', 'recovered') AND finished_at IS NOT NULL
+                AND finished_at >= ?
+        """, (format_utc(at - timedelta(days=2)),))
+    )
+    open_events = conn.execute("""
+        SELECT
+            count(CASE WHEN severity = 'rootorc' AND coalesce(escalation_code, '') <> 'human_required'
+                       AND code IN ('authentication_failed', 'agy_unauthorized', 'agy_eligibility_failed',
+                                    'quota_limit', 'stalled', 'tab_missing', 'start_unconfirmed') THEN 1 END),
+            count(CASE WHEN severity = 'human' OR escalation_code = 'human_required' THEN 1 END)
+        FROM daemon_events WHERE closed_at IS NULL AND resolved_at IS NULL
+    """).fetchone()
+    result = channel.summary(dict(type='daily_summary', day=day, at=now, automatic_completed=completed,
+                                  ongoing_failures=open_events[0], human_required=open_events[1]))
+    if result in ('recorded', 'desktop_unavailable'):
+        with conn:
+            conn.execute('INSERT OR IGNORE INTO daemon_summary_days VALUES (?, ?)', (day, now))
+    return result
+
+
+def _result_targets(conn, event, snapshot, current_targets):
+    if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
+        return current_targets
+    known = {r.key for r in current_targets}
+    known.update(row['recipient_key'] for row in conn.execute("""
+        SELECT DISTINCT recipient_key FROM daemon_deliveries WHERE event_id = ?
+    """, (event.id,)))
+    return tuple(r for r in snapshot.recipients if r.key in known)
+
+
+def advance_401_mail(conn, event, session, transport, *, now):
+    attempt = claim_401_mail(conn, event.id, session, now=now)
+    if attempt.request_id is None:
+        return attempt.code
+    status = transport.send_401_continue(session, event, attempt.request_id)
+    status = status if status in CONTINUATION_STATES else 'unknown'
+    with conn:
+        conn.execute('UPDATE agy_401_attempts SET mail_status = ? WHERE request_id = ?', (status, attempt.request_id))
+    return 'agy_mail_accepted' if status == 'accepted' else 'agy_continue_unverified'
+
+
 def run_cycle(
     conn, *, root, registry, accounts, rules, quota_rules, now, runner=run_command, transport=None,
-    dry_run=False, cursor=None, schedule=None, human_channel='auto', stop=None, schedule_ops=None,
+    dry_run=False, cursor=None, schedule=None, human_channel=None, stop=None, schedule_ops=None,
+    schedule_advice=None, schedule_continuation=None, summary_channel=None,
 ) -> CycleResult:
     now = format_utc(now)
     snapshot = observe_runtime(registry, runner=runner, now=now, cursor=cursor)
@@ -315,16 +479,44 @@ def run_cycle(
                            rules=DetectionRules(rules.startup_minutes, rules.idle_minutes, quota_rules.max_age_minutes),
                            active_accounts=active, credits=credits, unused_windows=windows)
     if transport is None:
-        transport = OrcaTransport(snapshot, HumanChannel(root, mode=human_channel, runner=runner),
+        transport = OrcaTransport(snapshot, summary_channel or HumanChannel(root, mode=human_channel or 'file', runner=runner),
                                   runner=runner, wait_minutes=rules.delivery_wait_minutes)
     delivery = []
     for event in events:
         if stop is not None and stop.is_set():
             break
         targets = recipients_for(event, snapshot, active_accounts=active)
-        result = advance_delivery(conn, event, targets, now=now, transport=transport, dry_run=dry_run)
+        result = advance_delivery(conn, event, targets, now=now, transport=transport, dry_run=dry_run,
+                                  notify_only=True, disposition_recipients=_result_targets(conn, event, snapshot, targets))
         delivery.extend(result.codes)
     if not dry_run and (stop is None or not stop.is_set()):
+        if schedule_advice is not None:
+            for event in events:
+                book_id = playbook_for(event.code, event.agent)
+                if book_id and conn.execute("""
+                    SELECT 1 FROM daemon_events WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = ? AND step = 'advice')
+                """, (event.id, event.id)).fetchone():
+                    schedule_advice(event.id, book_id, now)
+                    break
+        if schedule_continuation is not None and snapshot.complete:
+            for event in events:
+                if event.code != 'agy_unauthorized' or not conn.execute("""
+                    SELECT 1 FROM daemon_events AS e
+                    WHERE e.id = ? AND e.closed_at IS NULL AND e.resolved_at IS NULL
+                      AND EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = e.id AND step = 'advice'
+                                  AND result_code <> 'unsupported_version')
+                      AND NOT EXISTS (SELECT 1 FROM agy_401_attempts WHERE event_id = e.id)
+                """, (event.id,)).fetchone():
+                    continue
+                session = next((s for s in snapshot.sessions if s.key == event.scope_key and s.binding is not None
+                                and s.state in ('idle', 'stalled') and s.waiting is False and s.tab_key
+                                and 'agy_unauthorized' in s.markers), None)
+                if session is not None and conn.execute("""
+                    SELECT count(*) FROM agy_401_attempts WHERE tab_key = ?
+                """, (session.tab_key,)).fetchone()[0] < 3:
+                    schedule_continuation(event, session, snapshot, now)
+                    break
         candidate = next((event for event in events if needs_reasoning(event) and conn.execute(
             'SELECT 1 FROM a2aops_runs WHERE event_id = ?', (event.id,),
         ).fetchone() is None), None)
@@ -333,6 +525,8 @@ def run_cycle(
                 codes.add('a2aops_unavailable')
             else:
                 schedule_ops(candidate.id, now)
+        if summary_channel is not None and _daily_summary(conn, summary_channel, now) != 'recorded':
+            codes.add('summary_delivery_failed')
     codes.update(code for code in delivery if code in _DEGRADED)
     if any(code in ('write_failed', 'desktop_unavailable', 'target_unknown', 'mail_unknown', 'nudge_unknown')
            for code in delivery):
@@ -431,6 +625,8 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
     future = None
     ops_future = None
     ops_status = None
+    recovery_future = None
+    recovery_status = None
     last_costs = {}
 
     def batch(threshold, now):
@@ -443,12 +639,32 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         with closing(open_db(path)) as other:
             return run_event(other, root, event_id, now=now, harness=ops_harness)
 
+    def advise(event_id, book_id, now):
+        versions = _playbook_versions(book_id, managed)
+        with closing(open_db(path)) as other:
+            return record_playbook_advice(other, event_id, now=now, tool_versions=versions)
+
+    def continue_401(event, session, snapshot, now):
+        adapter = transport if transport is not None else OrcaTransport(snapshot, summary_channel, runner=managed)
+        if not hasattr(adapter, 'send_401_continue'):
+            return 'agy_continue_unverified'
+        versions = _playbook_versions('P-agy-auth-repair', managed)
+        if not load_playbooks()['P-agy-auth-repair'].supports(versions):
+            return 'unsupported_version'
+        with closing(open_db(path)) as other:
+            return advance_401_mail(other, event, session, adapter, now=now)
+
     with private_lock(root / 'daemon.lock', blocking=False), closing(open_db(path)) as conn:
         if config.a2aops and ops_harness is None and not dry_run:
             ops_harness = NativeDsh(root, stop=stop)
         registry = RegistryConfig(config.directory, config.environment, config.runtime_id, _service_secret(root),
                                   config.recipients)
         state = {'mode': mode, 'degraded': list(initial_codes)}
+        summary_channel = HumanChannel(root, mode=config.human_channel or 'file', runner=managed)
+        if not dry_run:
+            for event_id, operation, decision in config.account_authorizations:
+                if record_account_authorization(conn, event_id, operation, decision, clock()) == 'approval_invalid':
+                    initial_codes = (*initial_codes, 'playbook_review_required')
 
         def write_heartbeat():
             payload = _health_payload(state)
@@ -456,7 +672,8 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
             return payload
 
         with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor,
-              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-ops') as ops_executor):
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-dsh') as ops_executor,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-playbooks') as recovery_executor):
             def schedule(threshold, now):
                 nonlocal future
                 if future is None and not stop.is_set():
@@ -467,6 +684,18 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                 nonlocal ops_future
                 if ops_future is None and not stop.is_set():
                     ops_future = ops_executor.submit(reason, event_id, now)
+
+            def schedule_advice(event_id, book_id, now):
+                nonlocal recovery_future
+                if once:
+                    advise(event_id, book_id, now)
+                elif recovery_future is None and not stop.is_set():
+                    recovery_future = recovery_executor.submit(advise, event_id, book_id, now)
+
+            def schedule_continuation(event, session, snapshot, now):
+                nonlocal recovery_future
+                if recovery_future is None and not stop.is_set():
+                    recovery_future = recovery_executor.submit(continue_401, event, session, snapshot, now)
 
             try:
                 while not stop.is_set():
@@ -493,6 +722,17 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                 ops_future = None
                         if ops_status in _DEGRADED:
                             codes.add(ops_status)
+                        if recovery_future is not None and recovery_future.done():
+                            try:
+                                recovery_status = recovery_future.result()
+                            except Exception:
+                                recovery_status = 'playbook_review_required'
+                            finally:
+                                recovery_future = None
+                        if recovery_status in _DEGRADED:
+                            codes.add(recovery_status)
+                        if recovery_status == 'unsupported_version':
+                            codes.add('playbook_review_required')
                         state['sources'] = _latest_sources(conn)
                         write_heartbeat()
                         codes.update(maintain(conn, root, registry.secret, accounts, now, rules, quota_rules))
@@ -500,7 +740,9 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                           quota_rules=quota_rules, now=now, runner=managed, transport=transport,
                                           dry_run=dry_run, cursor=cursor, schedule=None if once else schedule,
                                           human_channel=config.human_channel, stop=stop,
-                                          schedule_ops=schedule_ops if ops_harness is not None and not once else None)
+                                          schedule_ops=schedule_ops if ops_harness is not None and not once else None,
+                                          schedule_advice=schedule_advice, summary_channel=summary_channel,
+                                          schedule_continuation=None if once else schedule_continuation)
                         codes.update(cycle.codes)
                         if cycle.snapshot.runtime_id and registry.runtime_id is None:
                             registry = replace(registry, runtime_id=cycle.snapshot.runtime_id)
