@@ -22,7 +22,7 @@
 | P2 额度事实 | 账号私有配置（占位符映射）；Orca `account list` 的 `rateLimits`（激活账号，含 Codex 重置卡）为第一来源，`codex-auth` / `agy-auth` / `grok-switch` 补非激活账号，Codex 日志 `rate_limits` 兜底；agentsview 缓存命中；**消耗预测**；`opena2a quota` | 一条命令看所有账号、所有池的用量、重置时间和"按当前速度多久用完"，超过 10 分钟自动重查 | JAR-35（额度部分）、JAR-45（agentsview 部分）、JAR-48、JAR-50 | P1 的存储 |
 | P3 推荐 | 规则文件（R-daily-medium、R-super-pool、worker 顺序、grok 到期日）；额度态度；`recommend` / `report`；决策与结果表；共享 Skill `opena2a` | Agent 派活前调一次 `recommend` 就拿到组合、启动命令和理由，不自己查额度、不花模型 token（0010 §8.5） | JAR-33、JAR-39（Skill 部分）、JAR-40（前提与到期日） | P1、P2 |
 | P4 常驻服务与告警 | systemd 用户服务；定时采集；心跳；撞限、401、空闲超过 15 分钟等事件；投递梯子 | rootorc 不再看不到撞限：服务发现后用 Orca 邮件通知，超时没送达再直接提醒 | JAR-34、JAR-35（报错与空转）、JAR-36（事件与投递）、JAR-43 | P2 |
-| P5 手册与 a2aops | P-codex-switch、P-grok-switch、P-agy-auth-repair，最后做 P-agy-global-switch；DSH 持久会话；`events show / resolve / escalate` | Codex 撞限后自动切账号并发"继续"，Human 只看汇总 | JAR-36（手册）、JAR-37、JAR-44 | P4 |
+| P5 手册与 a2aops | P-codex-switch、P-grok-switch、P-agy-auth-repair，最后做 P-agy-global-switch（JAR-51：不关会话切换。先做实验，实验可提前）；DSH 持久会话；`events show / resolve / escalate` | Codex 撞限后自动切账号并发"继续"，Human 只看汇总 | JAR-36（手册）、JAR-37、JAR-44、JAR-51 | P4 |
 | P6 迁 AH、会话搬迁与 rootorc 交接 | `sessions` / `handoff` 模块；会话搬迁（先 Claude，其他家逐个加）；额度到 90% / 95% 时拉起备份；Registry 改指向备份 | 会话能带着上下文换目录；rootorc 撞限时任务不断 | JAR-31、JAR-38、JAR-49 | P4、P5 |
 | P7 自己补的统计 | 速度、DSH、cursor 的 token、会话所属账号 | 速度异常能看到；DSH 和 cursor 的用量也能统计 | JAR-45（剩余部分）、JAR-35（速度） | P6 的 `sessions` |
 | P8 实际成本 | 实购价、套餐实际包含的额度、复用 AC 的 M0–M7 | 每个组合"对我实际多贵" | JAR-47、JAR-32（只迁算法部分） | P2、P7 |
