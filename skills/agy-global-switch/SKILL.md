@@ -49,4 +49,12 @@ Use the preapproved `--step rollback` after confirming all affected agy sessions
 4. For a definitive `mail_failed`, recheck the Dispatch and its empty composer. The command claims at most one terminal fallback for this switch and may submit it or return `terminal_operator` for the verified operator. With that receipt, recheck the current input and submit “继续” once. Include the instruction to recreate a timer if the plan recorded `history-timer`. Unknown delivery is a status check, not a second attempt. Confirm actual progress using `--step check-continue --tab <tab-ref> --evidence progress-observed` after observing the recovered turn.
 5. For rollback after a partial restore, use `--step exit-restored` and `--step check-exit` for each restarted process before `--step rollback`. Use the same draft and protected-tab steps. Then restore on the verified former account.
 
-Record remaining manual work and send `--step finish` once recovery is verified. Use `--step status` to inspect receipts after the foreground executor exits. An archived plan requires rootorc review before further writes.
+Record remaining manual work and send `--step finish` once recovery is verified. This releases normal launch restrictions. Keep the foreground executor running through credential observation.
+
+## Observe credentials
+
+The executor samples after the switch or rollback, after recovery, and every five minutes until at least one hour has passed. Use `--step observe` to inspect or refresh the observation. `observing` means confirmation is pending. An interrupted executor or a missing sample reports `observation_missing`. If rootorc needs another switch urgently, use `--step stop-observation` to close the current watch with that incomplete status.
+
+On `writeback`, notify rootorc using the plan ID, time and fixed status. The executor holds affected launches under the approved scope. Review the active identity and use the approved rollback or a new recovery plan if needed. After verifying the recovery, rootorc can run `opena2a agy switch --plan-id <plan-id> --step release-hold` for the plan that raised the hold. Use `--step status` to review archived receipts before taking further action.
+
+For a runtime quota event, bind the plan with `--event-id <event-id>` when starting it. a2aops can read the same event's fixed receipt through `agy_switch_status`, then hand any missing evidence or account action to rootorc.

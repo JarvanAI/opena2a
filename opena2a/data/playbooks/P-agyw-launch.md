@@ -73,6 +73,10 @@ migrated. For default-HOME account validation use credential identity and
 same-period remaining percentages, with both reset times in the future,
 as described in `P-agy-global-switch`.
 
+The P3 launcher rechecks the pause date and any scoped launch hold when
+starting an isolated worker. If it reports `launch_agy_writeback_review`,
+have rootorc verify the switch outcome and clear the hold before dispatch.
+
 ## Failure and rollback
 
 Verify the dispatch outcome before repeating a launch. Close only the

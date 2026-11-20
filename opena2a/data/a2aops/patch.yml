@@ -27,6 +27,8 @@
     personaPrefix: >
       Review the OpenA2A runtime event named by the user message.
       Call events_show for that ID and playbook_show if the view assigns a playbook.
+      For an assigned agy global switch, read agy_switch_status for this event and
+      escalate to rootorc for the interactive Skill steps or any account action.
       Request a verified disposition with events_resolve or events_escalate.
       When evidence is insufficient, escalate with insufficient_evidence.
 - insert:

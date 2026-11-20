@@ -10,7 +10,7 @@ import stat
 
 from ..catalog.inventory import parse_agy
 from ..daemon.service import _playbook_versions
-from ..quota.accounts import load_accounts
+from ..quota.accounts import AccountError, load_accounts
 from ..quota.model import AGY_GROUP_POOLS, valid_percent
 from ..router.rules import load_route_rules
 from ..runner import CommandError
@@ -297,3 +297,27 @@ class AgyAccounts:
             return 'verified' if attested else 'quota_operator'
         return 'verified' if compare_windows(expected, live, self.now(),
                                               require_available=require_available) else 'quota_mismatch'
+
+    def credential_sample(self, expected):
+        path = self.home / _TOKEN
+
+        def mtime():
+            try:
+                meta = path.lstat()
+                if stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid() and path.resolve() == path:
+                    return meta.st_mtime_ns
+            except OSError:
+                pass
+            return None
+
+        try:
+            before = mtime()
+            active = self.active_account()
+            after = mtime()
+            if before != after:
+                active = self.active_account()
+                if mtime() != after:
+                    return None, 'unknown'
+        except (AccountError, CommandError, OSError, ValueError):
+            return None, 'unknown'
+        return after, 'match' if active == expected else 'mismatch'

@@ -127,8 +127,9 @@ def main(argv=None):
                 output.update(phase='dispatched', dispatch_id=dispatch_id, task_id=task_id, status=status)
         print(json.dumps(output))
         return 0
-    except LockBusy:
-        print('launch_agy_switch_in_progress', file=sys.stderr)
+    except LockBusy as error:
+        print('launch_agy_writeback_review' if str(error) == 'agy_writeback_blocked'
+              else 'launch_agy_switch_in_progress', file=sys.stderr)
         return 2
     except LaunchError as error:
         print(error.code, file=sys.stderr)

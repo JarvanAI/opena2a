@@ -1,24 +1,29 @@
 """Local Linux process evidence and Orca adapter for an agy switch."""
 
 from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
 from uuid import UUID
 
 from ..daemon.delivery import atomic_private_text
+from ..daemon.events import event_view, valid_event_id
 from ..daemon.orca import (
     RegistryConfig, RuntimeReader, _activity, _endpoint, _identifier, _object,
     _paged_workers, _registry_owners, _rows, _runs, _same_endpoint, _wait, match_screen,
 )
-from ..daemon.service import load_daemon_config, private_lock
+from ..daemon.service import LockBusy, load_daemon_config, private_lock
 from ..directory import read_directory
 from ..paths import config_dir, data_dir
 from ..quota.accounts import load_accounts
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
+from ..store import open_db_readonly
+from ..timeutil import format_utc
 from .agy_switch import Census, Pane, SwitchError, conversation_arg
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
@@ -78,10 +83,35 @@ def _locked_conversation(process_path, home, pid):
     return next(iter(found)) if len(found) == 1 else None
 
 
-def launch_fence(home=None, *, isolated=False):
+def _state_root(home):
+    return home / '.local/share/opena2a'
+
+
+def _hold_file(home):
+    return _state_root(home) / 'agy-switch-hold.json'
+
+
+def switch_fence(home):
+    return private_lock(_state_root(home) / 'agy-operation.lock', blocking=False)
+
+
+@contextmanager
+def launch_fence(home=None, *, isolated=False, maintenance=False):
     # One lock for the default HOME, even when clients override the data directory.
     name = 'agy-isolated-switch.lock' if isolated else 'agy-switch.lock'
-    return private_lock((home or default_home()).resolve() / '.local/share/opena2a' / name, blocking=False)
+    home = (home or default_home()).resolve()
+    with private_lock(_state_root(home) / name, blocking=False):
+        if not maintenance:
+            try:
+                hold = json.loads(_hold_file(home).read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                raise LockBusy('agy_writeback_blocked') from None
+            else:
+                if not isolated or not isinstance(hold, dict) or hold.get('scope') != 'default-home':
+                    raise LockBusy('agy_writeback_blocked')
+        yield
 
 
 def default_home():
@@ -127,6 +157,48 @@ class LocalHost:
         if not any(account.id == target and account.agent == 'antigravity' and account.tracked
                    for account in load_accounts(self.account_path)):
             raise SwitchError('target_unknown')
+
+    def require_event(self, event_id):
+        if not valid_event_id(event_id):
+            raise SwitchError('event_unavailable')
+        try:
+            with closing(open_db_readonly()) as conn:
+                view = event_view(conn, event_id)
+        except sqlite3.Error:
+            raise SwitchError('event_unavailable') from None
+        if view is None or view['playbook'] != 'P-agy-global-switch' or view['status'] != 'open':
+            raise SwitchError('event_unavailable')
+        return {'id': view['id'], 'account': view.get('account')}
+
+    def claim_terminal_continuation(self, event_id):
+        if not valid_event_id(event_id):
+            return False
+        path = self.root / 'events' / (event_id + '.terminal')
+        path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            return False
+        os.close(fd)
+        return True
+
+    def hold_launches(self, plan):
+        atomic_private_text(_hold_file(self.home), json.dumps({'plan_id': plan.id, 'scope': plan.scope}))
+
+    def release_launches(self, view, pid):
+        if view.get('observation', {}).get('state') != 'writeback' or not view.get('launches_held'):
+            raise SwitchError('hold_unverified')
+        current = self.reader().runtime_id
+        if self.operator(pid, current) is None:
+            raise SwitchError('operator_required')
+        with launch_fence(self.home, maintenance=True):
+            marker = _hold_file(self.home)
+            hold = json.loads(marker.read_text(encoding='utf-8'))
+            if hold.get('plan_id') != view['plan_id'] or self.accounts.active_account() not in (
+                    view.get('target'), view.get('original')):
+                raise SwitchError('hold_unverified')
+            marker.unlink()
+        return 'hold_released'
 
     def reader(self, runtime=None):
         config = RegistryConfig(self.config.directory, 'local', self.runtime or runtime, b'')
@@ -466,3 +538,15 @@ class LocalHost:
                   'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()},
                   'restored': {key: pane.process for key, pane in plan.restored.items()}}
         atomic_private_text(self.root / (plan.id + '.json'), json.dumps(record))
+        if plan.event and plan.confirmed:
+            observation = record['view']['observation']['state']
+            if observation == 'writeback':
+                state = 'writeback'
+            elif plan.finished:
+                state = 'rolled_back' if 'rollback' in plan.account_steps else 'restored'
+            else:
+                state = 'in_progress'
+            event_id = plan.event['id']
+            atomic_private_text(self.root / 'events' / (event_id + '.json'), json.dumps({
+                'event_id': event_id, 'state': state, 'observation': observation, 'updated_at': format_utc(),
+            }))

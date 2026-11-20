@@ -118,6 +118,11 @@ approved operator and record which tool versions and evidence are available.
   switching, after restoring, and through at least one hour of observation.
   Recheck identity on any timestamp change. Escalate suspected write-back
   and preserve unresolved restore records for rootorc.
+- With the CLI, `--step finish` releases the normal launch restrictions
+  after recovery. Keep the foreground executor running and check
+  `--step observe` for `observed`, `observation_missing`, or `writeback`.
+  On confirmed write-back, coordinate recovery with rootorc before the
+  operator releases the scoped hold.
 
 ### Failure and rollback
 

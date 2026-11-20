@@ -7,16 +7,18 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import stat
 import struct
 import sys
 
 from .daemon.service import LockBusy
 from .ops.agy_switch import ACCOUNT_ACTIONS, RESTORE_EVIDENCE, STEPS, Plan, SwitchError
-from .ops.agy_switch_host import LocalHost, launch_fence
+from .ops.agy_switch_host import LocalHost, launch_fence, switch_fence
 from .paths import data_dir
 from .quota.accounts import AccountError, is_account_id
 from .runner import CommandError
+from .store import StoreError
 
 _PLAN = re.compile(r'[0-9a-f]{32}')
 _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
@@ -25,7 +27,7 @@ _REPLY_LIMIT = 192 * 1024
 _OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
                  'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back',
                  'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived',
-                 'routes_applied', 'routes_verified'})
+                 'routes_applied', 'routes_verified', 'observing', 'observed', 'hold_released'})
 _EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches', *RESTORE_EVIDENCE,
              'composer-empty', 'progress-observed')
 
@@ -81,7 +83,8 @@ def receive_request(listener, plan):
                 view = plan.view('invalid_arguments')
             else:
                 view = plan.request(pid=peer, **request)
-        except (ValueError, OSError, CommandError, AccountError, RecursionError):
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, CommandError, AccountError,
+                StoreError, sqlite3.Error, RecursionError):
             view = plan.view('control_failed')
         try:
             connection.sendall(json.dumps(view).encode())
@@ -108,18 +111,33 @@ def _emit(view, machine):
     print(json.dumps(view, ensure_ascii=True, indent=None if machine else 2), flush=True)
 
 
-def _serve(host, plan, *, machine):
+def _serve(host, plan, *, machine, release_launches):
     endpoint = host.root / (plan.id + '.sock')
     with control_socket(endpoint) as listener:
         host.record(plan)
         _emit(plan.view(), machine)
-        while not plan.finished and plan.clock() < plan.deadline:
-            try:
-                receive_request(listener, plan)
-            except TimeoutError:
-                pass
-    _emit(plan.view('finished' if plan.finished else 'plan_expired'), machine)
-    return 0 if plan.finished else 1
+        launches_released = False
+        try:
+            while plan.finished or plan.clock() < plan.deadline:
+                state = plan.poll_observation()
+                if plan.finished:
+                    if not launches_released:
+                        release_launches()
+                        launches_released = True
+                    if state != 'observing':
+                        break
+                try:
+                    receive_request(listener, plan)
+                except TimeoutError:
+                    pass
+        finally:
+            plan.interrupt_observation()
+    state = plan.watch.state if plan.watch else 'not_started'
+    code = 'plan_expired'
+    if plan.finished:
+        code = 'finished' if state in ('not_started', 'observed') else state
+    _emit(plan.view(code), machine)
+    return 0 if code == 'finished' else 1
 
 
 def _archived_status(root, plan_id):
@@ -132,6 +150,8 @@ def _archived_status(root, plan_id):
     view = record['view']
     if view.get('plan_id') != plan_id:
         raise SwitchError('control_failed')
+    if view.get('observation', {}).get('state') == 'observing':
+        view['observation']['state'] = 'observation_missing'
     return dict(view, code='archived')
 
 
@@ -146,10 +166,11 @@ def main(argv=None):
     switch.add_argument('--plan', action='store_true', help='read-only preview')
     switch.add_argument('--scope', choices=('default-home', 'all-agy'))
     switch.add_argument('--pause-until', metavar='YYYY-MM-DD')
-    switch.add_argument('--step', choices=STEPS)
+    switch.add_argument('--step', choices=(*STEPS, 'release-hold'))
     switch.add_argument('--tab')
     switch.add_argument('--action', choices=(*ACCOUNT_ACTIONS, 'exit'))
     switch.add_argument('--evidence', choices=_EVIDENCE)
+    switch.add_argument('--event-id')
     switch.add_argument('--json', action='store_true')
     machine = False
     try:
@@ -162,40 +183,51 @@ def main(argv=None):
                 raise SwitchError('invalid_arguments')
             host = LocalHost()
             host.require_target(args.to)
+            event = host.require_event(args.event_id) if args.event_id else None
             scope = args.scope or 'default-home'
             until = date.fromisoformat(args.pause_until) if args.pause_until else None
             if (scope == 'all-agy') != (until is not None) or until and until.isoformat() != args.pause_until:
                 raise SwitchError('pause_date_required')
             if args.plan:
-                _emit(Plan(host, args.to, scope, pause_until=until).view(preview=True), machine)
+                _emit(Plan(host, args.to, scope, pause_until=until, event=event).view(preview=True), machine)
                 return 0
-            with ExitStack() as stack:
-                stack.enter_context(launch_fence(host.home))
+            with switch_fence(host.home), ExitStack() as stack:
+                stack.enter_context(launch_fence(host.home, maintenance=True))
                 if scope == 'all-agy':
-                    stack.enter_context(launch_fence(host.home, isolated=True))
-                return _serve(host, Plan(host, args.to, scope, pause_until=until), machine=machine)
+                    stack.enter_context(launch_fence(host.home, isolated=True, maintenance=True))
+                plan = Plan(host, args.to, scope, pause_until=until, event=event)
+                return _serve(host, plan, machine=machine, release_launches=stack.close)
         plan_id = args.confirm or args.plan_id
-        if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope or args.pause_until
+        if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope or args.pause_until or args.event_id
                 or not (bool(args.confirm) ^ bool(args.step))):
             raise SwitchError('invalid_arguments')
+        root = data_dir() / 'agy-switch'
+        if args.step == 'release-hold':
+            if args.tab or args.action or args.evidence:
+                raise SwitchError('invalid_arguments')
+            code = LocalHost().release_launches(_archived_status(root, plan_id), os.getpid())
+            _emit({'plan_id': plan_id, 'code': code}, machine)
+            return 0
         request = {'step': 'confirm' if args.confirm else args.step, 'tab': args.tab,
                    'action': args.action, 'evidence': args.evidence}
         if not _request_valid(request):
             raise SwitchError('invalid_arguments')
-        root = data_dir() / 'agy-switch'
         try:
             view = send_request(root / (plan_id + '.sock'), request)
         except (FileNotFoundError, ConnectionRefusedError):
-            if request['step'] != 'status':
+            if request['step'] not in ('status', 'observe'):
                 raise SwitchError('plan_not_running') from None
             view = _archived_status(root, plan_id)
+            if request['step'] == 'observe':
+                view['code'] = view.get('observation', {}).get('state', 'not_started')
         if not isinstance(view, dict) or view.get('plan_id') != plan_id:
             raise SwitchError('control_failed')
         _emit(view, machine)
         return 0 if view.get('code') in _OK else 1
     except (SwitchError, LockBusy) as error:
         code = str(error)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, CommandError, AccountError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, CommandError, AccountError,
+            StoreError, sqlite3.Error, RecursionError):
         code = 'switch_unavailable'
     _emit({'code': code}, machine)
     return 2

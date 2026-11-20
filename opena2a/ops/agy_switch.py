@@ -7,6 +7,7 @@ from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from ..daemon.orca import _identifier
 from ..runner import CommandError
+from .agy_switch_watch import CredentialWatch
 
 
 class SwitchError(ValueError):
@@ -46,7 +47,8 @@ class Census:
 ACCOUNT_ACTIONS = ('import', 'switch', 'refresh', 'routes', 'rollback')
 STEPS = ('status', 'check-idle', 'approve', 'revoke', 'exit', 'check-exit',
          'prepare', 'import', 'switch', 'verify', 'verify-original', 'rollback',
-         'restore', 'check-restore', 'continue', 'check-continue', 'exit-restored', 'routes', 'finish')
+         'restore', 'check-restore', 'continue', 'check-continue', 'exit-restored', 'routes',
+         'observe', 'stop-observation', 'finish')
 RESTORE_EVIDENCE = ('history-ready', 'history-unfinished', 'history-timer', 'draft-restored')
 IDLE_TIMEOUT = 1800
 
@@ -75,7 +77,7 @@ def restore_argv(pane):
 
 
 class Plan:
-    def __init__(self, host, target, scope, *, pause_until=None, clock=time.monotonic):
+    def __init__(self, host, target, scope, *, pause_until=None, event=None, clock=time.monotonic):
         self.host = host
         self.id = uuid4().hex
         self.target = target
@@ -109,6 +111,10 @@ class Plan:
         self.terminal_claim = None
         self.finished = False
         self.drafts = set()
+        self.event = event
+        self.watch = None
+        self.watch_stage = None
+        self.launches_held = False
 
     def _selected(self, census):
         return tuple(pane for pane in census.panes if pane.home == 'default'
@@ -167,6 +173,9 @@ class Plan:
                 'verified_account': self.verified_account,
                 'continuations': dict(self.continuations), 'terminal_claim': self.terminal_claim,
                 'finished': self.finished,
+                'event_id': self.event['id'] if self.event else None,
+                'observation': self.watch.view() if self.watch else {'state': 'not_started'},
+                'launches_held': self.launches_held,
                 'routing': self.route_state,
                 'pause_until': self.pause_until.isoformat() if self.pause_until else None,
                 'pauses': [{'account': account, 'from': before.isoformat() if before else None, 'until': until.isoformat()}
@@ -185,7 +194,11 @@ class Plan:
 
     def request(self, step, *, pid, tab=None, evidence=None, action=None):
         try:
-            self._require_live()
+            if self.finished:
+                if step not in ('status', 'observe', 'stop-observation', 'revoke'):
+                    raise SwitchError('plan_finished')
+            else:
+                self._require_live()
             code = self._request(step, pid, tab, evidence, action)
         except SwitchError as error:
             code = str(error)
@@ -193,12 +206,18 @@ class Plan:
 
     def _request(self, step, pid, tab, evidence, action):
         if step == 'status':
-            self._refresh()
+            if not self.finished:
+                self._refresh()
             return 'status'
         if step == 'confirm' and self.confirmed:
             self._operator(pid)
             return 'already_confirmed'
         operator = self._operator(pid)
+        if step == 'observe':
+            return self.poll_observation(force=True)
+        if step == 'stop-observation':
+            self.interrupt_observation()
+            return self.watch.state if self.watch else 'not_started'
         if step != 'revoke':
             self._refresh()
         if step == 'check-idle':
@@ -255,6 +274,7 @@ class Plan:
                                           for key in self.exits if self.tabs[key].home == 'default')):
                 return 'recovery_incomplete'
             self.finished = True
+            self.poll_observation(force=True)
             self.host.record(self)
             return 'finished'
         raise SwitchError('step_unavailable')
@@ -315,6 +335,8 @@ class Plan:
             self._require_approvals('routes')
         if self.original is None:
             original, needs_import = self.host.accounts.prepare_accounts(self.target, self._default_tabs())
+            if self.event and self.event.get('account') not in (None, original):
+                raise SwitchError('event_account_changed')
             if original == self.target and self.scope == 'default-home':
                 raise SwitchError('already_active')
             if needs_import:
@@ -352,7 +374,10 @@ class Plan:
         except (CommandError, ValueError):
             result = 'verification_unavailable'
         if result == 'verified':
-            self.verified_account = account
+            if self.watch and self.watch.expected == account and self.watch.state == 'writeback':
+                result = 'writeback'
+            else:
+                self.verified_account = account
         return result
 
     def _account_step(self, step, evidence):
@@ -372,13 +397,21 @@ class Plan:
         if step == 'verify':
             if 'rollback' in self.account_steps:
                 raise SwitchError('new_plan_required')
-            return self._record_account(step, self._verify_account(self.target, evidence, require_available=True))
+            result = self._verify_account(self.target, evidence, require_available=True)
+            if result == 'verified':
+                self._start_observation(self.target, 'switch')
+                if self.watch.state == 'writeback':
+                    result = 'writeback'
+            return self._record_account(step, result)
         self._require_approvals('rollback', 'refresh')
         before = self.host.accounts.active_account()
         if before not in (self.target, self.original):
             raise SwitchError('identity_unverified')
         if 'rollback' not in self.account_steps:
             self.verified_account = None
+            self.interrupt_observation()
+            self.watch = None
+            self.watch_stage = None
             self._record_account('rollback', 'rollback_unknown')
             if before == self.target:
                 try:
@@ -387,8 +420,13 @@ class Plan:
                     self.host.accounts.switch_account(self.original)
                 except CommandError:
                     return 'rollback_unknown'
+            if self.host.accounts.active_account() == self.original:
+                self._start_observation(self.original, 'rollback')
         result = self._verify_account(self.original, evidence, require_available=False)
         if result == 'verified':
+            self._start_observation(self.original, 'rollback')
+            if self.watch.state == 'writeback':
+                return self._record_account('rollback', 'writeback')
             if self.scope == 'all-agy' and self.route_state not in ('pending', 'restored', 'rollback_verified'):
                 self._require_approvals('routes')
                 self.revision = self.host.routing.apply(self.pauses, self.revision, rollback=True)
@@ -428,6 +466,10 @@ class Plan:
                 result = 'switched' if self.host.accounts.active_account() == self.target else 'switch_unknown'
         except CommandError:
             return step + '_unknown'
+        if result == 'switched':
+            self._start_observation(self.target, 'switch')
+            if self.watch.state == 'writeback':
+                result = 'writeback'
         return self._record_account(step, result)
 
     def _restore(self, step, tab, evidence):
@@ -445,6 +487,10 @@ class Plan:
             self.restores[tab] = 'restored'
             self.restored[tab] = current
             self.history[tab] = evidence
+            if all(self.restores.get(key) == 'restored' for key, old in self.tabs.items()
+                   if old.home == 'default' and self.exits.get(key) == 'exited'):
+                if self.poll_observation(force=True) == 'writeback':
+                    return 'writeback'
             self.host.record(self)
             return 'restored'
         self._require_approvals('exit')
@@ -535,6 +581,8 @@ class Plan:
         state = self.host.continuation_input(original, current)
         if state != 'empty' and not (state == 'input_unknown' and evidence == 'composer-empty'):
             return 'terminal_review'
+        if self.event and not self.host.claim_terminal_continuation(self.event['id']):
+            return 'terminal_claimed'
         self.terminal_claim = tab
         result = 'terminal_unknown' if state == 'empty' else 'terminal_operator'
         self._record_continue(tab, result)
@@ -547,3 +595,28 @@ class Plan:
         self.continuations[tab] = result
         self.host.record(self)
         return result
+
+    def _start_observation(self, account, stage):
+        if self.watch_stage != stage:
+            self.watch_stage = stage
+            self.watch = CredentialWatch(account, clock=self.clock)
+            self.poll_observation(force=True)
+
+    def poll_observation(self, *, force=False):
+        if self.watch is None:
+            return 'not_started'
+        if self.watch.state == 'observing' and (force or self.watch.due()):
+            if self.watch.sample(self.host.accounts.credential_sample) == 'writeback':
+                self.verified_account = None
+            self.host.record(self)
+        approver = 'rollback' if self.watch_stage == 'rollback' else 'switch'
+        if self.watch.state == 'writeback' and not self.launches_held and approver in self.approved:
+            self.host.hold_launches(self)
+            self.launches_held = True
+            self.host.record(self)
+        return self.watch.state
+
+    def interrupt_observation(self):
+        if self.watch and self.watch.state == 'observing':
+            self.watch.interrupt()
+            self.host.record(self)

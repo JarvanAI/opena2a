@@ -159,8 +159,9 @@ def agy_launch_main(argv=None):
             guard_paused(account)
             os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
                               *_agy_model_args(args.model, args.effort)])
-    except LockBusy:
-        print('launch_agy_switch_in_progress', file=sys.stderr)
+    except LockBusy as error:
+        print('launch_agy_writeback_review' if str(error) == 'agy_writeback_blocked'
+              else 'launch_agy_switch_in_progress', file=sys.stderr)
         return 2
     except LaunchError as error:
         print(error.code, file=sys.stderr)

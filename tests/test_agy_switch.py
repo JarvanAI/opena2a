@@ -377,6 +377,106 @@ class AgySwitchTests(unittest.TestCase):
                 routing.apply(changes, revision)
             self.assertTrue(path.read_text().endswith('# concurrent\n'))
 
+    def test_observation_requires_a_full_hour_without_sampling_gaps(self):
+        from opena2a.ops.agy_switch_watch import CredentialWatch
+
+        clock = [0]
+        watch = CredentialWatch('<agy-free>', clock=lambda: clock[0])
+        sample = lambda expected: (100, 'match')
+        watch.sample(sample)
+        for at in range(300, 3600, 300):
+            clock[0] = at
+            watch.sample(sample)
+        self.assertEqual(watch.view()['state'], 'observing')
+        clock[0] = 3600
+        watch.sample(lambda expected: (111, 'match'))
+        self.assertEqual(watch.view()['state'], 'observed')
+        self.assertEqual(watch.view()['mtime_changed'], True)
+        late = CredentialWatch('<agy-free>', clock=lambda: clock[0])
+        late.sample(sample)
+        clock[0] += 3599
+        late.sample(sample)
+        self.assertEqual(late.view()['state'], 'observation_missing')
+
+    def test_writeback_after_restores_is_recorded_and_fences_future_launches(self):
+        plan = self.ready_to_restore()
+        initial_samples = len(self.host.sampled_at)
+        self.bring_back(plan)
+        self.assertEqual(plan.request('finish', pid=8)['code'], 'finished')
+        self.assertEqual(plan.view()['observation']['state'], 'observing')
+        self.assertGreater(len(self.host.sampled_at), initial_samples)
+        self.host.active = '<agy-pro>'
+        self.clock[0] = 300
+        self.assertEqual(plan.request('observe', pid=8)['code'], 'writeback')
+        self.assertFalse(plan.view()['verified_account'])
+        self.assertEqual(self.host.holds, [plan.scope])
+
+    def test_archived_interrupted_observation_never_claims_success(self):
+        from opena2a.cli_agy import _archived_status
+        from opena2a.daemon.delivery import atomic_private_text
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan_id = 'f' * 32
+            atomic_private_text(root / (plan_id + '.json'), json.dumps({'view': {
+                'plan_id': plan_id, 'finished': True, 'observation': {'state': 'observing'},
+            }}))
+            view = _archived_status(root, plan_id)
+        self.assertEqual(view['observation']['state'], 'observation_missing')
+
+    def test_executor_releases_launch_lock_before_observation_finishes(self):
+        from opena2a.cli_agy import _serve
+        from unittest.mock import patch
+
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        released = []
+
+        def receive(listener, active):
+            if not active.finished:
+                self.assertEqual(active.request('finish', pid=8)['code'], 'finished')
+            else:
+                self.assertEqual(released, ['observing'])
+                self.clock[0] += 300
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            self.host.root = Path(directory)
+            with patch('opena2a.cli_agy.receive_request', side_effect=receive):
+                self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: released.append(
+                    plan.view()['observation']['state'])), 0)
+        self.assertEqual(plan.view()['observation']['state'], 'observed')
+
+    def test_writeback_hold_blocks_only_launches_in_affected_scope(self):
+        from opena2a.daemon.delivery import atomic_private_text
+        from opena2a.daemon.service import LockBusy
+        from opena2a.ops.agy_switch_host import launch_fence
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            marker = home / '.local/share/opena2a/agy-switch-hold.json'
+            atomic_private_text(marker, json.dumps({'scope': 'default-home'}))
+            with self.assertRaisesRegex(LockBusy, '^agy_writeback_blocked$'), launch_fence(home):
+                self.fail('default HOME must be fenced')
+            with launch_fence(home, isolated=True), launch_fence(home, maintenance=True):
+                pass
+            atomic_private_text(marker, json.dumps({'scope': 'all-agy'}))
+            with self.assertRaisesRegex(LockBusy, '^agy_writeback_blocked$'), launch_fence(home, isolated=True):
+                self.fail('isolated HOME must be fenced')
+
+    def test_bound_event_claim_cannot_be_repeated_by_another_executor(self):
+        from opena2a.ops.agy_switch_host import LocalHost
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            event = 'evt_' + 'e' * 32
+            with patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': str(home)}):
+                first = LocalHost(home=home, root=home)
+                later = LocalHost(home=home, root=home)
+                self.assertTrue(first.claim_terminal_continuation(event))
+                self.assertFalse(later.claim_terminal_continuation(event))
+                self.assertFalse(later.claim_terminal_continuation('../fixture'))
+
 
 class FakeHost:
     def __init__(self, census):
@@ -394,6 +494,8 @@ class FakeHost:
         self.mail_result = 'mail_accepted'
         self.route_receipt = 'routes_verified'
         self.restored_args = []
+        self.sampled_at = []
+        self.holds = []
 
     def scan(self):
         return self.census
@@ -460,3 +562,10 @@ class FakeHost:
     def verify_routes(self, account, revision, *, target_only):
         self.writes.append(('routes', account, target_only))
         return self.route_receipt
+
+    def credential_sample(self, expected):
+        self.sampled_at.append(expected)
+        return 100, 'match' if self.active == expected else 'mismatch'
+
+    def hold_launches(self, plan):
+        self.holds.append(plan.scope)

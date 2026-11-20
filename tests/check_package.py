@@ -486,6 +486,9 @@ def check_package():
         _run([str(entrypoint), '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
+        result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
+        if not all(flag in result.stdout for flag in ('--confirm', '--pause-until', '--event-id', '--step')):
+            raise CheckFailure('Installed agy switch help is missing a supported option.')
         test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, cwd=temp, env=env)
         _check_playbooks(members, entrypoint, cwd=temp, env=env)
 

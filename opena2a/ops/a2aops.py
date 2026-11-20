@@ -14,6 +14,7 @@ from ..daemon.delivery import atomic_private_text
 from ..daemon.events import DISPOSITION_CODES, event_view, write_disposition
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc
+from .agy_switch_receipts import event_receipt
 from .playbooks import load_playbooks, read_body
 
 
@@ -191,6 +192,9 @@ class NativeDsh:
             book = load_playbooks().get(book_id)
             record = {'event': event, 'body': read_body(book) if book else None,
                       'codes': {action: sorted(codes) for action, codes in DISPOSITION_CODES.items()}}
+            receipt = event_receipt(self.root, event)
+            if receipt is not None:
+                record['agy_switch'] = receipt
             atomic_private_text(turn / 'input.json', json.dumps(record))
             # Keep the adjacent plugin and patch together even in a non-filesystem install.
             for resource in ('patch.yml', 'harness.mjs'):
