@@ -11,12 +11,25 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.__main__ import main
-from opena2a.daemon.delivery import HumanChannel, _body, ack_delivery, advance_delivery
+from opena2a.daemon.delivery import HumanChannel, OrcaTransport, _body, ack_delivery, advance_delivery
 from opena2a.daemon.events import DetectionRules, detect_events, prune_closed_events
-from opena2a.daemon.orca import RuntimeSnapshot, Session
+from opena2a.daemon.orca import Recipient, RuntimeSnapshot, Session, _key
 from opena2a.store import MIGRATIONS, open_db
-from test_daemon_delivery import RECIPIENT, SCOPE, KEY, START, AFTER_15, AFTER_30, Transport
+from test_daemon_delivery import RECIPIENT, SECOND, SCOPE, KEY, START, AFTER_15, AFTER_30, Transport
 from test_daemon_orca import SyntheticRuntime
+
+
+class ResolverRuntime(SyntheticRuntime):
+    bound_run = {'id': 'run-1', 'coordinator_handle': 'term_owner-1'}
+
+    def __call__(self, argv, *, timeout):
+        args = argv[1:-3]
+        if args[:2] != ['orchestration', 'run-current']:
+            return super().__call__(argv, timeout=timeout)
+        assert args[2:] in (['--from', 'term_owner-1', '--full'], ['--from', 'term_worker', '--full'])
+        return json.dumps({'ok': True, '_meta': {'runtimeId': 'runtime-test'}, 'result': {
+            'run': self.bound_run,
+        }})
 
 
 class EventsTests(unittest.TestCase):
@@ -127,6 +140,129 @@ class EventsTests(unittest.TestCase):
             self.assertEqual(view['escalation']['code'], 'manual_review')
             self.assertEqual(self.cli('resolve', event.id, '--code', 'fixture@example.com'),
                              (2, '', 'invalid_arguments\n'))
+
+    def bind_resolver(self, runner):
+        secret = b'x' * 32
+        key_file = self.root / 'daemon-key'
+        key_file.write_text(secret.hex())
+        key_file.chmod(0o600)
+        config = self.root / 'daemon.toml'
+        config.write_text('''runtime_id = "runtime-test"
+[[recipients]]
+name = "fixture-root"
+mailbox = "run:run-1"
+''')
+        config.chmod(0o600)
+        self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_owner-1'}))
+        self.enterContext(patch('opena2a.daemon.orca.resolve_orca', return_value='/fiction/orca-ide'))
+        self.enterContext(patch('opena2a.daemon.orca.RuntimeReader.run', side_effect=runner))
+        return Recipient(_key(secret, 'recipient', 'fixture-root'), ('fixture-root',), 'run:run-1')
+
+    def resolve(self, conn, recipients, *, transport=None):
+        event = self.create_event(conn)
+        advance_delivery(conn, event, recipients, now=START, transport=transport or Transport(),
+                         notify_only=True)
+        self.assertEqual(self.cli('resolve', event.id, '--code', 'verified'), (0, 'resolved\n', ''))
+        return event
+
+    def resolution_keys(self, conn, event):
+        return {row['recipient_key'] for row in conn.execute("""
+            SELECT recipient_key FROM daemon_deliveries WHERE event_id = ? AND stage = 'resolution'
+        """, (event.id,))}
+
+    def test_single_rootorc_resolution_skips_self_across_restart(self):
+        resolver = self.bind_resolver(ResolverRuntime())
+        with closing(open_db()) as conn:
+            event = self.resolve(conn, (resolver,))
+            self.assertEqual(self.resolution_keys(conn, event), set())
+        with closing(open_db()) as conn:
+            transport = Transport()
+            advance_delivery(conn, event, (resolver,), now=AFTER_15, transport=transport)
+            self.assertEqual(transport.calls, [])
+            self.assertEqual(self.resolution_keys(conn, event), set())
+            view = json.loads(self.cli('show', event.id, '--json')[1])
+            self.assertEqual(view['resolution']['delivery'], 'complete')
+
+    def test_resolution_only_skips_matching_rootorc(self):
+        resolver = self.bind_resolver(ResolverRuntime())
+        recipients = (resolver, SECOND)
+        with closing(open_db()) as conn:
+            event = self.create_event(conn)
+            transport = Transport()
+            advance_delivery(conn, event, recipients, now=START, transport=transport)
+            self.assertEqual(self.cli('escalate', event.id, '--code', 'manual_review')[0], 0)
+            self.assertEqual(self.cli('resolve', event.id, '--code', 'verified')[0], 0)
+            transport.calls.clear()
+            advance_delivery(conn, event, recipients, now=AFTER_15, transport=transport)
+            self.assertEqual(self.resolution_keys(conn, event), {SECOND.key})
+            self.assertEqual([key for action, key, _ in transport.calls if action == 'mail'],
+                             [resolver.key, SECOND.key, SECOND.key])
+
+    def test_unknown_resolver_keeps_all_recipients(self):
+        from opena2a.runner import CommandError
+
+        def unavailable(*args, **kwargs):
+            raise CommandError('timeout')
+
+        resolver = self.bind_resolver(unavailable)
+        recipients = (resolver, SECOND)
+        with closing(open_db()) as conn:
+            event = self.resolve(conn, recipients)
+            self.assertEqual(self.resolution_keys(conn, event), {resolver.key, SECOND.key})
+
+    def test_resolution_matches_registry_recipient_key(self):
+        from opena2a.daemon.service import DaemonConfig
+
+        runtime = ResolverRuntime()
+        self.bind_resolver(runtime)
+        canonical = ('authority', 'profile', 'project-1-rootorc')
+        resolver = Recipient(_key(b'x' * 32, 'recipient', *canonical), canonical, 'run:run-1')
+        with (patch('opena2a.cli_events.load_daemon_config', return_value=DaemonConfig(directory={'fixture': 1})),
+              patch('opena2a.daemon.orca.read_directory', return_value=runtime.directory()),
+              closing(open_db()) as conn):
+            event = self.resolve(conn, (resolver, SECOND))
+            self.assertEqual(self.resolution_keys(conn, event), {SECOND.key})
+
+    def test_resolution_skips_only_the_exact_dispatch_mailbox(self):
+        runtime = ResolverRuntime()
+        runtime.bound_run = None
+        self.bind_resolver(runtime)
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_worker'}), closing(open_db()) as conn:
+            event = self.create_event(conn)
+            advance_delivery(conn, event, (SECOND,), now=START, transport=Transport())
+            with conn:
+                conn.execute("""
+                    INSERT INTO daemon_deliveries(event_id, recipient_key, receipt_id)
+                    VALUES (?, 'dispatch:dispatch-test', ?)
+                """, (event.id, 'receipt_' + 'e' * 32))
+            self.assertEqual(self.cli('resolve', event.id, '--code', 'verified'), (0, 'resolved\n', ''))
+            self.assertEqual(self.resolution_keys(conn, event), {SECOND.key})
+
+    def test_resolution_reaches_existing_human_channels(self):
+        resolver = self.bind_resolver(ResolverRuntime())
+        recipients = (resolver, SECOND)
+        for mode in ('file', 'feishu'):
+            with self.subTest(mode=mode):
+                self.path.unlink(missing_ok=True)
+                channel = HumanChannel(self.root / mode, mode=mode)
+                human = OrcaTransport(self.snapshot, channel)
+                messages = []
+                with (closing(open_db()) as conn,
+                      patch.object(human, 'send_mail', side_effect=['unreachable', 'accepted']) as mail,
+                      patch('opena2a.daemon.delivery._post_feishu',
+                            side_effect=lambda message: messages.append(message) or True)):
+                    event = self.resolve(conn, recipients, transport=human)
+                    mail.reset_mock(side_effect=True)
+                    mail.return_value = 'accepted'
+                    advance_delivery(conn, event, recipients, now=AFTER_15, transport=human,
+                                     notify_only=True)
+                    self.assertEqual([call.args[0] for call in mail.call_args_list], [SECOND])
+                    if mode == 'file':
+                        records = [json.loads(line) for line in channel.path.read_text().splitlines()]
+                        self.assertEqual([row.get('stage', 'alert') for row in records], ['alert', 'resolution'])
+                    else:
+                        self.assertEqual(len(messages), 2)
+                        self.assertIn('verified', messages[-1])
 
     def test_concurrent_conflicting_resolutions_have_one_winner(self):
         from opena2a.daemon.events import write_disposition

@@ -3,11 +3,15 @@
 import argparse
 from contextlib import closing
 import json
+import os
 import sqlite3
 import sys
 
 from .daemon.events import DISPOSITION_CODES, event_view, valid_event_id, write_disposition
-from .paths import db_path
+from .daemon.orca import RegistryConfig, _identifier, resolution_recipient
+from .daemon.service import _service_secret, load_daemon_config
+from .paths import data_dir, db_path
+from .runner import CommandError
 from .store import StoreError, open_db, open_db_readonly
 from .timeutil import format_utc
 
@@ -15,6 +19,25 @@ from .timeutil import format_utc
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError('invalid_arguments')
+
+
+def _resolver_key(conn, event_id):
+    handle = os.environ.get('ORCA_TERMINAL_HANDLE')
+    if not _identifier(handle):
+        return None
+    keys = {row['recipient_key'] for row in conn.execute("""
+        SELECT recipient_key FROM daemon_deliveries
+        WHERE event_id = ? AND stage = 'alert' AND recipient_key NOT LIKE 'human:%'
+    """, (event_id,))}
+    if not keys:
+        return None
+    try:
+        config = load_daemon_config()
+        registry = RegistryConfig(config.directory, config.environment, config.runtime_id,
+                                  _service_secret(data_dir(), create=False), config.recipients)
+        return resolution_recipient(registry, handle, keys)
+    except (CommandError, OSError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
 
 
 def main(argv=None):
@@ -45,7 +68,9 @@ def main(argv=None):
                     print(key, value if value is not None else '-')
             return 0
         with closing(open_db()) as conn:
-            status = write_disposition(conn, args.event_id, args.action, args.code, now=format_utc())
+            resolver = _resolver_key(conn, args.event_id) if args.action == 'resolve' else None
+            status = write_disposition(conn, args.event_id, args.action, args.code,
+                                       now=format_utc(), resolver_key=resolver)
         print(status)
         return 0 if status in ('resolved', 'escalated') else 1
     except ValueError:

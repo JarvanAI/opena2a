@@ -147,7 +147,8 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False, 
     if disposition_recipients is not None:
         recipients = tuple(dict.fromkeys(r for r in disposition_recipients if _valid(_RECIPIENT_KEY, r.key)))
     row = conn.execute("""
-        SELECT escalation_code, resolution_code FROM daemon_events WHERE id = ?
+        SELECT escalation_code, resolution_code, resolution_excluded_recipient, human_at
+        FROM daemon_events WHERE id = ?
     """, (event.id,)).fetchone()
     if row is not None:
         for stage in _STAGES[1:]:
@@ -155,32 +156,45 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False, 
             if code is None:
                 continue
             notice = replace(event, delivery_stage=stage, disposition_code=code)
-            codes.extend(_advance_stage(conn, notice, recipients, now, transport, False, notify_only).codes)
-            _complete_stage(conn, notice, now)
+            excluded = row['resolution_excluded_recipient'] if stage == 'resolution' else None
+            targets = tuple(r for r in recipients if r.key != excluded)
+            human_due = stage == 'resolution' and (row['human_at'] is not None
+                                                   or notify_only and notice.severity == 'human')
+            # A resolution addressed only to the resolver needs no fallback.
+            skip_empty = excluded is not None and not targets and not human_due and not conn.execute("""
+                SELECT 1 FROM daemon_deliveries WHERE event_id = ? AND stage = 'resolution'
+            """, (event.id,)).fetchone()
+            if not skip_empty:
+                codes.extend(_advance_stage(conn, notice, targets, now, transport, False, notify_only,
+                                            human_due=human_due).codes)
+            _complete_stage(conn, notice, now, human_due=human_due, skip_empty=skip_empty)
     return DeliveryResult(tuple(codes))
 
 
-def _complete_stage(conn, event, now):
+def _complete_stage(conn, event, now, *, human_due, skip_empty):
     stage = event.delivery_stage
     with conn:
         conn.execute(f"""
             UPDATE daemon_events SET {stage}_delivered_at = ?
             WHERE id = ? AND {stage}_delivered_at IS NULL
-                AND ({stage}_human_at IS NOT NULL OR EXISTS (
+                AND (NOT ? OR {stage}_human_at IS NOT NULL)
+                AND (? OR {stage}_human_at IS NOT NULL OR EXISTS (
                     SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
                 ))
                 AND NOT EXISTS (
                     SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
                         AND ack_at IS NULL AND human_at IS NULL
                 )
-        """, (now, event.id, stage, stage))
+        """, (now, event.id, human_due, skip_empty, stage, stage))
 
 
-def _advance_stage(conn, event, recipients, now, transport, dry_run, notify_only):
+def _advance_stage(conn, event, recipients, now, transport, dry_run, notify_only, *, human_due=False):
     current = _open_event(conn, event)
     if current is None or (event.severity == 'automatic' and event.delivery_stage == 'alert'):
         return DeliveryResult()
-    human_now = notify_only and (event.severity == 'human' or event.disposition_code == 'human_required')
+    human_now = human_due or (notify_only and (
+        event.severity == 'human' or event.disposition_code == 'human_required'
+    ))
     if not recipients and event.scope == 'session' and event.owner is None and not human_now:
         return DeliveryResult(('owner_unknown',))
     if dry_run:
