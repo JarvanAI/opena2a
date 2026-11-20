@@ -38,7 +38,7 @@ orca = { min = "1.4.263", max = "1.4.263" }
 
 [[playbooks]]
 id = "P-agy-global-switch"
-title = "Antigravity recovery decision and isolated fallback"
+title = "Antigravity manual global switch and isolated fallback"
 operation = "agy_global_switch"
 file = "P-agy-global-switch.md"
 [playbooks.versions]
