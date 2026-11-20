@@ -92,10 +92,12 @@ def _show(conn, accounts, args, rules) -> int:
     rows = latest_quota(conn, accounts, now, rules.max_age_minutes)
     forecasts = []
     for row in rows:
-        samples = load_samples(conn, row.account, row.pool, row.period, cutoff) if row.status == 'ok' else []
-        if not samples and row.status == 'ok':
-            samples = [(row.observed_at, row.used_percent)]
-        forecasts.append(forecast(samples, row.resets_at, now, rules))
+        samples = []
+        if row.status == 'ok':
+            samples = load_samples(conn, row.account, row.pool, row.period, cutoff, row.source, row.resets_at)
+            if not samples:
+                samples = [(row.observed_at, row.used_percent)]
+        forecasts.append(forecast(samples, row.resets_at, now, rules, period=row.period))
 
     tracked_ids = {account.id for account in accounts if account.tracked}
     credits = [item for item in latest_credits(conn) if item.account in tracked_ids]

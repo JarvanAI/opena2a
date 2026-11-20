@@ -104,6 +104,28 @@ class CliQuotaTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('warning: source_agy_auth_timeout\n', err)
 
+    def test_forecast_uses_only_latest_source(self):
+        now = utc_now()
+        with closing(open_db()) as conn, conn:
+            for source, minutes_ago, used in (
+                ('orca', 45, 98), ('codex-auth', 30, 99),
+                ('orca', 15, 98), ('codex-auth', 0, 99),
+            ):
+                at = format_utc(now - timedelta(minutes=minutes_ago))
+                run = conn.execute(
+                    'INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, 1)', (source, at),
+                ).lastrowid
+                conn.execute(
+                    'INSERT INTO quota_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (run, '<codex>', 'codex', 'default', '5h', used, format_utc(now + timedelta(hours=2)), at),
+                )
+
+        code, out, _ = self.invoke('show', '--cached', '--json', '--agent', 'codex')
+        self.assertEqual(code, 0)
+        row, = json.loads(out)['rows']
+        self.assertEqual(row['source'], 'codex-auth')
+        self.assertEqual((row['forecast']['status'], row['forecast']['sample_count']), ('idle', 2))
+
     def test_missing_accounts_exits_2(self):
         (self.config / 'accounts.toml').unlink()
         code, out, err = self.invoke('show', '--cached')
