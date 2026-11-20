@@ -58,6 +58,21 @@ class ForecastTests(unittest.TestCase):
         result = forecast([(at(11), 100)], at(10), at(11), self.rules, period=None)
         self.assertEqual(result.status, 'reset_passed')
 
+    def test_recent_flat_wins_over_window_average(self):
+        samples = [(at(0), 0), (at(1), 50), (at(8), 50), (at(9, 30), 50), (at(11), 50)]
+        reset = '2026-09-16T00:00:00Z'
+        result = forecast(samples, reset, at(11), self.rules, period='weekly')
+        self.assertEqual(result.status, 'idle')
+        self.assertEqual((result.rate_per_hour, result.basis_minutes, result.sample_count), (0.0, 180, 3))
+
+    def test_recent_growth_uses_window_average(self):
+        samples = [(at(0), 0), (at(1), 50), (at(8), 50), (at(9, 30), 50), (at(11), 51)]
+        reset = '2026-09-16T00:00:00Z'
+        result = forecast(samples, reset, at(11), self.rules, period='weekly')
+        self.assertEqual(result.status, 'exhausts_before_reset')
+        self.assertAlmostEqual(result.rate_per_hour, 51 / 11)
+        self.assertEqual(result.basis_minutes, 11 * 60)
+
     def test_weekly_uses_window_average(self):
         samples = [(at(10, 45), 30), (at(11), 31)]
         reset = '2026-09-12T11:00:00Z'
