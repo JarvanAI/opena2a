@@ -1662,6 +1662,8 @@ P4 交付本机单实例的 systemd 用户服务、定时额度采集、心跳�
 | D17 账号级告警归属（已定，rootorc 2026-11-20） | 采用 B。账号级告警只用 P2 核实的激活账号。隔离 agyw 等会话只发会话级告警。rootorc 无需维护绑定表。完整会话账号关联交 P7。 | 全局激活身份不能证明隔离会话使用哪个账号。 |
 | D18 `recommend` 现算（已定，rootorc 2026-11-20） | 采用 A。P4 由 CLI 现算推荐，服务维护额度事实。预计算留待后续排期。 | P4 先交付值守与告警，也保留 P3 每次请求的决策记录。 |
 | D19 认证失败影响（已定，rootorc 2026-11-20） | 采用 A。P4 的认证失败只分类和提醒。后续有可识别且可证明账号归属的失败码时，再考虑推荐硬过滤。 | agy 终端的 401 足够告警。当前通用 `agy_usage_error` 缺少拦截所需的证据。 |
+| D20 没有 Registry 配置时的收件人（已定，rootorc 2026-11-20 17:50，依据 P4 实现时的提问） | `daemon.toml` 支持一份静态的 `recipients` 列表，每项写 canonical 名字和 Run 邮箱（例如 `run:<run-id>`）。没有配置 Registry 目录时，用这份列表，并警告 `registry_unconfigured`。账号级事件发给列表里的所有人。配了 Registry 之后，以 Registry 为准，静态列表不再使用。 | 原计划只认 Registry。本机目前没有 Registry 目录配置，V1 的那份已经不在了。 | 演练用的配置放在私有区的 dogfood 目录，用 `--config` 传入。正式的 `~/.config/opena2a/daemon.toml` 在启用服务时由 rootorc 写。 |
+| D17 补充（2026-11-20 17:50） | Orca 当前版本的只读接口证明不了一个会话用的是默认 HOME 还是隔离 HOME。这种会话记 `account_home_unknown`，只发会话级告警。只有拿到结构化的证据时，才把账号级告警扇出到相关会话。 | — | — |
 
 待 Human 确定长期告警渠道。服务启用由 rootorc 另向 Human 确认。
 
