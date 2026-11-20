@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,23 @@ class CatalogInventoryTests(unittest.TestCase):
             run_command([sys.executable, '-c', 'print("SECRET_STDOUT"); raise SystemExit(7)'])
         self.assertEqual(ctx.exception.code, 'exit_7')
         self.assertNotIn('SECRET_STDOUT', str(ctx.exception))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_keyboard_interrupt_kills_process_group(self):
+        interrupt = KeyboardInterrupt()
+        with (
+            patch('opena2a.runner.subprocess.Popen') as popen,
+            patch('opena2a.runner.os.killpg') as killpg,
+        ):
+            process = popen.return_value.__enter__.return_value
+            process.pid = 1234
+            process.communicate.side_effect = interrupt
+
+            with self.assertRaises(KeyboardInterrupt) as ctx:
+                run_read_only_command(['slow'])
+
+            killpg.assert_called_once_with(process.pid, signal.SIGKILL)
+            self.assertIs(ctx.exception, interrupt)
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
     def test_timeout_kills_process_group(self):
