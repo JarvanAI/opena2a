@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 import time
-from uuid import uuid4
+from uuid import NAMESPACE_OID, uuid4, uuid5
 
 
 class SwitchError(ValueError):
@@ -38,7 +38,7 @@ class Census:
 
 
 ACCOUNT_ACTIONS = ('import', 'switch', 'refresh', 'routes', 'rollback')
-STEPS = ('status', 'check-idle', 'approve', 'revoke')
+STEPS = ('status', 'check-idle', 'approve', 'revoke', 'exit', 'check-exit')
 IDLE_TIMEOUT = 1800
 
 
@@ -57,6 +57,7 @@ class Plan:
         self.approver = None
         self.confirmed = False
         self.approved = set()
+        self.exits = {}
 
     def _selected(self, census):
         return tuple(pane for pane in census.panes if self.scope == 'all-agy' or pane.home == 'default')
@@ -67,10 +68,14 @@ class Plan:
             raise SwitchError('inventory_changed')
         if observed.codes:
             raise SwitchError('inventory_blocked')
-        current = self._selected(observed)
-        if {pane.binding for pane in current} != {pane.binding for pane in self.tabs.values()}:
+        current = {pane.handle: pane for pane in self._selected(observed)}
+        originals = {pane.handle: (tab, pane) for tab, pane in self.tabs.items()}
+        if (current.keys() - originals.keys()
+                or any(current[handle].binding != originals[handle][1].binding
+                       or self.exits.get(originals[handle][0]) == 'exited' for handle in current)
+                or any(originals[handle][0] not in self.exits for handle in originals.keys() - current.keys())):
             raise SwitchError('inventory_changed')
-        self.current = {pane.handle: pane for pane in current}
+        self.current = current
 
     def _idle(self, tab, pane):
         return pane.state == 'idle' or (pane.state == 'observe'
@@ -81,7 +86,7 @@ class Plan:
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
             tabs.append({'tab': tab, 'home': pane.home,
-                         'state': 'idle' if self._idle(tab, pane) else pane.state,
+                         'state': self.exits.get(tab, 'idle' if self._idle(tab, pane) else pane.state),
                          'operator_required': not pane.dispatched})
         ready = not self.census.codes and all(row['state'] == 'idle' for row in tabs)
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
@@ -119,10 +124,10 @@ class Plan:
         if step != 'revoke':
             self._refresh()
         if step == 'check-idle':
-            original = self.tabs.get(tab)
-            if original is None:
-                raise SwitchError('tab_unknown')
-            pane = self.current[original.handle]
+            original = self._tab(tab)
+            pane = self.current.get(original.handle)
+            if pane is None:
+                raise SwitchError('tab_exited')
             if pane.state == 'observe' and evidence in ('idle', 'timer', 'stalled'):
                 self.idle_checks[tab] = pane.observation
             return 'idle' if self._idle(tab, pane) else 'waiting_idle'
@@ -139,6 +144,8 @@ class Plan:
             if action not in (*ACCOUNT_ACTIONS, 'exit') or step == 'approve' and action == 'exit':
                 raise SwitchError('action_unknown')
             if step == 'approve':
+                if self.exits:
+                    raise SwitchError('approval_window_closed')
                 self.approved.add(action)
                 code = 'approved'
             else:
@@ -146,4 +153,41 @@ class Plan:
                 code = 'revoked'
             self.host.record(self)
             return code
+        if step == 'exit':
+            return self._exit(tab)
+        if step == 'check-exit':
+            pane = self._tab(tab)
+            if tab not in self.exits or pane.handle in self.current or not self.host.exited(pane):
+                return 'exit_unverified'
+            self._record_exit(tab, 'exited')
+            return 'exited'
         raise SwitchError('step_unavailable')
+
+    def _tab(self, tab):
+        if tab not in self.tabs:
+            raise SwitchError('tab_unknown')
+        return self.tabs[tab]
+
+    def _nonce(self, step, tab):
+        return str(uuid5(NAMESPACE_OID, f'opena2a:agy-switch:{self.id}:{step}:{tab}'))
+
+    def _record_exit(self, tab, code):
+        self.exits[tab] = code
+        self.host.record(self)
+
+    def _exit(self, tab):
+        pane = self._tab(tab)
+        if not self.approved >= {'exit', 'switch', 'rollback'}:
+            raise SwitchError('approval_required')
+        if tab in self.exits:
+            return self.exits[tab]
+        current = self.current.get(pane.handle)
+        if current is None or not self._idle(tab, current):
+            raise SwitchError('waiting_idle')
+        if not current.dispatched:
+            self._record_exit(tab, 'operator_exit')
+            return 'operator_exit'
+        self._record_exit(tab, 'exit_unknown')
+        result = self.host.exit(current, self._nonce('exit', tab))
+        self._record_exit(tab, result)
+        return result

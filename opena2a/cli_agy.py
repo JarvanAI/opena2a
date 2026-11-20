@@ -21,7 +21,8 @@ _PLAN = re.compile(r'[0-9a-f]{32}')
 _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
 _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
-_OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked'})
+_OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
+                 'exit_sent', 'exited'})
 
 
 class _Parser(argparse.ArgumentParser):
@@ -105,6 +106,7 @@ def _emit(view, machine):
 def _serve(host, plan, *, machine):
     endpoint = host.root / (plan.id + '.sock')
     with control_socket(endpoint) as listener:
+        host.record(plan)
         _emit(plan.view(), machine)
         while plan.clock() < plan.deadline:
             try:

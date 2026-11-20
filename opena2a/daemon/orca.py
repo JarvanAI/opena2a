@@ -174,7 +174,8 @@ class RuntimeReader:
         timeout = min(timeout, remaining)
         if self.runner is run_command:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
-            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else ()
+            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else (
+                ('agent_prompt_blocked',) if argv[1:3] == ['terminal', 'send'] else ())
             return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors)
         return self.runner(argv, timeout=timeout)
 

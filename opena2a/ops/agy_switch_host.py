@@ -11,7 +11,7 @@ from uuid import UUID
 from ..daemon.delivery import atomic_private_text
 from ..daemon.orca import (
     RegistryConfig, RuntimeReader, _activity, _endpoint, _identifier, _object,
-    _paged_workers, _registry_owners, _rows, _runs, _same_endpoint,
+    _paged_workers, _registry_owners, _rows, _runs, _same_endpoint, match_screen,
 )
 from ..daemon.service import load_daemon_config, private_lock
 from ..directory import read_directory
@@ -91,6 +91,23 @@ def launch_fence(home=None):
                         blocking=False)
 
 
+def composer_state(screen, handle):
+    if (screen.get('handle') != handle or screen.get('source') != 'screen'
+            or screen.get('status') != 'running' or screen.get('truncated') is not False
+            or screen.get('limited') is True):
+        return 'input_unknown'
+    tail = screen.get('tail')
+    draft = screen.get('draft')
+    if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
+            or not isinstance(draft, str) or match_screen('antigravity', tail[-8:], waiting=True)):
+        return 'input_unknown'
+    if re.search(r'\[Pasted text #\d+ \+\d+ lines?\]', draft):
+        return 'folded_paste'
+    if draft:
+        return 'draft'
+    return 'empty' if any(line.strip() == '›' for line in tail[-8:]) else 'input_unknown'
+
+
 class LocalHost:
     def __init__(self, *, proc=Path('/proc'), runner=run_command, home=None, account_path=None, root=None):
         self.proc = proc
@@ -99,6 +116,7 @@ class LocalHost:
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
+        self.runtime = self.config.runtime_id
         if self.config.environment != 'local':
             raise SwitchError('local_runtime_required')
 
@@ -108,9 +126,10 @@ class LocalHost:
             raise SwitchError('target_unknown')
 
     def reader(self, runtime=None):
-        config = RegistryConfig(self.config.directory, 'local', self.config.runtime_id or runtime, b'')
+        config = RegistryConfig(self.config.directory, 'local', self.runtime or runtime, b'')
         reader = RuntimeReader(config, self.runner, b'', budget=60)
         reader.fence()
+        self.runtime = reader.runtime_id
         return reader
 
     def processes(self):
@@ -273,6 +292,53 @@ class LocalHost:
         except (OSError, ValueError, CommandError):
             return None
         return None
+
+    def _bound_terminal(self, reader, pane):
+        listed = [row for row in self._terminals(reader) if row.get('handle') == pane.handle]
+        if len(listed) != 1:
+            raise SwitchError('orca_endpoint_changed')
+        row, endpoint = self._verify_pane(reader, listed[0])
+        processes = self.processes()
+        shell = processes.get(pane.shell[0])
+        if (endpoint.incarnation != pane.incarnation or shell is None or shell.key != pane.shell
+                or not self._shell_matches(shell, row)):
+            raise SwitchError('orca_endpoint_changed')
+        return endpoint, shell, processes
+
+    def exited(self, pane):
+        _, shell, processes = self._bound_terminal(self.reader(), pane)
+        return pane.process[0] not in processes and shell.foreground == shell.group
+
+    def exit(self, pane, nonce):
+        reader = self.reader()
+        endpoint, shell, processes = self._bound_terminal(reader, pane)
+        process = processes.get(pane.process[0])
+        if (process is None or process.key != pane.process or shell.foreground != process.group
+                or endpoint.agent != 'antigravity' or not endpoint.writable):
+            return 'exit_unverified'
+        if endpoint.waiting is not False or 'terminal.prompt-delivery.v1' not in reader.capabilities:
+            return 'operator_exit'
+        screen = _object(reader.query('terminal', 'read', '--terminal', pane.handle,
+                                      '--screen', '--limit', '80').get('terminal'))
+        input_status = composer_state(screen, pane.handle)
+        if input_status != 'empty':
+            return input_status
+        current, current_shell, now = self._bound_terminal(reader, pane)
+        if (not _same_endpoint(endpoint, current) or current.waiting is not False
+                or current.last_output_at != endpoint.last_output_at or not current.writable
+                or current_shell.foreground != process.group or now.get(process.pid) != process):
+            return 'exit_unverified'
+        try:
+            result = _object(reader.query(
+                'terminal', 'send', '--terminal', pane.handle, '--text', '/exit', '--enter',
+                '--retry-request', nonce).get('send'))
+        except CommandError as error:
+            return 'exit_banner_review' if error.code == 'agent_prompt_blocked' else 'exit_unknown'
+        prompt = result.get('prompt')
+        if (result.get('accepted') is True and isinstance(prompt, dict)
+                and prompt.get('provider') != 'old-host' and prompt.get('processIncarnation') == pane.incarnation):
+            return 'exit_sent'
+        return 'exit_unknown'
 
     def record(self, plan):
         record = {'view': plan.view(), 'runtime': plan.census.runtime, 'revision': plan.census.revision,

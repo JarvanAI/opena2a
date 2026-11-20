@@ -115,11 +115,63 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(reply['plan_id'], plan.id)
         self.assertEqual(reply['code'], 'confirmed')
 
+    def approved_plan(self, *, protected=False):
+        plan = self.make_plan()
+        if protected:
+            self.host.census = replace(self.host.census, panes=(
+                replace(plan.census.panes[0], dispatched=False), plan.census.panes[1]))
+            plan = type(plan)(self.host, plan.target, plan.scope, clock=plan.clock)
+        plan.request('confirm', pid=8)
+        for action in ('switch', 'rollback'):
+            plan.request('approve', pid=8, action=action)
+        return plan
+
+    def test_exit_requires_checkpoint_and_account_approvals(self):
+        plan = self.make_plan()
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        plan.request('confirm', pid=8)
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(self.host.writes, [])
+
+    def test_protected_exit_is_operator_only_and_process_is_rechecked(self):
+        plan = self.approved_plan(protected=True)
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'operator_exit')
+        self.assertEqual(self.host.writes, [])
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exit_unverified')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.host.shell_foreground = True
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+        self.assertEqual(plan.view()['tabs'][0]['state'], 'exited')
+
+    def test_ambiguous_exit_is_claimed_once(self):
+        plan = self.approved_plan()
+        self.host.exit_result = 'exit_unknown'
+        for _ in range(2):
+            self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_unknown')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit'])
+        self.assertEqual(plan.request('approve', pid=8, action='import')['code'], 'approval_window_closed')
+
+    def test_only_composer_status_crosses_the_process_boundary(self):
+        from opena2a.ops.agy_switch_host import composer_state
+
+        screen = {'handle': 'fixture-pane', 'source': 'screen', 'status': 'running',
+                  'truncated': False, 'tail': ['›']}
+        for draft, expected in (('', 'empty'), ('fixture private draft', 'draft'),
+                                ('[Pasted text #1 +9 lines]', 'folded_paste')):
+            with self.subTest(expected=expected):
+                self.assertEqual(composer_state(dict(screen, draft=draft), 'fixture-pane'), expected)
+        self.assertEqual(composer_state(screen, 'fixture-pane'), 'input_unknown')
+        self.assertEqual(composer_state(dict(screen, draft='', tail=['Do you trust the files in this folder?', '›']),
+                                        'fixture-pane'), 'input_unknown')
+
 
 class FakeHost:
     def __init__(self, census):
         self.census = census
         self.calls = []
+        self.writes = []
+        self.exit_result = 'exit_sent'
+        self.shell_foreground = False
 
     def scan(self):
         return self.census
@@ -129,3 +181,10 @@ class FakeHost:
 
     def record(self, plan):
         self.calls.append(plan.view())
+
+    def exit(self, pane, nonce):
+        self.writes.append(('exit', pane, nonce))
+        return self.exit_result
+
+    def exited(self, pane):
+        return self.shell_foreground and all(item.process != pane.process for item in self.census.panes)
