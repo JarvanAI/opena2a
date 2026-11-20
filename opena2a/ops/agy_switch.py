@@ -181,13 +181,14 @@ class Plan:
                 row['account'] = pane.account
             tabs.append(row)
         ready = not self.census.codes and all(row['state'] == 'idle' for row in tabs)
-        steps = [step for step in (*STEPS, 'confirm', 'revoke', 'release-hold')
+        steps = [step for step in (*STEPS, 'release-hold')
                  if step != 'routes' or self.scope == 'all-agy']
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
                 'scope': self.scope, 'tabs': tabs, 'ready': ready,
                 'blocking': list(self.census.codes), 'confirmed': self.confirmed,
                 'approved_by': self.approval['by'] if self.confirmed else None,
                 'revoked': self.revocation is not None, 'steps': steps,
+                'operations': ['confirm', 'revoke'],
                 'original': self.original, 'account_steps': dict(self.account_steps),
                 'verified_account': self.verified_account,
                 'continuations': dict(self.continuations), 'terminal_claim': self.terminal_claim,
@@ -622,7 +623,7 @@ class Plan:
             return self._record_continue(tab, 'resumed')
         if before == 'mail_input_review' and evidence != 'composer-empty':
             return before
-        if before not in (None, 'mail_failed', 'mail_input_review'):
+        if before not in (None, 'mail_failed', 'mail_input_review', 'mail_coordinator_required'):
             return before
         text = '请重新设定退出前的后台定时器，然后继续' if self.history[tab] == 'history-timer' else '继续'
         self.progress_from[tab] = current.observation

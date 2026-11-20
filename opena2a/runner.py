@@ -12,10 +12,13 @@ import subprocess
 import sys
 import time
 
-ORCA_MAIL_REJECTIONS = frozenset({
+ORCA_MAIL_SENDER_REJECTIONS = frozenset({
     'no_active_sender_terminal', 'sender_not_assignee', 'consumer_fenced',
+})
+ORCA_MAIL_TARGET_REJECTIONS = frozenset({
     'terminal_handle_stale', 'terminal_not_found', 'terminal_gone',
 })
+ORCA_MAIL_REJECTIONS = ORCA_MAIL_SENDER_REJECTIONS | ORCA_MAIL_TARGET_REJECTIONS
 
 
 class CommandError(Exception):

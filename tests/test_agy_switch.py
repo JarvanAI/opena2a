@@ -35,7 +35,8 @@ class AgySwitchTests(unittest.TestCase):
 
         pane = Pane('fixture-private-tab', 'fixture-private-incarnation', 'fixture-shell-1',
                     (102, 500), 'default', 'idle', 'fixture-observation', True,
-                    ('agy', '--conversation', 'fixture-private-conversation'), '/fixture/private')
+                    ('agy', '--conversation', 'fixture-private-conversation'), '/fixture/private',
+                    dispatch=('fixture-dispatch', 'fixture-task', 'fixture-run'))
         isolated = replace(pane, handle='fixture-isolated-tab', process=(103, 501), home='isolated')
         census = replace(Census('fixture-runtime', 'fixture-revision', (pane, isolated)), **changes)
         self.host = FakeHost(census)
@@ -50,6 +51,13 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(view['ready'], True)
         self.assertNotIn('fixture-private', json.dumps(view))
         self.assertEqual(self.host.calls, [])
+
+    def test_plan_view_lists_confirm_and_revoke_as_top_level_operations(self):
+        view = self.make_plan().view()
+        self.assertNotIn('confirm', view['steps'])
+        self.assertNotIn('revoke', view['steps'])
+        self.assertIn('release-hold', view['steps'])
+        self.assertEqual(view['operations'], ['confirm', 'revoke'])
 
     def test_either_rootorc_can_approve_and_confirmation_is_bound_to_current_inventory(self):
         for pid in (8, 9):
@@ -524,6 +532,64 @@ class AgySwitchTests(unittest.TestCase):
                 self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], next_code)
                 expected = int(mail == 'mail_failed')
                 self.assertEqual([item[0] for item in self.host.writes].count('terminal_continue'), expected)
+
+    def test_terminal_fallback_requires_a_target_rejection_from_the_run_coordinators_mail(self):
+        from opena2a.daemon.orca import _endpoint
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+        from opena2a.runner import CommandError
+        from test_daemon_orca import terminal
+
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        original = plan.tabs['tab-1']
+        current = plan.restored['tab-1']
+        dispatch_id, task_id, run_id = original.dispatch
+        row = dict(terminal('worker', 'antigravity'), handle=original.handle, incarnationId=original.incarnation)
+        pid, start = current.process
+        process = Process(pid, 100, pid, 100, 15, pid, start, 'agy')
+        shell = Process(100, 50, 100, 100, 15, pid, 80, 'shell')
+        run = {'run': {'id': run_id, 'coordinator_handle': 'fixture-root-8'}}
+        worker = {'terminal': row, 'worker': {'stage': 'idle'},
+                  'observation': {'exactWorker': True, 'agentWait': None},
+                  'dispatch': {'id': dispatch_id, 'taskId': task_id, 'runId': run_id,
+                               'assigneeHandle': original.handle, 'processIncarnation': original.incarnation}}
+        screen = {'handle': original.handle, 'source': 'screen', 'status': 'running',
+                  'truncated': False, 'tail': ['›'], 'draft': ''}
+        mail = Mock(side_effect=CommandError('sender_not_assignee'))
+
+        def query(group, command, *args):
+            self.assertEqual(group, 'orchestration')
+            if command == 'run-show':
+                return run
+            if command == 'worker-show':
+                return worker
+            self.assertEqual(command, 'send')
+            return mail(*args)
+
+        host = object.__new__(LocalHost)
+        self.host.continue_mail = host.continue_mail
+        with (patch.object(host, 'reader', return_value=SimpleNamespace(query=query)),
+              patch.object(host, '_bound_terminal', return_value=(_endpoint(row), shell, {pid: process})),
+              patch.object(host, '_read_screen', return_value=screen),
+              patch.object(self.host, 'continuation_input', wraps=self.host.continuation_input) as input_probe):
+            for _ in range(2):
+                reply = plan.request('continue', pid=9, tab='tab-1')
+                self.assertEqual(reply['code'], 'mail_coordinator_required')
+                self.assertEqual(reply['continuations']['tab-1'], 'mail_coordinator_required')
+            mail.assert_not_called()
+            for rejection in ('sender_not_assignee', 'no_active_sender_terminal', 'consumer_fenced'):
+                with self.subTest(rejection=rejection):
+                    mail.side_effect = CommandError(rejection)
+                    reply = plan.request('continue', pid=8, tab='tab-1')
+                    self.assertEqual(reply['code'], 'mail_coordinator_required')
+                    self.assertEqual(reply['continuations']['tab-1'], 'mail_coordinator_required')
+            input_probe.assert_not_called()
+            self.assertIsNone(plan.terminal_claim)
+
+            mail.side_effect = CommandError('terminal_gone')
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'terminal_sent')
+            input_probe.assert_called_once_with(original, current)
 
     def test_continue_rechecks_exit_approval_before_mail_and_terminal_fallback(self):
         for fallback in (False, True):

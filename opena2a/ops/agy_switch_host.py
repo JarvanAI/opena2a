@@ -21,7 +21,7 @@ from ..daemon.service import LockBusy, load_daemon_config, private_lock
 from ..directory import read_directory
 from ..paths import config_dir, data_dir
 from ..quota.accounts import load_accounts
-from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
+from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, run_command
 from ..store import open_db_readonly
 from ..timeutil import format_utc
 from .agy_switch import Census, Pane, SwitchError, conversation_arg
@@ -510,8 +510,8 @@ class LocalHost:
         dispatch = _object(proof.get('dispatch'))
         observed = _object(proof.get('observation'))
         worker = _object(proof.get('worker', {}))
-        handle = run.get('coordinator_handle')
-        if (run.get('id') != run_id or not _identifier(handle) or handle == endpoint.handle
+        coordinator = run.get('coordinator_handle')
+        if (run.get('id') != run_id or not _identifier(coordinator) or coordinator == endpoint.handle
                 or not endpoint.writable or endpoint.agent != 'antigravity'
                 or not _same_endpoint(endpoint, _endpoint(_object(proof.get('terminal'))))
                 or process is None or process.key != current.process or shell.foreground != process.group
@@ -522,17 +522,21 @@ class LocalHost:
                 or observed.get('exactWorker') is not True or _wait(observed) is not False
                 or endpoint.waiting is not False):
             raise SwitchError('continuation_target_unverified')
-        return endpoint
+        return endpoint, coordinator
 
     def continue_mail(self, original, current, sender, text, nonce, *, attested=False):
         reader = self.reader()
         try:
-            self._continuation_target(reader, original, current)
+            _, coordinator = self._continuation_target(reader, original, current)
+            if sender != coordinator:
+                return 'mail_coordinator_required'
             screen = self._read_screen(reader, current)
             state = composer_state(screen, current.handle)
             if state != 'empty' and not (attested and state == 'input_unknown' and 'draft' not in screen):
                 return 'mail_input_review'
-            self._continuation_target(reader, original, current)
+            _, coordinator = self._continuation_target(reader, original, current)
+            if sender != coordinator:
+                return 'mail_coordinator_required'
         except (CommandError, SwitchError):
             return 'mail_input_review'
         try:
@@ -544,7 +548,9 @@ class LocalHost:
             if isinstance(message, dict) and _identifier(message.get('id')):
                 return 'mail_accepted'
         except CommandError as error:
-            if error.code in ORCA_MAIL_REJECTIONS:
+            if error.code in ORCA_MAIL_SENDER_REJECTIONS:
+                return 'mail_coordinator_required'
+            if error.code in ORCA_MAIL_TARGET_REJECTIONS:
                 return 'mail_failed'
         return 'mail_unknown'
 
@@ -563,11 +569,11 @@ class LocalHost:
     def continue_terminal(self, original, current, text, nonce):
         reader = self.reader()
         try:
-            first = self._continuation_target(reader, original, current)
+            first, _ = self._continuation_target(reader, original, current)
             if ('terminal.prompt-delivery.v1' not in reader.capabilities
                     or composer_state(self._read_screen(reader, current), current.handle) != 'empty'):
                 return 'terminal_unverified'
-            later = self._continuation_target(reader, original, current)
+            later, _ = self._continuation_target(reader, original, current)
             if later.last_output_at != first.last_output_at:
                 return 'terminal_unverified'
             send = _object(reader.query('terminal', 'send', '--terminal', current.handle, '--text', text,
