@@ -9,6 +9,7 @@ import re
 import time
 
 from ..directory import read_directory
+from ..paths import config_dir
 from ..quota.accounts import is_account_id
 from ..quota.model import POOLS
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
@@ -16,6 +17,7 @@ from ..timeutil import format_utc
 
 _AGENT = re.compile(r'[a-z][a-z0-9-]{0,31}')
 _HANDLE = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}')
+_PRIVATE_TITLE = re.compile(r'[@/\\<>=]|\b(?:aa_|sk-|gh[pousr]_|github_pat_|xox[baprs]-)', re.IGNORECASE)
 _CONFIRMATION = {
     'trust_wait': re.compile(r'Do you trust the files in this folder\?'),
     'external_read_wait': re.compile(r'Allow reading files outside the workspace\?'),
@@ -100,6 +102,7 @@ class Session:
     dispatched: bool = False
     tab_key: str | None = field(default=None, repr=False)
     binding: WorkerBinding | None = field(default=None, repr=False)
+    session_ref: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,18 @@ def _key(secret, *parts):
 
 def _identifier(value):
     return isinstance(value, str) and _HANDLE.fullmatch(value) is not None
+
+
+def session_reference(fields, *, private_markers=()):
+    if not isinstance(fields, dict):
+        return {}
+    result = {key: fields[key] for key in ('dispatch_id', 'task_id', 'terminal_handle')
+              if _identifier(fields.get(key))}
+    title = fields.get('task_title')
+    if (isinstance(title, str) and 0 < len(title) <= 160 and title.strip() and title.isprintable()
+            and not _PRIVATE_TITLE.search(title) and not any(marker in title.casefold() for marker in private_markers)):
+        result['task_title'] = title.strip()
+    return result
 
 
 def _process_incarnation(value):
@@ -179,10 +194,10 @@ class RuntimeReader:
             return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors)
         return self.runner(argv, timeout=timeout)
 
-    def query(self, *args):
+    def query(self, *args, timeout=5):
         if not self.executable:
             raise CommandError('orca_cli_missing')
-        output = self.run([self.executable, *args, '--environment', self.config.environment, '--json'])
+        output = self.run([self.executable, *args, '--environment', self.config.environment, '--json'], timeout=timeout)
         if args[:2] == ('terminal', 'read') and len(output.encode('utf-8')) > _SCREEN_BYTES:
             raise CommandError('orca_screen_incomplete')
         try:
@@ -303,6 +318,36 @@ def _runs(reader):
             break
         seen.add(cursor)
     raise CommandError('orca_run_incomplete')
+
+
+def _task_titles(reader, observed_tasks):
+    try:
+        lines = (config_dir() / 'private-markers.txt').read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, ValueError):
+        return {}
+    markers = tuple(line.casefold() for line in map(str.strip, lines) if line and not line.startswith('#'))
+    titles = {}
+    for run, wanted in observed_tasks.items():
+        try:
+            result = reader.query('orchestration', 'task-list', '--run', run, '--brief', '--full', timeout=1)
+            if result.get('runId') != run:
+                continue
+            tasks = _rows(result.get('tasks'))
+        except CommandError as error:
+            if error.code == 'orca_runtime_changed':
+                raise
+            if error.code == 'orca_budget':
+                break
+            continue
+        for task in tasks:
+            task_id = task.get('id')
+            if _identifier(task_id) and task_id in wanted and task.get('run_id') == run:
+                title = session_reference({'task_title': task.get('task_title')}, private_markers=markers)
+                if title:
+                    titles[task_id] = title['task_title']
+    return titles
 
 
 def _mail(reader, run):
@@ -500,11 +545,12 @@ def _worker_session(reader, worker, endpoints, mail, owner, codes, *, coordinato
         expected=registered and live is True, dispatched=handle not in coordinators,
         binding=WorkerBinding(dispatch, task, run, incarnation, endpoint)
         if registered and handle not in coordinators and live is True else None,
+        session_ref={'dispatch_id': dispatch, 'task_id': task, 'terminal_handle': handle},
     ), endpoint
 
 
 def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=None) -> RuntimeSnapshot:
-    """Read one configured runtime. Raw handles live only on the delivery adapter's recipients."""
+    """Read one configured runtime and retain allowlisted Orca references for alerts."""
     reader = RuntimeReader(registry_config, runner, registry_config.secret)
     codes, sessions = set(), []
     owners, endpoints, tab_keys = {}, {}, {}
@@ -564,6 +610,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                     states[endpoint.handle] = _activity(agent_places.get((endpoint.workspace, pane, endpoint.agent)))
         dispatch_endpoints = set()
         mail = {}
+        observed_tasks = {}
         for worker in workers:
             run = worker.get('runId')
             if run not in runs:
@@ -586,6 +633,7 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                                        coordinators=coordinator_handles)
             if observed is not None:
                 session, endpoint = observed
+                observed_tasks.setdefault(run, set()).add(session.session_ref['task_id'])
                 if endpoint:
                     dispatch_endpoints.add(endpoint.handle)
                     session = replace(session, tab_key=tab_keys.get(endpoint.handle))
@@ -605,8 +653,15 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
                 state=states.get(endpoint.handle),
                 tab_key=tab_keys.get(endpoint.handle),
+                session_ref={'terminal_handle': endpoint.handle},
             ))
         reader.fence()
+        if observed_tasks:
+            titles = _task_titles(reader, observed_tasks)
+            for index, session in enumerate(sessions):
+                title = titles.get(session.session_ref.get('task_id'))
+                if title:
+                    sessions[index] = replace(session, session_ref=dict(session.session_ref, task_title=title))
     except CommandError as error:
         codes.add(error.code if error.code.startswith('orca_') else 'orca_' + error.code
                   if error.code in ('timeout', 'not_installed', 'os_error') else 'orca_unavailable')

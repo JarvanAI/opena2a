@@ -99,10 +99,13 @@ class EventsTests(unittest.TestCase):
         self.assertEqual(self.codes(replace(idle, dispatched=False), at='2031-05-01T12:17:00Z'), set())
 
     def test_tab_loss_requires_complete_repeated_observations(self):
-        self.assertEqual(self.codes(session(expected=True), at=BEGAN), set())
+        reference = {'terminal_handle': 'term_fixture'}
+        self.assertEqual(self.codes(session(expected=True, session_ref=reference), at=BEGAN), set())
         self.assertEqual(self.codes(complete=False, at='2031-05-01T12:01:00Z'), set())
         self.assertEqual(self.codes(at='2031-05-01T12:02:00Z'), set())
-        self.assertEqual(self.codes(at='2031-05-01T12:03:00Z'), {'tab_missing'})
+        missing, = self.poll(at='2031-05-01T12:03:00Z')
+        self.assertEqual(missing.code, 'tab_missing')
+        self.assertEqual(missing.session_ref, reference)
         self.assertEqual(self.codes(session(done=True), at='2031-05-01T12:04:00Z'), set())
 
     def test_event_lifecycle_survives_restart_without_copying_screen_or_mail(self):
