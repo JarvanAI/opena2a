@@ -1,4 +1,6 @@
 from dataclasses import replace
+from datetime import datetime
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -86,10 +88,26 @@ class CollectTests(unittest.TestCase):
 
     def test_grok_offline_active_feeds_orca_and_inactive_warns(self):
         result = self.run_collect([GROK, GROK_B], ['orca', 'grok-switch'])
-        self.assertIn('grok_inactive_untracked=1', result.warnings)
+        self.assertEqual(
+            [warning for warning in result.warnings if warning.startswith('grok_inactive_untracked')],
+            ['grok_inactive_untracked:<grok-b>'],
+        )
+        self.assertEqual(result.statuses['grok-switch'], 'ok')
         rows = {row.account: row for row in collect.latest_quota(self.conn, [GROK, GROK_B], NOW)}
         self.assertEqual(rows[GROK.id].source, 'orca')
         self.assertEqual(rows[GROK_B.id].status, 'no_data')
+
+    def test_grok_offline_collection_uses_only_active_metadata(self):
+        def runner(argv, *, timeout):
+            self.assertEqual(argv, ['grok-switch', 'list', '--json', '--offline'])
+            return (FIXTURES / 'grok-switch-list.json').read_text()
+
+        result = collect.collect_quota(
+            self.conn, accounts=[GROK], runner=runner, now=NOW,
+            sources=['grok-switch'], codex_home=self.home,
+        )
+        self.assertEqual(result.statuses, {'grok-switch': 'ok'})
+        self.assertEqual(result.counts, {'grok-switch': 0})
 
     def test_latest_prefers_newest_then_source_priority(self):
         self.observe('orca', '2026-09-09T11:56:00Z', 30)
@@ -135,7 +153,10 @@ class CollectTests(unittest.TestCase):
         self.cache(CODEX, '2026-09-09T11:55:00Z')
         sessions = self.home / 'sessions'
         sessions.mkdir()
-        shutil.copyfile(FIXTURES / 'codex-session-old.jsonl', sessions / 'synthetic.jsonl')
+        session = sessions / 'synthetic.jsonl'
+        shutil.copyfile(FIXTURES / 'codex-session-old.jsonl', session)
+        timestamp = datetime.fromisoformat(NOW).timestamp()
+        os.utime(session, (timestamp, timestamp))
         result = self.run_collect([CODEX], ['codex-auth', 'codex-log'])
         self.assertIn('codex_log_plan_mismatch', result.warnings)
         self.assertEqual(result.counts['codex-log'], 0)

@@ -211,6 +211,9 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/labels.toml',
         'opena2a/data/static-models.toml',
         'opena2a/data/rules/tiers.toml',
+        'opena2a/data/accounts.example.toml',
+        'opena2a/data/rules/quota.toml',
+        'opena2a/quota/collect.py',
     ]
     missing = [name for name in required if name not in members]
     if missing:

@@ -20,7 +20,7 @@ Issues = "https://github.com/JarvanAI/opena2a/issues"
 opena2a = "opena2a.__main__:main"
 
 [tool.setuptools]
-packages = ["opena2a", "opena2a.catalog"]
+packages = ["opena2a", "opena2a.catalog", "opena2a.quota"]
 
 [tool.setuptools.package-data]
 opena2a = [

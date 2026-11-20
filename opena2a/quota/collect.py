@@ -129,10 +129,14 @@ def _collect_source(source, accounts, runner, now, home, active, max_age_minutes
         return parse_agy_auth(payload, accounts)
     if source == 'grok-switch':
         payload = json.loads(runner(['grok-switch', 'list', '--json', '--offline'], timeout=_COMMAND_TIMEOUT))
-        result = parse_grok_switch(payload, accounts, now)
-        inactive = sum(a.tracked and a.agent == 'grok' and a.id != result.active.get('grok') for a in accounts)
-        if inactive:
-            result.warnings.append(f'grok_inactive_untracked={inactive}')
+        if not isinstance(payload, dict):
+            raise QuotaSourceError('schema')
+        result = parse_grok_switch({'activeAccountId': payload.get('activeAccountId'), 'quotas': {}}, accounts, now)
+        active_grok = result.active.get('grok')
+        result.warnings.extend(
+            f'grok_inactive_untracked:{account.id}' for account in accounts
+            if account.tracked and account.agent == 'grok' and account.id != active_grok
+        )
         return result
 
     command = orca_command()
