@@ -189,7 +189,8 @@ class RuntimeReader:
         timeout = min(timeout, remaining)
         if self.runner is run_command:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
-            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else ()
+            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else (
+                ('agent_prompt_blocked',) if argv[1:3] == ['terminal', 'send'] else ())
             return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors)
         return self.runner(argv, timeout=timeout)
 
@@ -414,7 +415,7 @@ def _read_markers(reader, endpoint, started_at, *, stopped):
     return match_screen(endpoint.agent, lines, waiting=endpoint.waiting, stopped=stopped), True, agy_chrome_only
 
 
-def _registry_owners(reader, config, directory, runs, endpoints, codes):
+def _registry_owners(reader, config, directory, runs, endpoints, codes, *, coordinator_handle=None):
     if config.directory is None:
         codes.add('registry_unconfigured')
         owners = {}
@@ -443,8 +444,10 @@ def _registry_owners(reader, config, directory, runs, endpoints, codes):
                 continue
             run = key[2]
             coordinator = runs.get(run, {}).get('coordinator_handle')
-            if coordinator != binding.get('terminalHandle'):
+            if not _identifier(coordinator) or coordinator != binding.get('terminalHandle'):
                 codes.add('registry_owner_conflict')
+                continue
+            if coordinator_handle is not None and coordinator != coordinator_handle:
                 continue
             endpoint = endpoints.get(coordinator)
             if endpoint is not None and (

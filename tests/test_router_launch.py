@@ -1,7 +1,10 @@
 from dataclasses import replace
 from contextlib import redirect_stderr
+from datetime import date
 import io
+from pathlib import Path
 import shlex
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,6 +20,8 @@ AGY = Account('<agy-a>', 'antigravity', 'ultra', 'fixture-account-source', None,
 
 class LaunchTests(unittest.TestCase):
     def setUp(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=home))
         self.candidate = SimpleNamespace(
             agent='antigravity', account=AGY.id, cli_model_id='fixture model-high', effort='high',
             covers=('suborc',),
@@ -63,6 +68,15 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'gemini-4-neon']), 2)
             execute.assert_not_called()
             self.assertEqual(err.getvalue(), 'launch_profile_unavailable\n')
+
+    def test_isolated_launcher_rechecks_paused_account_before_exec(self):
+        paused = replace(AGY, paused_until=date(2099, 1, 1))
+        err = io.StringIO()
+        with (patch('opena2a.router.launch.load_accounts', return_value=[paused]),
+              patch('os.execvp') as execute, redirect_stderr(err)):
+            self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'gemini-4-neon']), 2)
+        execute.assert_not_called()
+        self.assertEqual(err.getvalue(), 'launch_account_paused\n')
 
     def test_generic_launch_passes_only_supported_effort(self):
         agy = launch.launch_for(self.candidate, use_agyw=False)

@@ -21,52 +21,145 @@ If launch fails, check the dispatch receipt before retrying. Clean up only
 an unused terminal created for the current attempt. The original tab and
 isolated profile remain available for rootorc review.
 
-## Plan A — global procedure under review
+## Plan A — case-approved manual switch
 
-Use the global procedure only after all JAR-51 checks below pass and the
-operation receives case-specific approval. Account HOME must be attributable.
-With `account_home_unknown`, only session-scoped handling is available.
+The first live run on 2026-11-20 restored eight conversations in their
+original tabs. See the [live runbook](../../../docs/runbooks/2026-11-20-agy-global-switch.md).
+General enablement remains subject to the JAR-51 checks below.
 
-Before switching, confirm quota in every needed target pool. Save a private
-0600 restore manifest with each default-HOME tab's worktree, original launch
-arguments, conversation ID and prior activity. Verify all are idle, recheck
-the set and fence new launches. Busy or unknown status, a changed list, a
-draft or pending confirmation stops the procedure.
+For a case approved by a registered rootorc or Human, the `agy-global-switch` Skill coordinates the
+OpenA2A steps. Use `opena2a agy switch --to '<agy-free>' --plan --json`
+to review the affected sessions and blockers. The foreground plan shares
+its approval and receipts with its step commands. Run live checks through the
+approved operator and record which tool versions and evidence are available.
 
-Recheck the tab and process before a permitted `/exit`. Human and rootorc
-terminals require their operators. Keep the tabs open. If any old process
-remains, restore the exited sessions on the existing account and escalate.
-Only after every old process exits may the approved operator run
-`agy-auth switch --target cli <account>`.
+### Preflight
 
-Verify the new identity with `agy-auth current` and model availability with
-`agy models`. Restore the original command in each original tab with its
-`--conversation <id>`. Verify context and progress for each tab. For
-unfinished, verified Dispatches, apply the D24 continuation rules. Preserve
-failed restores in the private manifest and refer them to rootorc. An unknown
-switch outcome requires identity verification before any retry.
+1. Confirm whether Human wants a default-HOME switch or all agy work on one
+   account. The CLI switch affects the default HOME. For all agy work, plan
+   an approved `paused_until` date for the other accounts and have their
+   operators close or migrate existing isolated sessions. Keep profile
+   mappings and tracking settings. Recommendation eligibility returns on
+   the pause date. Coordinate the route change with the launch restriction
+   during the switch.
+2. Inventory all agy processes by their actual HOME. Match each process
+   through its parent chain to its Orca tab and shell. Save a private
+   `0600` restore manifest with each default-HOME tab's worktree, original
+   arguments, conversation ID and prior activity. Resolve the ID from
+   startup arguments or agy and Orca session records. Flag drafts, folded
+   pastes and pending confirmations. With `account_home_unknown`, use
+   session-scoped handling. Escalate unresolved IDs or mismatched tabs.
+3. Confirm the target's needed quota pools. If the saved snapshot returns
+   `forbidden`, confirm the target is usable in its isolated HOME and include
+   the conditional import in the plan review.
+4. Wait up to 30 minutes for live work to finish. A quota-stopped turn at an
+   idle prompt can proceed. An idle prompt with an agent timer such as
+   `1h timer running` can also proceed when there is evidence that no turn or
+   confirmation is pending. Record the timer for re-creation after recovery.
+   Escalate real activity, ambiguity, timeouts or inventory changes.
+5. At checkpoint A, obtain one approval covering the plan and its scope
+   under D36 before the first exit. Any verified registered rootorc can
+   approve. When rootorc approval is absent, ask Human and record their
+   explicit approval through the local CLI as described in the Skill.
+   Fence new launches and revalidate the inventory. Human and rootorc
+   terminals require their operators. Use `--revoke <plan-id>` to stop forward
+   actions and leave rollback available.
 
-To roll back after a verified switch, apply the same idle, exit, identity
-and recovery checks before switching back to the verified former account.
-Observe identity and credential write times for at least one hour after the
-switch or rollback.
+### Procedure
+
+1. Read each recoverable draft into memory. Clear it with Esc and verify
+   the prompt is empty before entering `/exit`. Esc can remove an extra line
+   from the display. Use the pre-Esc capture and preserve an ambiguous line
+   if needed. Keep draft content out of files and output. A folded
+   `[Pasted text #N +M lines]` cannot be reconstructed from the display.
+   Have Human save or submit it first, or skip that session. A skipped
+   default-HOME process blocks the switch.
+2. Recheck tab and process identity before a permitted `/exit`. If
+   `agent_prompt_blocked` occurs after a banner such as
+   `Auto is now the default agent mode`, ask rootorc to confirm the banner
+   left a stale hook marker. Verify there is no live prompt or other input.
+   Write `/exit` without submitting, read the field to confirm it contains
+   exactly that command, then send Enter separately. Stop on any changed or
+   ambiguous state. Keep the tabs open and verify the original shell is back
+   in the foreground and all affected old agy processes have exited.
+3. For a stale snapshot, the approved operator uses
+   `agy-auth import <isolated-credential-path>` without `--activate`.
+   Compare the account count and set from `agy-auth list --json` before and
+   after in memory. Verify the target's usage query succeeds and required
+   pools have available quota. Stop for review on an unexpected account.
+4. Confirm that no old default-HOME process remains. The approved operator
+   runs `agy-auth switch <agy-free> --target cli`, resolving the placeholder
+   locally. Apply the account checks below before restoring any tab.
+5. In each original tab, restore the original directory and arguments with
+   `--conversation <id>`, preserving an existing conversation argument.
+   Check for the original history and a ready prompt. Refer missing context,
+   onboarding and trust prompts to the operator. A long-lived agy process
+   may show `unknown model key … model not found`. Restart agy in the tab
+   with a verified model and try the original conversation. Refer any
+   handoff to a new conversation to rootorc.
+
+### Post-switch verification
+
+- Confirm the activation with `agy-auth current`. Have the operator compare
+  the default-HOME credential identity with the target in memory and
+  report only whether they match. Compare remaining percentages per pool
+  for same-period agy `/usage` and `agy-auth usage --all --json` readings.
+  Verify future reset times and model availability with `agy models`.
+  An unused window reports the query time plus the window length. Use
+  fresh readings to compare remaining percentages and future reset status.
+- Verify restored history and activity per tab. Refill readable drafts
+  without submitting them. Only verified, unfinished Dispatches with a
+  suitable input state can receive one “continue” through the D24
+  mail-first flow and its restricted terminal fallback. Notify protected
+  tabs so their operators can continue. Ask the agent to re-create any
+  timer cleared by exit.
+- For all-agy scope, refresh quota, then check the primary and alternate P3
+  recommendations for representative roles and tasks. Confirm that only
+  the target is eligible for agy work during the pause and that no
+  former-account isolated session is still running.
+- Record credential identity match and modification time immediately after
+  switching, after restoring, and through at least one hour of observation.
+  Recheck identity on any timestamp change. Escalate suspected write-back
+  and preserve unresolved restore records for rootorc.
+- With the CLI, `--step finish` releases the normal launch restrictions
+  after recovery. Keep the foreground executor running and check
+  `--step observe` for `observed`, `observation_missing`, or `writeback`.
+  On confirmed write-back, coordinate recovery with rootorc before the
+  operator releases the scoped hold.
+
+### Failure and rollback
+
+- If only some tabs exit, restore the exited tabs on the current account
+  and escalate. An unknown switch result requires checking the active
+  identity before any retry.
+- For a failed target verification or approved rollback, apply the same
+  idle and exit checks to any newly started default-HOME sessions. Switch
+  back to the verified former account with `agy-auth switch <agy-pro> --target cli`.
+  Verify the former account using the same identity, quota comparison and
+  model checks, recording any existing quota exhaustion separately.
+  Restore exited sessions and their unsubmitted drafts on the former
+  account. Restore the original pause dates or their absence, refresh quota,
+  and recheck recommendations.
+  Repeat the credential observation. Keep unresolved restores with rootorc.
+- Checkpoint B requires rootorc to review a failed verification and confirm
+  the revised plan before another attempt. Keep tabs on the verified former
+  account or follow the approved recovery order in the revised plan.
 
 ## JAR-51 evidence before enabling global recovery
 
-All five checks remain pending. Use only two approved test accounts in a
-temporary agyw HOME and explicitly approved disposable Orca tabs. Before a
-test, verify file fallback, keyring isolation, symlinks and environment
-overrides. Every resolved credential path must stay inside the isolated
-environment. Report only timestamps and test account placeholders.
+The live run answered experiments 2–4 for the observed sessions. Use two
+approved test accounts in a temporary agyw HOME and explicitly approved
+disposable Orca tabs for remaining controlled checks. Verify file fallback,
+keyring isolation, symlinks and environment overrides before testing. Every
+resolved credential path must stay inside the isolated environment.
 
-| Check | Operations that need approval | Acceptance evidence |
+| Check | First live run | Remaining acceptance evidence |
 | --- | --- | --- |
-| Experiment 1 — old-process refresh | Test-account refresh and possible credential write; a disposable tab if required | Compare credential modification times and anonymized identities before and after refresh. Determine whether an old process writes back the former account. |
-| Experiment 2 — cross-project restore | Switch test accounts in the same isolated HOME, write isolated credentials and start a temporary session | Switch between two different project IDs and use `--conversation <id>`. Verify whether the target account restores the original context. |
-| Experiment 3 — idle and reopen | Create disposable Orca tabs and enter or arrange a controlled exit and reopen | Record which structured Orca states prove idle. Reopen in the same tab and verify the original arguments, conversation and worker identity. |
-| Experiment 4 — busy and partial recovery | Create test tabs, start an active turn and exercise exit and recovery actions | Observe waiting, timeout and escalation. Verify drafts, pending confirmation and unknown state cannot proceed. Restore only tabs already exited after a partial failure. |
-| One-hour observation | Perform a test switch and the approved recovery steps before observing isolated credential timestamps and identity | Confirm at least two previously working tabs recovered their original context and the old identity did not write back during the hour after the switch. |
+| Experiment 1 — old-process refresh | Pending. All old processes exited before the switch. | In isolation, induce an approved old-process refresh and compare credential modification times and anonymized identities for write-back. |
+| Experiment 2 — cross-account restore | All eight conversations reattached after switching. | Verify different project IDs in isolation where this distinction matters. |
+| Experiment 3 — idle and reopen | The original tabs and history were recovered. An agent timer and a stale banner marker affected Orca's state. | Verify structured idle evidence and the guarded exit path with disposable tabs. |
+| Experiment 4 — busy and partial recovery | Two interrupted sessions received one continuation each. Two readable drafts were restored, with probable loss of a folded paste. | Exercise true busy timeouts, pending confirmations, unknown state and partial exit recovery. Verify folded pastes pause for Human. |
+| One-hour observation | Credential identity still matched at handoff. The record covers only the first few minutes. | Record at least one hour of identity and modification-time checks after restoring at least two previously working tabs. |
 
-rootorc will arrange the live checks after merge and inform Human before
-testing. Until they pass, global recovery remains under review. Use the
-isolated worker launch for new work.
+rootorc arranges the remaining checks and informs Human before testing. Use
+Plan B for new work while general enablement remains under review.

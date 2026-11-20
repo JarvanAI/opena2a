@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from ..catalog.inventory import EFFORTS
 from ..quota.accounts import Account, AccountError, is_account_id, is_agyw_profile, load_accounts
+from ..timeutil import utc_now
 
 if TYPE_CHECKING:
     from .recommend import Candidate
@@ -33,6 +34,11 @@ def valid_model_id(value: object, *, allow_space: bool = False) -> bool:
         return False
     parts = value.split(' ') if allow_space else [value]
     return all(_MODEL_TOKEN.fullmatch(part) for part in parts)
+
+
+def guard_paused(account: Account):
+    if account.is_paused(utc_now().astimezone().date()):
+        raise LaunchError('launch_account_paused')
 
 
 @dataclass(frozen=True)
@@ -132,6 +138,9 @@ class _LaunchParser(argparse.ArgumentParser):
 
 
 def agy_launch_main(argv=None):
+    from ..daemon.service import LockBusy
+    from ..ops.agy_switch_host import launch_fence
+
     parser = _LaunchParser(prog='opena2a agy-launch', description='Start an isolated agy process locally.')
     parser.add_argument('--account', required=True)
     parser.add_argument('--model', required=True)
@@ -142,12 +151,18 @@ def agy_launch_main(argv=None):
             raise LaunchError('launch_arguments_invalid')
         if not sys.platform.startswith('linux'):
             raise LaunchError('launch_unverified')
-        account = next((a for a in load_accounts() if a.id == args.account and a.agent == 'antigravity'
-                        and a.tracked), None)
-        if account is None or not is_agyw_profile(account.agyw_profile):
-            raise LaunchError('launch_profile_unavailable')
-        os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
-                          *_agy_model_args(args.model, args.effort)])
+        with launch_fence(isolated=True):
+            account = next((a for a in load_accounts() if a.id == args.account and a.agent == 'antigravity'
+                            and a.tracked), None)
+            if account is None or not is_agyw_profile(account.agyw_profile):
+                raise LaunchError('launch_profile_unavailable')
+            guard_paused(account)
+            os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
+                              *_agy_model_args(args.model, args.effort)])
+    except LockBusy as error:
+        print('launch_agy_writeback_review' if str(error) == 'agy_writeback_blocked'
+              else 'launch_agy_switch_in_progress', file=sys.stderr)
+        return 2
     except LaunchError as error:
         print(error.code, file=sys.stderr)
         return 2

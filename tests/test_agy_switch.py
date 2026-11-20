@@ -1,0 +1,1042 @@
+"""Agy switching with synthetic process and Orca evidence only."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from datetime import date
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from opena2a.__main__ import main
+
+
+class AgySwitchTests(unittest.TestCase):
+    def test_public_command_is_available_and_invalid_values_are_redacted(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as help_result:
+                main(['agy', 'switch', '--help'])
+            code = main(['agy', 'switch', '--to', 'fixture-private-selector', '--plan'])
+        self.assertEqual(help_result.exception.code, 0)
+        self.assertIn('--confirm', out.getvalue())
+        self.assertIn('--approved-by', out.getvalue())
+        self.assertIn('--revoke', out.getvalue())
+        self.assertNotIn('--action', out.getvalue())
+        self.assertEqual(code, 2)
+        self.assertNotIn('fixture-private-selector', out.getvalue() + err.getvalue())
+
+    def make_plan(self, **changes):
+        from opena2a.ops.agy_switch import Census, Pane, Plan
+
+        pane = Pane('fixture-private-tab', 'fixture-private-incarnation', 'fixture-shell-1',
+                    (102, 500), 'default', 'idle', 'fixture-observation', True,
+                    ('agy', '--conversation', 'fixture-private-conversation'), '/fixture/private',
+                    dispatch=('fixture-dispatch', 'fixture-task', 'fixture-run'))
+        isolated = replace(pane, handle='fixture-isolated-tab', process=(103, 501), home='isolated')
+        census = replace(Census('fixture-runtime', 'fixture-revision', (pane, isolated)), **changes)
+        self.host = FakeHost(census)
+        self.clock = [0]
+        return Plan(self.host, '<agy-free>', 'default-home', clock=lambda: self.clock[0])
+
+    def test_preview_includes_only_public_references_and_writes_nothing(self):
+        plan = self.make_plan()
+        view = plan.view()
+        self.assertEqual(view['tabs'], [{'tab': 'tab-1', 'home': 'default', 'state': 'idle',
+                                         'operator_required': False}])
+        self.assertEqual(view['ready'], True)
+        self.assertNotIn('fixture-private', json.dumps(view))
+        self.assertEqual(self.host.calls, [])
+
+    def test_plan_view_lists_confirm_and_revoke_as_top_level_operations(self):
+        view = self.make_plan().view()
+        self.assertNotIn('confirm', view['steps'])
+        self.assertNotIn('revoke', view['steps'])
+        self.assertIn('release-hold', view['steps'])
+        self.assertEqual(view['operations'], ['confirm', 'revoke'])
+
+    def test_either_rootorc_can_approve_and_confirmation_is_bound_to_current_inventory(self):
+        for pid in (8, 9):
+            with self.subTest(pid=pid):
+                plan = self.make_plan()
+                self.assertEqual(plan.request('confirm', pid=7)['code'], 'operator_required')
+                receipt = plan.request('confirm', pid=pid)
+                self.assertEqual(receipt['code'], 'confirmed')
+                self.assertEqual(receipt['approved_by'], 'rootorc')
+                self.assertEqual(plan.request('confirm', pid=17 - pid)['code'], 'already_confirmed')
+                self.host.census = replace(self.host.census, revision='different-config')
+                self.assertEqual(plan.request('prepare', pid=pid)['code'], 'inventory_changed')
+
+    def test_human_approval_is_recorded_privately_against_the_kernel_peer_terminal(self):
+        from opena2a.ops.agy_switch_host import LocalHost
+
+        plan = self.make_plan()
+        self.assertEqual(plan.request('confirm', pid=6, approved_by='human')['code'], 'operator_required')
+        self.assertEqual(plan.request('confirm', pid=7)['code'], 'operator_required')
+        asked_at = '2025-01-01T00:00:00Z'
+        with TemporaryDirectory() as directory:
+            local = object.__new__(LocalHost)
+            local.root = Path(directory)
+            self.host.record = local.record
+            receipt = plan.request('confirm', pid=7, approved_by='human', asked_at=asked_at)
+            self.assertEqual(receipt['code'], 'confirmed')
+            self.assertEqual(receipt['approved_by'], 'human')
+            self.assertNotIn('fixture-requester', json.dumps(receipt))
+            path = local.root / (plan.id + '.json')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            record = json.loads(path.read_text())
+            self.assertEqual(record['approval']['terminal'], 'fixture-requester')
+            self.assertEqual(record['approval']['asked_at'], asked_at)
+            self.assertEqual(plan.request('exit', pid=10, tab='tab-1')['code'], 'operator_required')
+            self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'exit_sent')
+
+    def test_cli_sends_human_approval_and_global_revocation_to_the_active_plan(self):
+        plan = self.make_plan()
+        with (patch('opena2a.cli_agy.send_request',
+                    side_effect=lambda _, request: plan.request(pid=7, **request)) as send,
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(main(['agy', 'switch', '--confirm', plan.id, '--approved-by', 'human', '--json']), 0)
+            self.assertEqual(main(['agy', 'switch', '--revoke', plan.id, '--json']), 0)
+        approved, revoked = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(approved['approved_by'], 'human')
+        self.assertTrue(revoked['revoked'])
+        self.assertEqual(send.call_count, 2)
+
+    def test_human_approval_requires_a_stored_receipt_before_forward_operations(self):
+        plan = self.make_plan()
+        with patch.object(self.host, 'record', side_effect=OSError):
+            with self.assertRaises(OSError):
+                plan.request('confirm', pid=7, approved_by='human')
+        self.assertFalse(plan.confirmed)
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(self.host.writes, [])
+
+    def test_verified_plan_initiator_can_execute_after_rootorc_approval(self):
+        plan = self.make_plan()
+        plan = type(plan)(self.host, plan.target, plan.scope, pid=7, clock=plan.clock)
+        self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(plan.request('confirm', pid=9)['code'], 'confirmed')
+        self.assertEqual(plan.request('exit', pid=7, tab='tab-1')['code'], 'exit_sent')
+        self.host.terminal = lambda pid, runtime: ('fixture-requester', 'new-incarnation', (120, 100))
+        self.assertEqual(plan.request('check-exit', pid=7, tab='tab-1')['code'], 'operator_required')
+
+    def test_operator_rejects_non_coordinator_and_incomplete_registry_binding(self):
+        from opena2a.daemon.orca import _endpoint, _registry_owners
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+        from test_daemon_orca import SyntheticRuntime
+
+        runtime = SyntheticRuntime()
+        row = runtime.terminals[0]
+        endpoint = _endpoint(row)
+        directory = runtime.directory()
+        other_owner = directory['agents'].pop()
+        binding = directory['agents'][0]['orca_binding']
+        binding.pop('terminalHandle')
+        shell = Process(100, 50, 100, 100, 15, 101, 80, 'shell')
+        caller = Process(101, 100, 101, 100, 15, 101, 81, 'python')
+        reader = SimpleNamespace(runtime_id='runtime-test', config=SimpleNamespace(directory={}, secret=b''),
+                                 run=Mock())
+        host = object.__new__(LocalHost)
+        host.config = reader.config
+        host.proc = Path('/fixture/proc')
+        with (patch.object(host, 'reader', return_value=reader),
+              patch.object(host, 'processes', return_value={100: shell, 101: caller}),
+              patch.object(host, '_terminals', return_value=[row]),
+              patch.object(host, '_shell_matches', side_effect=lambda process, _: process == shell),
+              patch.object(host, '_verify_pane', return_value=(row, endpoint)),
+              patch('opena2a.ops.agy_switch_host.read_process', return_value=caller),
+              patch('opena2a.ops.agy_switch_host.read_directory', return_value=directory),
+              patch('opena2a.ops.agy_switch_host._runs') as runs):
+            runs.return_value = {'run-1': {'coordinator_handle': 'term_someone-else'}}
+            with self.subTest('non-coordinator terminal'):
+                self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
+                self.assertEqual(host.terminal(caller.pid, reader.runtime_id),
+                                 (endpoint.handle, endpoint.incarnation, shell.key))
+                self.assertIsNone(host.terminal(caller.pid, 'other-runtime'))
+            codes = set()
+            with self.subTest('missing terminal and run are not a binding'):
+                self.assertEqual(_registry_owners(reader, reader.config, directory, {}, {}, codes), {})
+                self.assertEqual(codes, {'registry_owner_conflict'})
+            runs.return_value = {'run-1': {'coordinator_handle': endpoint.handle}}
+            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
+            binding['terminalHandle'] = endpoint.handle
+            self.assertIsNotNone(host.operator(caller.pid, reader.runtime_id))
+            directory['agents'].append(other_owner)
+            runs.return_value['run-2'] = {'coordinator_handle': runtime.terminals[1]['handle']}
+            self.assertIsNotNone(host.operator(caller.pid, reader.runtime_id))
+            other_binding = other_owner['orca_binding']
+            other_handle = other_binding.pop('terminalHandle')
+            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
+            other_binding['terminalHandle'] = other_handle
+            directory['agents'].append(dict(directory['agents'][0], key=['duplicate']))
+            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
+
+    def test_busy_timeout_and_unknown_home_block_confirmation(self):
+        plan = self.make_plan()
+        busy = replace(plan.census.panes[0], state='busy')
+        self.host.census = replace(self.host.census, panes=(busy,))
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'waiting_idle')
+        self.clock[0] = 1801
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'plan_expired')
+        plan = self.make_plan(codes=('account_home_unknown',))
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'inventory_blocked')
+        self.host.census = replace(self.host.census, codes=())
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'inventory_blocked')
+
+    def test_scan_checks_only_affected_homes_and_waits_for_foreground_work(self):
+        from opena2a.daemon.orca import _endpoint
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+        from test_daemon_orca import terminal
+
+        with TemporaryDirectory() as directory, patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': directory}):
+            home = Path(directory)
+            host = LocalHost(home=home, proc=home / 'proc', account_path=home / 'accounts.toml')
+            host.account_path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n'
+                                         'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n')
+            row = dict(terminal('default', 'antigravity'), tabId='tab-1', leafId='leaf-1')
+            shell = Process(100, 50, 100, 100, 15, 102, 80, 'shell')
+            default = Process(101, 100, 101, 100, 15, 102, 81, 'agy')
+            foreground = Process(102, 101, 102, 100, 15, 102, 82, 'tool')
+            isolated = Process(103, 50, 103, 103, 0, -1, 84, 'agy')
+            processes = {process.pid: process for process in (shell, default, foreground, isolated)}
+            path = host.proc / '101'
+            path.mkdir(parents=True)
+            (path / 'cmdline').write_bytes(b'agy\0--conversation\0fixture-conversation\0')
+            (path / 'cwd').symlink_to(home)
+            homes = {101: home, 103: home / '.agyw/homes/fixture-free'}
+            reader = SimpleNamespace(runtime_id='runtime-test', query=Mock(return_value={
+                'truncated': False, 'agents': [{'kind': 'terminal', 'worktreeId': row['worktreeId'],
+                                                'paneKey': 'tab-1:leaf-1', 'state': 'idle'}]}))
+            with (patch.object(host, 'reader', return_value=reader),
+                  patch.object(host, '_terminals', return_value=[row]),
+                  patch.object(host, '_verify_pane', return_value=(row, _endpoint(row))),
+                  patch.object(host, 'processes', return_value=processes),
+                  patch.object(host, 'environment', side_effect=lambda process: {
+                      'HOME': str(homes.get(process.pid, home)), 'ORCA_PANE_KEY': 'tab-1:leaf-1',
+                      'ORCA_TERMINAL_HANDLE': row['handle']}),
+                  patch('opena2a.ops.agy_switch_host._runs', return_value={}),
+                  patch('opena2a.ops.agy_switch_host._paged_workers', return_value=[]),
+                  patch('opena2a.ops.agy_switch_host.read_process', return_value=default)):
+                default_census = host.scan(scope='default-home', target='<agy-pro>')
+                target_census = host.scan(scope='all-agy', target='<agy-free>')
+                for census in (default_census, target_census):
+                    self.assertEqual(census.codes, ())
+                    self.assertEqual([pane.state for pane in census.panes], ['busy'])
+                self.assertIn('orca_process_unbound', host.scan(scope='all-agy', target='<agy-pro>').codes)
+                homes[103] = home / 'unknown'
+                self.assertIn('account_home_unknown', host.scan(scope='default-home', target='<agy-pro>').codes)
+
+    def test_visual_idle_check_is_bound_to_tab_and_observation(self):
+        plan = self.make_plan()
+        pane = replace(plan.census.panes[0], state='observe')
+        self.host.census = replace(self.host.census, panes=(pane,))
+        self.assertEqual(plan.request('check-idle', pid=7, tab='tab-1', evidence='timer')['code'],
+                         'operator_required')
+        self.assertEqual(plan.request('check-idle', pid=8, tab='tab-2', evidence='timer')['code'],
+                         'tab_unknown')
+        self.assertEqual(plan.request('check-idle', pid=8, tab='tab-1', evidence='timer')['code'], 'idle')
+        self.host.census = replace(self.host.census, panes=(replace(pane, observation='new-output'),))
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'waiting_idle')
+
+    def test_process_reuse_cannot_authorize_a_different_process(self):
+        plan = self.make_plan()
+        self.host.census = replace(self.host.census, panes=(replace(plan.census.panes[0], process=(102, 502)),))
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'inventory_changed')
+
+    def test_proc_parser_and_parent_chain_require_the_controlling_shell(self):
+        from opena2a.ops.agy_switch_host import Process, process_chain, read_process
+
+        with TemporaryDirectory() as root:
+            proc = Path(root) / '101'
+            proc.mkdir()
+            (proc / 'stat').write_text('101 (agy (fixture)) S 100 101 100 15 101 '
+                                      + '0 ' * 13 + '81 0', encoding='utf-8')
+            child = read_process(proc)
+        shell = Process(100, 50, 100, 100, 15, 101, 80, 'shell')
+        self.assertEqual(child, Process(101, 100, 101, 100, 15, 101, 81, 'agy (fixture)'))
+        self.assertEqual(process_chain(child, {100: shell, 101: child}), (child, shell))
+        self.assertEqual(process_chain(child, {100: replace(shell, tty=16), 101: child}), ())
+
+    def test_control_uses_kernel_peer_and_same_plan(self):
+        from opena2a.cli_agy import control_socket, receive_request, send_request
+        import os
+
+        plan = self.make_plan()
+        operator = ('fixture-root', 'fixture-peer', 'fixture-inc', (120, 100))
+        self.host.operator = lambda pid, runtime: operator if pid == os.getpid() else None
+        with TemporaryDirectory() as root:
+            endpoint = Path(root) / 'control'
+            with control_socket(endpoint) as listener:
+                server = Thread(target=receive_request, args=(listener, plan))
+                server.start()
+                try:
+                    reply = send_request(endpoint, {'step': 'confirm'})
+                finally:
+                    server.join(timeout=5)
+                self.assertFalse(server.is_alive())
+            self.assertFalse(endpoint.exists())
+        self.assertEqual(reply['plan_id'], plan.id)
+        self.assertEqual(reply['code'], 'confirmed')
+
+    def approved_plan(self, *, protected=False):
+        plan = self.make_plan()
+        if protected:
+            self.host.census = replace(self.host.census, panes=(
+                replace(plan.census.panes[0], dispatched=False), plan.census.panes[1]))
+            plan = type(plan)(self.host, plan.target, plan.scope, clock=plan.clock)
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
+        return plan
+
+    def test_single_checkpoint_approval_covers_exit(self):
+        plan = self.make_plan()
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        plan.request('confirm', pid=8)
+        self.assertEqual(self.host.writes, [])
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_sent')
+
+    def test_protected_exit_is_operator_only_and_process_is_rechecked(self):
+        plan = self.approved_plan(protected=True)
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'operator_exit')
+        self.assertEqual(self.host.writes, [])
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exit_unverified')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.host.shell_foreground = True
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+        self.assertEqual(plan.view()['tabs'][0]['state'], 'exited')
+
+    def test_ambiguous_exit_is_claimed_once(self):
+        plan = self.approved_plan()
+        self.host.exit_result = 'exit_unknown'
+        for _ in range(2):
+            self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_unknown')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit'])
+
+    def test_only_composer_status_crosses_the_process_boundary(self):
+        from opena2a.ops.agy_switch_host import composer_state
+
+        screen = {'handle': 'fixture-pane', 'source': 'screen', 'status': 'running',
+                  'truncated': False, 'tail': ['›']}
+        for draft, expected in (('', 'empty'), ('fixture private draft', 'draft'),
+                                ('[Pasted text #1 +9 lines]', 'folded_paste')):
+            with self.subTest(expected=expected):
+                self.assertEqual(composer_state(dict(screen, draft=draft), 'fixture-pane'), expected)
+        self.assertEqual(composer_state(screen, 'fixture-pane'), 'input_unknown')
+        self.assertEqual(composer_state(dict(screen, draft='', tail=['Do you trust the files in this folder?', '›']),
+                                        'fixture-pane'), 'input_unknown')
+        for screen_with_paste in (dict(screen, draft='', tail=['› [Pasted text #1 +9 lines]', '›']),
+                                  dict(screen, tail=['› [Pasted text #1 +9 lines]', '›'])):
+            self.assertEqual(composer_state(screen_with_paste, 'fixture-pane'), 'folded_paste')
+
+    def test_exited_distinguishes_a_reused_pid_from_the_original_process(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        pane = self.make_plan().tabs['tab-1']
+        host = object.__new__(LocalHost)
+        shell = Process(100, 50, 100, 100, 15, 100, 80, 'shell')
+        reused = Process(pane.process[0], 1, 102, 102, 0, -1, pane.process[1] + 1, 'other')
+        for mode in ('isolated', 'default'):
+            with (self.subTest(mode=mode),
+                  patch.object(host, 'reader'),
+                  patch.object(host, '_bound_terminal', return_value=(None, shell, {reused.pid: reused})),
+                  patch.object(host, 'processes', return_value={reused.pid: reused})):
+                self.assertTrue(host.exited(replace(pane, home=mode)))
+
+    def complete_exit(self, plan):
+        plan.request('exit', pid=8, tab='tab-1')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.host.shell_foreground = True
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+
+    def test_account_steps_require_all_exits_and_order_stale_import_before_switch(self):
+        plan = self.approved_plan()
+        self.host.stale = True
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'sessions_remaining')
+        self.complete_exit(plan)
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'import_required')
+        self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
+        self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'import', 'switch'])
+
+    def test_global_revocation_blocks_each_forward_step_and_cannot_be_reconfirmed(self):
+        plan = self.all_agy_before_switch()
+        self.assertEqual(plan.request('revoke', pid=10)['code'], 'operator_required')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'approval_required')
+        writes = list(self.host.writes)
+        for step in ('exit', 'import', 'switch', 'verify', 'routes', 'restore', 'continue'):
+            with self.subTest(step=step):
+                self.assertEqual(plan.request(step, pid=8, tab='tab-1')['code'], 'approval_required')
+        self.assertEqual(self.host.writes, writes)
+
+    def test_unknown_switch_is_never_resubmitted_and_rollback_requires_reconfirmation(self):
+        plan = self.approved_plan()
+        self.complete_exit(plan)
+        self.host.ambiguous = True
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switch_unknown')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switch_unknown')
+        self.host.verification = 'quota_mismatch'
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'quota_mismatch')
+        self.host.verification = 'verified'
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'new_plan_required')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'switch'])
+
+    def test_quota_windows_compare_percentages_and_future_not_fixed_reset(self):
+        from opena2a.ops.agy_switch_accounts import compare_windows
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        one = {('gemini', 'weekly'): (92, now + timedelta(days=7))}
+        two = {('gemini', 'weekly'): (92, now + timedelta(days=7, seconds=20))}
+        self.assertTrue(compare_windows(one, two, now, require_available=True))
+        self.assertFalse(compare_windows(one, {('gemini', 'weekly'): (92, now)}, now,
+                                         require_available=True))
+        self.assertFalse(compare_windows(one, {('gemini', 'weekly'): (12, two[('gemini', 'weekly')][1])},
+                                         now, require_available=True))
+
+    def test_usage_command_failure_cannot_be_overridden_by_operator_attestation(self):
+        from datetime import datetime, timedelta, timezone
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+        from opena2a.runner import CommandError
+
+        now = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        windows = {('gemini', 'weekly'): (92, now + timedelta(days=7))}
+        plan = self.make_plan()
+        pane = replace(plan.tabs['tab-1'], argv=('agy', '--model', 'fixture-neon-high'))
+        accounts = AgyAccounts(Path('/fixture'), Path('/fixture/accounts.toml'), Mock(), now=lambda: now)
+        with (patch.object(accounts, 'active_account', return_value=plan.target),
+              patch.object(accounts, '_account'),
+              patch.object(accounts, '_snapshot'),
+              patch.object(accounts, '_needed', return_value=windows),
+              patch.object(accounts, 'tool') as tool):
+            for attested in (False, True):
+                tool.side_effect = ['fixture-neon-high\tNeon', CommandError('timeout')]
+                self.assertEqual(accounts.verify_account(plan.target, (pane,), attested, require_available=True),
+                                 'usage_probe_failed')
+            tool.side_effect = ['fixture-neon-high\tNeon', 'unstructured usage']
+            self.assertEqual(accounts.verify_account(plan.target, (pane,), False, require_available=True),
+                             'quota_operator')
+            split_model = replace(pane, argv=('agy', '--model', 'fixture-neon', '--effort', 'high'))
+            tool.side_effect = ['fixture-neon-high\tNeon', 'unstructured usage']
+            self.assertEqual(accounts.verify_account(plan.target, (split_model,), True, require_available=True),
+                             'verified')
+
+    def test_import_never_activates_and_rejects_changed_registry(self):
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as root:
+            home = Path(root)
+            config = home / 'accounts.toml'
+            config.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n'
+                              'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n')
+            path = home / '.agyw/homes/fixture-free/.gemini/antigravity-cli/antigravity-oauth-token'
+            path.parent.mkdir(parents=True)
+            path.write_text('fixture only')
+            path.chmod(0o600)
+            before = {'fixture-free-id': {'id': 'fixture-free-id', 'alias': 'fixture-free'}}
+            calls = []
+            accounts = AgyAccounts(home, config, lambda argv, **kwargs: calls.append(argv) or '{}')
+            with (patch.object(accounts, 'registry', side_effect=[before, dict(before, unexpected={})]),
+                  patch.object(accounts, 'active_account', return_value='<agy-pro>'),
+                  patch.object(accounts, 'isolated_identity', return_value=True),
+                  patch.object(accounts, 'require_versions')):
+                self.assertEqual(accounts.import_target('<agy-free>', '<agy-pro>'), 'import_set_changed')
+            self.assertEqual(calls, [['agy-auth', 'import', str(path), '--json']])
+
+    def ready_to_restore(self, *, protected=False):
+        plan = self.approved_plan(protected=protected)
+        self.complete_exit(plan)
+        plan.request('switch', pid=8)
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        return plan
+
+    def bring_back(self, plan, *, evidence='history-unfinished'):
+        code = 'restore_sent' if plan.tabs['tab-1'].dispatched else 'operator_restore'
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], code)
+        replacement = replace(plan.tabs['tab-1'], process=(144, 889))
+        self.host.census = replace(self.host.census, panes=(replacement, plan.census.panes[1]))
+        self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1')['code'], 'restore_review')
+        self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1', evidence=evidence)['code'],
+                         'restored')
+
+    def test_restore_keeps_arguments_and_only_resumes_verified_unfinished_worker(self):
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_accepted')
+        self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_accepted')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'restore', 'mail'])
+        self.assertIn(('--conversation', 'fixture-private-conversation'), self.host.restored_args)
+
+    def test_restore_argv_rejects_control_characters_before_terminal_delivery(self):
+        from opena2a.ops.agy_switch import SwitchError, restore_argv
+
+        pane = self.make_plan().tabs['tab-1']
+        for value in ('\n', '\r', '\t', '\x1b', '\x7f'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(SwitchError, '^restore_command_unverified$'):
+                    restore_argv(replace(pane, cwd=pane.cwd + value))
+                with self.assertRaisesRegex(SwitchError, '^restore_command_unverified$'):
+                    restore_argv(replace(pane, argv=(*pane.argv, '--model', 'fixture' + value)))
+        self.assertEqual(restore_argv(replace(pane, argv=(*pane.argv, '')))[-1], '')
+
+    def test_manual_restore_accepts_verified_model_and_preserves_conversation_binding(self):
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                plan = self.ready_to_restore(protected=protected)
+                tab = plan.tabs['tab-1']
+                self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'],
+                                 'operator_restore' if protected else 'restore_sent')
+                conversation = tab.argv[2]
+                replacement = replace(tab, process=(144, 889),
+                                      argv=('/fixture/agy', '--model=fixture-new',
+                                            f'--conversation={conversation}'))
+                invalid = (replace(replacement, cwd='/fixture/different'),
+                           replace(replacement, argv=('agy', '--conversation=another')),
+                           replace(replacement, argv=(*replacement.argv, '--print')),
+                           replace(replacement, argv=(*replacement.argv, '-pfixture')),
+                           replace(replacement, argv=(*replacement.argv, '--model=fixture\nnew')))
+                for pane in invalid:
+                    self.host.census = replace(self.host.census, panes=(pane,))
+                    self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1',
+                                                  evidence='history-ready')['code'], 'inventory_changed')
+                self.host.census = replace(self.host.census, panes=(replacement,))
+                self.host.models_available = Mock(side_effect=[False, True])
+                self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1',
+                                              evidence='history-ready')['code'], 'models_unavailable')
+                self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1',
+                                              evidence='history-ready')['code'], 'restored')
+
+    def test_draft_or_protected_tab_never_receives_automated_continue(self):
+        for protected, evidence in ((True, 'history-unfinished'), (False, 'draft-restored')):
+            with self.subTest(protected=protected):
+                plan = self.ready_to_restore(protected=protected)
+                self.bring_back(plan, evidence=evidence)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'notify_only')
+                self.assertNotIn('mail', [item[0] for item in self.host.writes])
+
+    def test_terminal_continue_requires_definitive_mail_failure_and_claims_once(self):
+        for mail, next_code in (('mail_unknown', 'mail_unknown'), ('mail_failed', 'terminal_sent')):
+            with self.subTest(mail=mail):
+                plan = self.ready_to_restore()
+                self.bring_back(plan)
+                self.host.mail_result = mail
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], mail)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], next_code)
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], next_code)
+                expected = int(mail == 'mail_failed')
+                self.assertEqual([item[0] for item in self.host.writes].count('terminal_continue'), expected)
+
+    def test_terminal_fallback_requires_a_target_rejection_from_the_run_coordinators_mail(self):
+        from opena2a.daemon.orca import _endpoint
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+        from opena2a.runner import CommandError
+        from test_daemon_orca import terminal
+
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        original = plan.tabs['tab-1']
+        current = plan.restored['tab-1']
+        dispatch_id, task_id, run_id = original.dispatch
+        row = dict(terminal('worker', 'antigravity'), handle=original.handle, incarnationId=original.incarnation)
+        pid, start = current.process
+        process = Process(pid, 100, pid, 100, 15, pid, start, 'agy')
+        shell = Process(100, 50, 100, 100, 15, pid, 80, 'shell')
+        run = {'run': {'id': run_id, 'coordinator_handle': 'fixture-root-8'}}
+        worker = {'terminal': row, 'worker': {'stage': 'idle'},
+                  'observation': {'exactWorker': True, 'agentWait': None},
+                  'dispatch': {'id': dispatch_id, 'taskId': task_id, 'runId': run_id,
+                               'assigneeHandle': original.handle, 'processIncarnation': original.incarnation}}
+        screen = {'handle': original.handle, 'source': 'screen', 'status': 'running',
+                  'truncated': False, 'tail': ['›'], 'draft': ''}
+        mail = Mock(side_effect=CommandError('sender_not_assignee'))
+
+        def query(group, command, *args):
+            self.assertEqual(group, 'orchestration')
+            if command == 'run-show':
+                return run
+            if command == 'worker-show':
+                return worker
+            self.assertEqual(command, 'send')
+            return mail(*args)
+
+        host = object.__new__(LocalHost)
+        self.host.continue_mail = host.continue_mail
+        with (patch.object(host, 'reader', return_value=SimpleNamespace(query=query)),
+              patch.object(host, '_bound_terminal', return_value=(_endpoint(row), shell, {pid: process})),
+              patch.object(host, '_read_screen', return_value=screen),
+              patch.object(self.host, 'continuation_input', wraps=self.host.continuation_input) as input_probe):
+            for _ in range(2):
+                reply = plan.request('continue', pid=9, tab='tab-1')
+                self.assertEqual(reply['code'], 'mail_coordinator_required')
+                self.assertEqual(reply['continuations']['tab-1'], 'mail_coordinator_required')
+            mail.assert_not_called()
+            for rejection in ('sender_not_assignee', 'no_active_sender_terminal', 'consumer_fenced'):
+                with self.subTest(rejection=rejection):
+                    mail.side_effect = CommandError(rejection)
+                    reply = plan.request('continue', pid=8, tab='tab-1')
+                    self.assertEqual(reply['code'], 'mail_coordinator_required')
+                    self.assertEqual(reply['continuations']['tab-1'], 'mail_coordinator_required')
+            input_probe.assert_not_called()
+            self.assertIsNone(plan.terminal_claim)
+
+            mail.side_effect = CommandError('terminal_gone')
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'terminal_sent')
+            input_probe.assert_called_once_with(original, current)
+
+    def test_continue_rechecks_exit_approval_before_mail_and_terminal_fallback(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                plan = self.ready_to_restore()
+                self.bring_back(plan)
+                if fallback:
+                    self.host.mail_result = 'mail_failed'
+                    self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
+                self.host.writes.clear()
+                self.assertEqual(plan.request('revoke', pid=8)['code'], 'revoked')
+                self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'approval_required')
+                self.assertEqual(self.host.writes, [])
+
+    def test_continuation_without_prompt_delivery_preserves_claim_until_operator_confirmation(self):
+        from opena2a.ops.agy_switch_host import LocalHost
+
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        plan.event = {'id': 'evt_' + 'e' * 32}
+        self.host.mail_result = 'mail_failed'
+        self.host.claim_terminal_continuation = Mock(return_value=True)
+        host = object.__new__(LocalHost)
+        self.host.continuation_input = host.continuation_input
+        screen = {'handle': plan.tabs['tab-1'].handle, 'source': 'screen', 'status': 'running',
+                  'truncated': False, 'tail': ['›'], 'draft': ''}
+        with (patch.object(host, 'reader', return_value=SimpleNamespace(capabilities=())),
+              patch.object(host, '_continuation_target'),
+              patch.object(host, '_read_screen', return_value=screen)):
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'terminal_review')
+            self.host.claim_terminal_continuation.assert_not_called()
+            self.assertIsNone(plan.terminal_claim)
+            screen['draft'] = 'fixture draft'
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1',
+                                          evidence='composer-empty')['code'], 'terminal_review')
+            self.host.claim_terminal_continuation.assert_not_called()
+            screen['draft'] = ''
+            self.assertEqual(plan.request('continue', pid=8, tab='tab-1',
+                                          evidence='composer-empty')['code'], 'terminal_operator')
+            self.host.claim_terminal_continuation.assert_called_once_with(plan.event['id'])
+            self.assertNotIn('terminal_continue', [item[0] for item in self.host.writes])
+
+    def test_rollback_after_partial_restore_requires_reattached_process_to_exit(self):
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
+        self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'exit_sent')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
+
+    def test_account_tool_refuses_an_overridden_credential_path(self):
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+        import os
+        from unittest.mock import Mock, patch
+
+        with TemporaryDirectory() as root:
+            home = Path(root)
+            runner = Mock()
+            accounts = AgyAccounts(home, home / 'accounts.toml', runner)
+            with patch.dict(os.environ, {'AGY_AUTH_AGY_TOKEN_FILE': str(home / 'elsewhere')}):
+                with self.assertRaisesRegex(SwitchError, '^switch_scope_unverified$'):
+                    accounts.tool(['agy-auth', 'current', '--json'])
+            runner.assert_not_called()
+
+    def all_agy_before_switch(self, *, target_already_active=False):
+        plan = self.make_plan()
+        if target_already_active:
+            self.host.active = plan.target
+        default, isolated = plan.census.panes
+        other = replace(isolated, account='<agy-ultra>')
+        keep = replace(isolated, handle='fixture-target-tab', process=(200, 130), account='<agy-free>')
+        self.host.census = replace(self.host.census, panes=(default, other, keep))
+        plan = type(plan)(self.host, plan.target, 'all-agy', pause_until=date(2090, 1, 2), clock=plan.clock)
+        self.assertEqual([row['tab'] for row in plan.view()['tabs']], ['tab-1', 'tab-2'])
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'confirmed')
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_sent')
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-2')['code'], 'operator_exit')
+        self.host.census = replace(self.host.census, panes=(keep,))
+        self.host.shell_foreground = True
+        for tab in ('tab-1', 'tab-2'):
+            self.assertEqual(plan.request('check-exit', pid=8, tab=tab)['code'], 'exited')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'routes_required')
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_applied')
+        return plan
+
+    def test_all_agy_preserves_target_isolated_session_and_pauses_routing(self):
+        plan = self.all_agy_before_switch()
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        self.host.route_receipt = 'routes_refresh_failed'
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_refresh_failed')
+        self.assertEqual(plan.view()['routing'], 'applied')
+        self.host.route_receipt = 'routes_verified'
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_verified')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-2')['code'], 'notify_only')
+        self.assertEqual([record[0] for record in self.host.writes], ['exit', 'dates', 'switch', 'routes', 'routes'])
+
+    def test_global_revocation_allows_rollback_of_account_and_routes(self):
+        plan = self.all_agy_before_switch()
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('revoke', pid=9)['code'], 'revoked')
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(self.host.active, plan.original)
+        self.assertEqual(plan.route_state, 'restored')
+        self.assertEqual(plan.request('routes', pid=8)['code'], 'routes_verified')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
+
+    def test_all_agy_route_rollback_failure_does_not_publish_verified_account(self):
+        from opena2a.ops.agy_switch import SwitchError
+
+        plan = self.all_agy_before_switch()
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        with patch.object(self.host, 'apply', side_effect=SwitchError('routes_edit_review')):
+            failed = plan.request('rollback', pid=8)
+        self.assertEqual(failed['code'], 'routes_edit_review')
+        self.assertIsNone(failed['verified_account'])
+        self.assertEqual(failed['routing'], 'applied')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_unverified')
+        self.assertFalse(any(view['routing'] == 'applied' and view['verified_account'] == plan.original
+                             for view in self.host.calls))
+        rolled_back = plan.request('rollback', pid=8)
+        self.assertEqual(rolled_back['code'], 'rolled_back')
+        self.assertEqual(rolled_back['verified_account'], plan.original)
+        self.assertEqual(rolled_back['routing'], 'restored')
+        self.assertEqual([item[0] for item in self.host.writes].count('switch'), 2)
+
+    def test_verify_original_cannot_bypass_a_failed_route_rollback_before_switch(self):
+        from opena2a.ops.agy_switch import SwitchError
+
+        plan = self.all_agy_before_switch()
+        with patch.object(self.host, 'apply', side_effect=SwitchError('routes_edit_review')):
+            self.assertEqual(plan.request('rollback', pid=8)['code'], 'routes_edit_review')
+        receipt = plan.request('verify-original', pid=8)
+        self.assertEqual(receipt['code'], 'step_unavailable')
+        self.assertIsNone(receipt['verified_account'])
+
+    def test_all_agy_rollback_skips_account_write_when_already_on_original(self):
+        plan = self.all_agy_before_switch(target_already_active=True)
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertNotIn('switch', [item[0] for item in self.host.writes])
+
+    def test_exit_restored_keeps_original_operator_protection(self):
+        plan = self.ready_to_restore(protected=True)
+        self.bring_back(plan)
+        new = replace(self.host.census.panes[0], dispatched=True)
+        self.host.census = replace(self.host.census, panes=(new,))
+        self.host.writes.clear()
+        self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'operator_exit')
+        self.assertEqual(self.host.writes, [])
+
+    def test_route_edit_changes_only_pause_and_rolls_back_original_values(self):
+        from opena2a.ops.agy_switch_routes import AgyRouting
+        from opena2a.quota.accounts import load_accounts
+        from datetime import datetime, timezone
+        from hashlib import sha256
+
+        source = ('# Preserve this header\n'
+                  '[[account]]\nid = "<agy-free>"\nagent = "antigravity"\nagyw_profile = "fixture-target"\n'
+                  '[[account]] # other\nid = "<agy-pro>"\nagent = "antigravity"\n'
+                  'paused_until = "2030-01-02"  # original pause\nagyw_profile = "fixture-old"\n'
+                  '[[account]]\nid = "<agy-ultra>"\nagent = "antigravity"\nagyw_profile = "fixture-other"\n')
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'accounts.toml'
+            path.write_text(source)
+            routing = AgyRouting(path, now=lambda: datetime(2030, 1, 1, tzinfo=timezone.utc))
+            revision = sha256(path.read_bytes()).hexdigest()
+            changes = routing.preview('<agy-free>', date(2030, 1, 3), revision)
+            post_revision = routing.apply(changes, revision)
+            target, old, other = load_accounts(path)
+            self.assertIsNone(target.paused_until)
+            self.assertTrue(old.is_paused(date(2030, 1, 2)))
+            self.assertFalse(old.is_paused(date(2030, 1, 3)))
+            self.assertEqual(old.agyw_profile, 'fixture-old')
+            self.assertEqual(other.paused_until, date(2030, 1, 3))
+            self.assertIn('  # original pause', path.read_text())
+            routing.apply(changes, post_revision, rollback=True)
+            self.assertEqual(path.read_text(), source)
+
+    def test_route_edit_refuses_concurrent_config_change(self):
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_routes import AgyRouting
+        from hashlib import sha256
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'accounts.toml'
+            path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n')
+            routing = AgyRouting(path)
+            revision = sha256(path.read_bytes()).hexdigest()
+            changes = routing.preview('<agy-free>', date(2090, 1, 2), revision)
+            path.write_text(path.read_text() + '# concurrent\n')
+            with self.assertRaisesRegex(SwitchError, '^inventory_changed$'):
+                routing.apply(changes, revision)
+            self.assertTrue(path.read_text().endswith('# concurrent\n'))
+
+    def test_observation_requires_a_full_hour_without_sampling_gaps(self):
+        from opena2a.ops.agy_switch_watch import CredentialWatch
+
+        clock = [0]
+        watch = CredentialWatch('<agy-free>', clock=lambda: clock[0])
+        sample = lambda expected: (100, 'match')
+        watch.sample(sample)
+        for at in range(300, 3600, 300):
+            clock[0] = at
+            watch.sample(sample)
+        self.assertEqual(watch.view()['state'], 'observing')
+        clock[0] = 3600
+        watch.sample(lambda expected: (111, 'match'))
+        self.assertEqual(watch.view()['state'], 'observed')
+        self.assertEqual(watch.view()['mtime_changed'], True)
+        late = CredentialWatch('<agy-free>', clock=lambda: clock[0])
+        late.sample(sample)
+        clock[0] += 3599
+        late.sample(sample)
+        self.assertEqual(late.view()['state'], 'observation_missing')
+
+    def test_writeback_after_restores_is_recorded_and_fences_future_launches(self):
+        plan = self.ready_to_restore()
+        initial_samples = len(self.host.sampled_at)
+        self.bring_back(plan)
+        self.assertEqual(plan.request('finish', pid=8)['code'], 'finished')
+        self.assertEqual(plan.view()['observation']['state'], 'observing')
+        self.assertGreater(len(self.host.sampled_at), initial_samples)
+        self.host.active = '<agy-pro>'
+        self.clock[0] = 300
+        self.assertEqual(plan.request('observe', pid=8)['code'], 'writeback')
+        self.assertFalse(plan.view()['verified_account'])
+        self.assertEqual(self.host.holds, [plan.scope])
+
+    def test_finish_keeps_the_plan_open_when_its_sample_detects_writeback(self):
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        with patch.object(self.host, 'credential_sample', return_value=(101, 'mismatch')):
+            receipt = plan.request('finish', pid=8)
+        self.assertEqual(receipt['code'], 'writeback')
+        self.assertFalse(receipt['finished'])
+        self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'exit_sent')
+
+    def test_writeback_can_exit_restored_process_roll_back_and_release_persisted_hold(self):
+        from opena2a.cli_agy import _archived_status
+        from opena2a.daemon.service import LockBusy
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_host import LocalHost, launch_fence
+
+        plan = self.ready_to_restore()
+        with TemporaryDirectory() as directory, patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': directory}):
+            home = Path(directory)
+            local = LocalHost(home=home, root=home / 'agy-switch')
+            self.host.hold_launches = local.hold_launches
+            self.host.record = local.record
+            self.bring_back(plan)
+            self.host.active = plan.original
+            self.clock[0] = 300
+            self.assertEqual(plan.request('observe', pid=8)['code'], 'writeback')
+            with self.assertRaisesRegex(LockBusy, '^agy_writeback_blocked$'), launch_fence(home):
+                self.fail('default HOME must be fenced')
+            self.assertEqual(plan.request('rollback', pid=8)['code'], 'sessions_remaining')
+            self.assertEqual(plan.request('exit-restored', pid=8, tab='tab-1')['code'], 'exit_sent')
+            self.host.census = replace(self.host.census, panes=())
+            self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+            self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+            archived = _archived_status(local.root, plan.id)
+            self.assertEqual(archived['observation']['state'], 'observation_missing')
+            self.assertTrue(archived['launches_held'])
+            with (patch.object(local, 'reader', return_value=SimpleNamespace(runtime_id=plan.census.runtime)),
+                  patch.object(local, 'operator', side_effect=self.host.operator),
+                  patch.object(local.accounts, 'active_account', side_effect=self.host.active_account)):
+                with self.assertRaisesRegex(SwitchError, '^operator_required$'):
+                    local.release_launches(archived, 7)
+                with self.assertRaisesRegex(SwitchError, '^hold_unverified$'):
+                    local.release_launches(dict(archived, plan_id='f' * 32), 8)
+                self.host.active = '<agy-ultra>'
+                with self.assertRaisesRegex(SwitchError, '^hold_unverified$'):
+                    local.release_launches(archived, 8)
+                self.host.active = plan.original
+                self.assertEqual(local.release_launches(archived, 8), 'hold_released')
+            with launch_fence(home):
+                pass
+
+    def test_archived_interrupted_observation_never_claims_success(self):
+        from opena2a.cli_agy import _archived_status
+        from opena2a.daemon.delivery import atomic_private_text
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan_id = 'f' * 32
+            atomic_private_text(root / (plan_id + '.json'), json.dumps({'view': {
+                'plan_id': plan_id, 'finished': True, 'observation': {'state': 'observing'},
+            }}))
+            view = _archived_status(root, plan_id)
+        self.assertEqual(view['observation']['state'], 'observation_missing')
+
+    def test_executor_releases_launch_lock_before_observation_finishes(self):
+        from opena2a.cli_agy import _serve
+        from unittest.mock import patch
+
+        plan = self.ready_to_restore()
+        self.bring_back(plan)
+        released = []
+
+        def receive(listener, active):
+            if not active.finished:
+                self.assertEqual(active.request('finish', pid=8)['code'], 'finished')
+            else:
+                self.assertEqual(released, ['observing'])
+                self.clock[0] += 300
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            self.host.root = Path(directory)
+            with patch('opena2a.cli_agy.receive_request', side_effect=receive):
+                self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: released.append(
+                    plan.view()['observation']['state'])), 0)
+        self.assertEqual(plan.view()['observation']['state'], 'observed')
+
+    def test_writeback_hold_blocks_only_launches_in_affected_scope(self):
+        from opena2a.daemon.delivery import atomic_private_text
+        from opena2a.daemon.service import LockBusy
+        from opena2a.ops.agy_switch_host import launch_fence
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            marker = home / '.local/share/opena2a/agy-switch-hold.json'
+            atomic_private_text(marker, json.dumps({'scope': 'default-home'}))
+            with self.assertRaisesRegex(LockBusy, '^agy_writeback_blocked$'), launch_fence(home):
+                self.fail('default HOME must be fenced')
+            with launch_fence(home, isolated=True), launch_fence(home, maintenance=True):
+                pass
+            atomic_private_text(marker, json.dumps({'scope': 'all-agy'}))
+            with self.assertRaisesRegex(LockBusy, '^agy_writeback_blocked$'), launch_fence(home, isolated=True):
+                self.fail('isolated HOME must be fenced')
+
+    def test_bound_event_claim_cannot_be_repeated_by_another_executor(self):
+        from opena2a.ops.agy_switch_host import LocalHost
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            event = 'evt_' + 'e' * 32
+            with patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': str(home)}):
+                first = LocalHost(home=home, root=home)
+                later = LocalHost(home=home, root=home)
+                self.assertTrue(first.claim_terminal_continuation(event))
+                self.assertFalse(later.claim_terminal_continuation(event))
+                self.assertFalse(later.claim_terminal_continuation('../fixture'))
+
+
+class FakeHost:
+    def __init__(self, census):
+        self.census = census
+        self.accounts = self
+        self.routing = self
+        self.calls = []
+        self.writes = []
+        self.exit_result = 'exit_sent'
+        self.shell_foreground = False
+        self.active = '<agy-pro>'
+        self.stale = False
+        self.ambiguous = False
+        self.verification = 'verified'
+        self.mail_result = 'mail_accepted'
+        self.route_receipt = 'routes_verified'
+        self.restored_args = []
+        self.sampled_at = []
+        self.holds = []
+
+    def scan(self, *, scope=None, target=None):
+        return self.census
+
+    def operator(self, pid, runtime):
+        if pid in (8, 9) and runtime == self.census.runtime:
+            return ('fixture-root', f'fixture-root-{pid}', 'fixture-inc', (pid + 120, 100))
+        return None
+
+    def terminal(self, pid, runtime):
+        if pid in (7, 10) and runtime == self.census.runtime:
+            return ('fixture-requester' if pid == 7 else 'fixture-unrelated', 'fixture-inc', (pid + 120, 100))
+        return None
+
+    def record(self, plan):
+        self.calls.append(plan.view())
+
+    def exit(self, pane, nonce):
+        self.writes.append(('exit', pane, nonce))
+        return self.exit_result
+
+    def exited(self, pane):
+        return self.shell_foreground and all(item.process != pane.process for item in self.census.panes)
+
+    def prepare_accounts(self, target, panes):
+        return self.active, self.stale
+
+    def active_account(self):
+        return self.active
+
+    def import_target(self, target, original, panes=()):
+        self.writes.append(('import', target))
+        return 'imported'
+
+    def switch_account(self, target):
+        self.writes.append(('switch', target))
+        self.active = target
+        if self.ambiguous:
+            from opena2a.runner import CommandError
+            self.ambiguous = False
+            raise CommandError('timeout')
+
+    def verify_account(self, account, panes, attested, *, require_available):
+        return self.verification
+
+    def restore(self, pane, argv, nonce):
+        self.restored_args.append(tuple(argv[1:]))
+        self.writes.append(('restore', pane, nonce))
+        return 'restore_sent'
+
+    def continue_mail(self, original, current, sender, text, nonce, *, attested=False):
+        self.writes.append(('mail', text, nonce))
+        return self.mail_result
+
+    def continuation_input(self, original, current):
+        return 'empty'
+
+    def continue_terminal(self, original, current, text, nonce):
+        self.writes.append(('terminal_continue', text, nonce))
+        return 'terminal_sent'
+
+    def preview(self, target, until, revision):
+        return (('<agy-ultra>', None, until),)
+
+    def apply(self, changes, revision, *, rollback=False):
+        next_revision = 'original-config' if rollback else 'paused-config'
+        self.writes.append(('dates', changes, rollback))
+        self.census = replace(self.census, revision=next_revision)
+        return next_revision
+
+    def verify_routes(self, account, revision, *, target_only):
+        self.writes.append(('routes', account, target_only))
+        return self.route_receipt
+
+    def credential_sample(self, expected):
+        self.sampled_at.append(expected)
+        return 100, 'match' if self.active == expected else 'mismatch'
+
+    def hold_launches(self, plan):
+        self.holds.append(plan.scope)

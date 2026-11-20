@@ -4,7 +4,21 @@ Linux review range: agyw 0.3.0, agy 1.5.13 and Orca 1.4.263. Verify the
 combination and the private account mapping before starting. An unknown
 version, changed mapping format or failed verification needs rootorc review.
 
-## Bootstrap the isolated HOME
+## Preflight
+
+Confirm whether the request covers the default HOME or all agy work.
+Switching the default HOME leaves existing agyw sessions on their isolated
+accounts. P3 can still recommend any eligible isolated account with an
+`agyw_profile`. If Human requests a single account for all agy work, obtain
+approval for a future `paused_until` date on the other accounts, and have
+the operators close or migrate those isolated sessions. Keep their profile
+and tracking settings so P3 can resume using them on the date. Use the preflight in
+`P-agy-global-switch` to identify sessions by process HOME, parent chain and
+Orca tab, and to obtain rootorc's approval before any exit.
+
+## Procedure
+
+### Bootstrap the isolated HOME
 
 Open one temporary terminal for the intended account and target worktree.
 Let Human complete login and choose the theme, service terms and data-use
@@ -12,7 +26,7 @@ settings. Data collection is initially selected. Have Human confirm it.
 Confirm directory trust in the target directory. A different directory
 requires its own trust decision. Close the temporary terminal after setup.
 
-## Start and dispatch the worker
+### Start and dispatch the worker
 
 1. Use the two-stage worker launch from `opena2a recommend`. The fresh work
    terminal starts `opena2a agy-launch --account <account> --model <model>`.
@@ -26,6 +40,23 @@ requires its own trust decision. Close the temporary terminal after setup.
    `orchestration worker-start --terminal <handle> --spec-file <spec-file>`.
    The terminal argument supplies the already started model.
 
+### Support a default-HOME switch
+
+If `agy-auth` reports `forbidden` for its saved target snapshot, check that
+the target isolated HOME is usable. Follow the approved `agy-auth import
+<isolated-credential-path>` step in `P-agy-global-switch`. Omit `--activate`
+and compare the before and after account count and set.
+
+For any isolated session that needs to close or migrate, confirm the
+operator, wait for idle, and preserve readable drafts in memory. An idle
+agent timer may outlive Orca's wait for idle. Record it so the operator
+can ask the agent to re-create it after restart. Ask Human to save or
+submit folded pastes before exit. For a stale banner marker, the approved
+operator follows the guarded two-step `/exit` procedure in
+`P-agy-global-switch`. An existing conversation moves only through a
+rootorc-approved handoff. The live same-tab recovery evidence applies to
+account switches within the default HOME.
+
 ## Verification
 
 Check Orca recognizes the new terminal as an agy worker, work begins, and
@@ -35,9 +66,26 @@ arguments. Verify that the default HOME still uses its original account.
 The local profile enters argv only at the launcher-to-agyw boundary. Check
 Orca process metadata in the live acceptance before enabling the procedure.
 
+After an all-agy switch, refresh quota and inspect the P3 primary and
+alternate agy recommendations. Confirm that only the target account can
+be routed and that isolated sessions using other accounts are closed or
+migrated. For default-HOME account validation use credential identity and
+same-period remaining percentages, with both reset times in the future,
+as described in `P-agy-global-switch`.
+
+The P3 launcher rechecks the pause date and any scoped launch hold when
+starting an isolated worker. If it reports `launch_agy_writeback_review`,
+have rootorc verify the switch outcome and clear the hold before dispatch.
+
 ## Failure and rollback
 
 Verify the dispatch outcome before repeating a launch. Close only the
 terminals from this attempt that have yet to make work progress. Preserve
 the isolated profile and its history. For existing conversations moving
 between profiles, have rootorc hand the task off and record the new dispatch.
+After a failed all-agy switch, follow the default-HOME rollback in
+`P-agy-global-switch`. Restore the approved entries' prior `paused_until`
+values or their absence, then refresh quota and verify routing. Have
+the operators recover any affected isolated sessions on their former
+accounts, check their context, restore readable drafts without submitting
+them, and request continuation only for unfinished work under D24.

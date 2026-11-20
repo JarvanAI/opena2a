@@ -21,13 +21,20 @@ class PackagedPlaybookTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), '')
         self.assertIsInstance(json.loads(out.getvalue())['playbooks'], list)
 
-    def test_agy_global_handbook_records_each_pending_experiment(self):
+    def test_agy_global_handbook_records_live_evidence_and_pending_checks(self):
         resource = Path(__file__).parents[1] / 'opena2a/data/playbooks/P-agy-global-switch.md'
         self.assertTrue(resource.is_file())
         body = resource.read_text(encoding='utf-8')
-        for heading in ('Experiment 1', 'Experiment 2', 'Experiment 3', 'Experiment 4', 'One-hour observation'):
-            self.assertIn(heading, body)
-        self.assertIn('All five checks remain pending', body)
+        for check, evidence in (
+            ('Experiment 1', 'Pending. All old processes exited'),
+            ('Experiment 2', 'All eight conversations reattached'),
+            ('Experiment 3', 'The original tabs and history were recovered'),
+            ('Experiment 4', 'Two interrupted sessions received one continuation each'),
+            ('One-hour observation', 'The record covers only the first few minutes'),
+        ):
+            with self.subTest(check=check):
+                row = next(line for line in body.splitlines() if line.startswith(f'| {check}'))
+                self.assertIn(evidence, row)
 
     @staticmethod
     def run_cli():

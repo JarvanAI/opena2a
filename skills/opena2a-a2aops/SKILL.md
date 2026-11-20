@@ -14,9 +14,19 @@ and a listed result code. When it requires intervention, call `events_escalate`
 with the event ID and a listed reason code. The service validates the claim
 and result. The helper's free-form reply is outside that protocol.
 
-The DSH scope exposes those four tools. Account operations, login, command
-execution, other events, terminal actions and arbitrary files are outside the
-scope. For uncertainty, escalate with `insufficient_evidence`.
+For an event assigned `P-agy-global-switch`, call `agy_switch_status` with
+the same event ID. It returns fixed recovery and observation states for the
+linked plan. Follow the `agy-global-switch` Skill. If rootorc approval is
+absent, a2aops can ask Human whether they approve the plan and use a verified
+local Orca CLI to record an explicit yes. When working through the event
+harness alone, have a local operator handle the question and approval from
+the same terminal. Report `observing` as pending and use
+`insufficient_evidence` if the observation is missing.
+
+The DSH scope exposes the event and playbook tools plus the agy receipt for
+the assigned switch event. Account operations, login, command execution,
+other events, terminal actions and arbitrary files are outside the scope.
+For uncertainty, escalate with `insufficient_evidence`.
 
 The service owns the persistent session and reuses it for subsequent events.
 A missing original session requires rootorc review before replacement.

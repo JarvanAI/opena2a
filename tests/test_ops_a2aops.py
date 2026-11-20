@@ -2,7 +2,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 from pathlib import Path
+from shutil import which
 import stat
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
@@ -179,3 +181,65 @@ class A2AOpsTests(unittest.TestCase):
         self.assertEqual(events[0][:3], ['dsh', '--profile', 'headless'])
         self.assertEqual(events[0][-2:], ['--json', event])
         self.assertNotIn('--session-id', events[0])
+
+    def test_agy_turn_receives_only_fixed_receipt_for_its_event(self):
+        from opena2a.ops.a2aops import NativeDsh
+        from opena2a.daemon.delivery import atomic_private_text
+        from opena2a.timeutil import format_utc
+
+        event = {'id': 'evt_' + 'a' * 32, 'code': 'quota_limit', 'severity': 'rootorc',
+                 'scope': 'account', 'playbook': 'P-agy-global-switch'}
+        receipt = {'event_id': event['id'], 'state': 'restored', 'observation': 'observing',
+                   'updated_at': format_utc(), 'draft': 'fixture private text'}
+        atomic_private_text(self.root / 'agy-switch' / 'events' / (event['id'] + '.json'), json.dumps(receipt))
+
+        def runner(argv, *, env, timeout, max_bytes):
+            if argv[-1] == '--version':
+                return '0.2.2-rc.3'
+            turn = Path(env['OPENA2A_A2AOPS_TURN'])
+            view = json.loads((turn / 'input.json').read_text())
+            self.assertEqual(view['agy_switch'], {'state': 'restored', 'observation': 'observing'})
+            self.assertNotIn('fixture private text', json.dumps(view))
+            atomic_private_text(turn / 'session.json', json.dumps({'ready': True, 'session_id': SESSION}))
+            return json.dumps({'type': 'session', 'sessionId': SESSION})
+
+        self.assertEqual(NativeDsh(self.root, runner=runner)(event, None, 'fixture-request'), (SESSION, None))
+
+    @unittest.skipUnless(which('node'), 'Node is needed to exercise the DSH harness module.')
+    def test_agy_harness_rejects_other_events_and_step_arguments(self):
+        event_id = 'evt_' + 'a' * 32
+        body = {'event': {'id': event_id, 'playbook': 'P-agy-global-switch'},
+                'body': 'fixture', 'codes': {'resolve': [], 'escalate': []},
+                'agy_switch': {'state': 'restored', 'observation': 'observed'}}
+        (self.root / 'input.json').write_text(json.dumps(body))
+        harness = Path(__file__).resolve().parents[1] / 'opena2a/data/a2aops/harness.mjs'
+        # A fixture context exercises the actual registered tool, without DSH or Orca.
+        script = '''
+const { apply } = await import(process.argv[1]);
+const eventId = process.argv[2];
+const tools = new Map();
+apply({
+  headlessStartup: { task: eventId },
+  tools: { register(tool) { tools.set(tool.name, tool); } },
+  on() {},
+  provide() {}
+});
+const tool = tools.get('agy_switch_status');
+const state = JSON.parse(await tool.execute({ event_id: eventId }));
+if (state.state !== 'restored') throw Error('missing result');
+for (const args of [{ event_id: 'evt_' + 'b'.repeat(32) }, { event_id: eventId, step: 'switch' }]) {
+  try {
+    await tool.execute(args);
+  } catch (error) {
+    if (error.message === 'opena2a_scope_denied') continue;
+    throw error;
+  }
+  throw Error('scope violation');
+}
+if (tools.has('bash') || tools.has('agy_switch_apply')) throw Error('unexpected write tool');
+'''
+        result = subprocess.run([which('node'), '--input-type=module', '-e', script,
+                                 harness.as_uri(), event_id], cwd=self.root,
+                                env={'OPENA2A_A2AOPS_TURN': str(self.root)}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

@@ -13,7 +13,7 @@ function exact(args, keys) {
 export function apply(ctx) {
   process.umask(0o077);
   const root = process.env.OPENA2A_A2AOPS_TURN;
-  const { event, body, codes } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
+  const { event, body, codes, agy_switch } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
   if (!/^evt_[a-f0-9]{32}$/.test(event.id) || ctx.headlessStartup.task !== event.id) {
     throw new Error('opena2a_event_unbound');
   }
@@ -39,6 +39,16 @@ export function apply(ctx) {
       },
     },
   };
+  if (event.playbook === 'P-agy-global-switch' && agy_switch !== undefined) {
+    handlers.agy_switch_status = {
+      description: 'Read the agy switch receipt bound to the current event.',
+      keys: ['event_id'],
+      read(args) {
+        if (args.event_id !== event.id) throw new Error('opena2a_scope_denied');
+        return JSON.stringify(agy_switch);
+      },
+    };
+  }
   for (const action of ['resolve', 'escalate']) {
     handlers['events_' + action] = {
       description: `Request ${action} for the current event with a fixed code.`,

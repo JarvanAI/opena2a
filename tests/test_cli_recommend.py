@@ -66,6 +66,7 @@ class CliRecommendTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             'OPENA2A_CONFIG_DIR': str(self.config), 'OPENA2A_DATA_DIR': str(Path(temp) / 'data'),
         }))
+        self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=Path(temp)))
         (self.config / 'accounts.toml').write_text(CONFIG, encoding='utf-8')
         (self.config / 'labels.toml').write_text(LABELS, encoding='utf-8')
         (self.config / 'advice.toml').write_text(f'[[advice]]\nid = "A-01"\ntext = "{SECRET}"\n')
@@ -384,6 +385,20 @@ class CliRecommendTests(unittest.TestCase):
             f'--command "opena2a agy-launch --account \'{ACCOUNT}\' --model gemini-4-neon-high --effort high"',
             "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
         ])
+
+    def test_pause_fences_a_previously_recommended_isolated_account(self):
+        self.prepare()
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
+        route = self.read_route()
+        (self.config / 'accounts.toml').write_text(CONFIG + '\npaused_until = "2099-12-31"\n')
+        entry = runpy.run_path(str(LAUNCH_SCRIPT))['main']
+        out, err = io.StringIO(), io.StringIO()
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              patch('subprocess.run') as run):
+            code = entry(['--route-id', route['route_id'], '--candidate-id', route['primary']['candidate_id'],
+                          '--account', ACCOUNT, '--worktree', 'current', '--spec-file', 'fixture'])
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (2, '', 'launch_account_paused\n'))
+        run.assert_not_called()
 
     def test_launch_script_falls_back_to_repo_root(self):
         outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
