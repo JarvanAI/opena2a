@@ -91,8 +91,9 @@ class RelocationHost(LocalHost):
         if len(matches) != 1 or endpoint.agent != 'claude' or not endpoint.path:
             raise RelocateError('claude_process_unverified')
         process, shell = matches[0]
-        if shell.foreground != process.group or any(p.parent == process.pid and p.tty == process.tty
-                                                    for p in processes.values()):
+        if shell.foreground != process.group or require_idle and any(
+            p.parent == process.pid and p.tty == process.tty for p in processes.values()
+        ):
             raise RelocateError('session_busy')
         proc = self.proc / str(process.pid)
         if (proc / 'cwd').resolve(strict=True) != Path(endpoint.path).resolve(strict=True):

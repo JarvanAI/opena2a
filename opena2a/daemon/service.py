@@ -361,6 +361,8 @@ def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=
                                   approved=account_write_status(conn, event_id, 'grok_isolated_run') == 'approved')
     elif book.operation == 'agy_auth_repair':
         result = repair_advice(versions=tool_versions, **agy_context) if agy_context else 'repair_review_required'
+    elif book.operation == 'rootorc_handoff':
+        result = 'manual_review_required'
     else:
         return 'playbook_unavailable'
     now = format_utc(now)
@@ -479,6 +481,10 @@ def run_cycle(
     except (OSError, ValueError):
         windows = ()
         codes.add('catalog_check_failed')
+    if not dry_run and (stop is None or not stop.is_set()):
+        from ..ops.rootorc_handoff import poll_backups
+        poll_backups(conn, root=root, snapshot=snapshot, accounts=accounts, rows=rows,
+                     quota_rules=quota_rules, now=now, runner=runner)
     events = detect_events(conn, snapshot, rows, now=now,
                            rules=DetectionRules(rules.startup_minutes, rules.idle_minutes, quota_rules.max_age_minutes),
                            active_accounts=active, credits=credits, unused_windows=windows)

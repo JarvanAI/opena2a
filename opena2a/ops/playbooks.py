@@ -14,6 +14,7 @@ OPERATION_BY_ID = {
     'P-agyw-launch': 'agyw_launch',
     'P-agy-global-switch': 'agy_global_switch',
     'P-session-relocate': 'session_relocate',
+    'P-rootorc-handoff': 'rootorc_handoff',
 }
 VERSION = re.compile(r'[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}')
 

@@ -21,11 +21,13 @@ _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_li
                   *_WORKER_CODES, 'tab_missing')
 _EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
 _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota_at_reset',
-                          'catalog_unmapped', 'catalog_slug_missing'))
+                          'catalog_unmapped', 'catalog_slug_missing', 'claude_quota_stale',
+                          'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review'))
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
-    'cached_catalog_delta'))
+    'cached_catalog_delta', 'claude_quota_unusable', 'claude_threshold',
+    'backup_handoff_ready', 'backup_needs_review'))
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
@@ -34,7 +36,7 @@ ADVICE_CODES = frozenset({'advice_only', 'manual_switch_review', 'credits_unknow
                           'quota_stop_unverified', 'compatible_quota_unavailable', 'model_unverified',
                           'repair_review_required', 'recommend_route', 'recommend_probe',
                           'unsupported_version', 'playbook_unavailable', 'global_version_unverified',
-                          'global_evidence_pending', 'global_manual_review'})
+                          'global_evidence_pending', 'global_manual_review', 'manual_review_required'})
 CONTINUATION_STATES = frozenset({'accepted', 'unreachable', 'unsafe', 'unknown'})
 ACCOUNT_OPERATIONS = {
     'grok_isolated_run': 'grok', 'grok_switch': 'grok', 'grok_refresh': 'grok', 'grok_rotate': 'grok',
@@ -86,6 +88,8 @@ def valid_event_id(value):
 
 
 def playbook_for(code, agent):
+    if code.startswith('rootorc_backup_') or code == 'claude_quota_stale':
+        return 'P-rootorc-handoff'
     if code == 'quota_limit':
         return {'codex': 'P-codex-switch', 'grok': 'P-grok-switch',
                 'antigravity': 'P-agy-global-switch'}.get(agent)
