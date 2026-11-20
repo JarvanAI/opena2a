@@ -11,12 +11,13 @@ from typing import Any
 
 from ..catalog.inventory import AGENTS
 from ..paths import config_dir
+from .model import POOLS
 
 SOURCE_KEYS = {'codex': 'codex_profile', 'antigravity': 'agy_account', 'grok': 'grok_account'}
 SINGLE_ACCOUNT_AGENTS = frozenset({'claude', 'cursor'})
 _ID_RE = re.compile(r'^<[a-z0-9][a-z0-9-]*>$')
 _AGYW_PROFILE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
-_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked', 'agyw_profile'})
+_BASE_KEYS = frozenset({'id', 'agent', 'plan', 'expires', 'tracked', 'agyw_profile', 'reserved_pools'})
 _ALL_SOURCE_KEYS = frozenset(SOURCE_KEYS.values())
 
 
@@ -42,6 +43,7 @@ class Account:
     expires: date | None
     tracked: bool
     agyw_profile: str | None = field(default=None, repr=False)
+    reserved_pools: tuple[str, ...] = field(default=(), repr=False)
 
 
 def is_account_id(value: object) -> bool:
@@ -83,7 +85,10 @@ def _parse_account(item: Any, path: Path, idx: int) -> Account:
     agyw_profile = item.get('agyw_profile')
     if agyw_profile is not None and (agent != 'antigravity' or not is_agyw_profile(agyw_profile)):
         raise AccountError('agyw_profile', path, idx)
-    return Account(account_id, agent, plan, source_key, expires, tracked, agyw_profile)
+    reserved_pools = item.get('reserved_pools', [])
+    if not isinstance(reserved_pools, list) or any(pool not in POOLS for pool in reserved_pools):
+        raise AccountError('reserved_pools', path, idx)
+    return Account(account_id, agent, plan, source_key, expires, tracked, agyw_profile, tuple(reserved_pools))
 
 
 def load_accounts(path: Path | None = None) -> list[Account]:

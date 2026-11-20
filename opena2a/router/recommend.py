@@ -277,6 +277,16 @@ def _capacity_rank(capacity: PoolCapacity, save_below: float) -> tuple[int, floa
     return (0 if remaining >= save_below else 2), -remaining
 
 
+def _limiting_used_percent(quota: QuotaEvidence) -> float:
+    # Without task estimates, use the tightest current window by percent.
+    period = quota.capacity.limiting_period
+    return max(
+        (window.row.used_percent for window in quota.windows
+         if window.row is not None and window.status == 'ok' and (period is None or window.estimate.period == period)),
+        default=math.inf,
+    )
+
+
 def _facts_as_of(primary: Candidate | None) -> str | None:
     if primary is None:
         return None
@@ -395,7 +405,10 @@ def recommend(
                         posture = 'save'
                     elif quota.push_evidence:
                         posture = 'push'
+                    reserved = pool in account.reserved_pools
                     reasons = [reason(rule, fact), reason('R-pool-capacity', quota.capacity.quality)]
+                    if reserved:
+                        reasons.append(reason('R-pool-capacity', 'human_reserved_pool'))
                     if identity_warning:
                         warnings[identity_warning] = None
                         reasons.append(reason('R-active-account', 'active_account_stale'))
@@ -437,7 +450,8 @@ def recommend(
                         elif model == 'composer-2.5':
                             cursor_rank = 1
                     order = (
-                        capacity_group, priority, cursor_rank, remaining_rank, *model_order,
+                        capacity_group, reserved, priority, cursor_rank, remaining_rank, *model_order,
+                        _limiting_used_percent(quota),
                         agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )
                     candidate = Candidate(

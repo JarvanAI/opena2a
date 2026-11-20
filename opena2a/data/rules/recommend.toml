@@ -1,4 +1,4 @@
-version = 2
+version = 3
 
 [rootorc]
 agents = ["claude"]
@@ -107,8 +107,8 @@ basis = "Decision D5 and 0011 task 21"
 premise = "A dated subscription is valid through its last usable day."
 
 [rules.R-pool-capacity]
-basis = "Decisions D1, D2 and D3"
-premise = "Recent comparable windows provide a pool-level estimate."
+basis = "Decisions D1, D2, D3, D11 and D12"
+premise = "Recent windows inform pool ranking. Account configuration marks pools reserved for human use."
 
 [rules.R-quota-posture]
 basis = "Decision D4"

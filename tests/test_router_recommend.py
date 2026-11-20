@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.catalog.build import Catalog
-from opena2a.quota.accounts import Account
+from opena2a.quota.accounts import Account, load_accounts
 from opena2a.quota.collect import _save_run
 from opena2a.quota.forecast import Forecast, load_quota_rules
 from opena2a.quota.model import Observation, ParseResult, ResetCredits
@@ -177,6 +177,62 @@ class RecommendTests(unittest.TestCase):
         models[2]['is_default'] = True
         route = self.route(models, [CODEX, AGY])
         self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gpt-6.2-sol', 'medium'))
+
+    def test_tie_prefers_more_remaining_percent(self):
+        from opena2a.router.capacity import TaskDelta
+
+        self.active('agy-auth', AGY)
+        self.usage(AGY, 'gemini', 5, period='5h')
+        self.usage(AGY, 'gemini', 81)
+        self.usage(ULTRA, 'gemini', 26, period='5h')
+        self.usage(ULTRA, 'gemini', 25)
+        self.usage(ULTRA, 'gemini', 85, period='monthly', at='2030-01-01T11:30:00Z')
+        models = [combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini')]
+
+        route = self.route(models, [AGY, ULTRA])
+        self.assertEqual(route['primary']['account'], ULTRA.id)
+        self.assertIsNone(route['primary']['quota']['tasks_remaining'])
+        self.assertIsNone(route['fallbacks'][0]['quota']['tasks_remaining'])
+
+        # Each pool can handle five tasks, but a different window limits it.
+        pro_deltas = [TaskDelta('5h', 19), TaskDelta('weekly', 1)] * 3
+        ultra_deltas = [TaskDelta('5h', 10), TaskDelta('weekly', 15)] * 3
+        with patch.object(routing, 'load_task_deltas', side_effect=[pro_deltas, ultra_deltas]):
+            route = self.route(models, [AGY, ULTRA])
+        self.assertEqual(route['primary']['account'], AGY.id)
+        self.assertEqual(route['primary']['quota']['limiting_period'], '5h')
+        self.assertEqual(route['fallbacks'][0]['quota']['limiting_period'], 'weekly')
+
+    def test_reserved_pool_ranks_last_in_group(self):
+        from opena2a.router.capacity import TaskDelta
+
+        config = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'accounts.toml'
+        config.write_text(
+            '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\nplan = "pro"\n'
+            'reserved_pools = ["gemini"]\n',
+            encoding='utf-8',
+        )
+        account, = load_accounts(config)
+        self.active('agy-auth', account)
+        self.usage(account, 'gemini', 50, period='5h')
+        self.usage(account, 'gemini', 50)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=1),
+            combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt', cost=2),
+        ]
+        route = self.route(models, [account])
+        self.assertEqual(route['primary']['quota']['pool'], 'claude-gpt')
+        self.assertNotIn('human_reserved_pool', reason_codes(route['primary']))
+        self.assertEqual(route['fallbacks'][0]['quota']['pool'], 'gemini')
+        self.assertIn('human_reserved_pool', reason_codes(route['fallbacks'][0]))
+        self.assertNotIn('reserved_pools', repr(route))
+        self.assertEqual(self.route(models[:1], [account])['primary']['quota']['pool'], 'gemini')
+
+        points = [TaskDelta('5h', 10), TaskDelta('weekly', 10)] * 3
+        with patch.object(routing, 'load_task_deltas', side_effect=[points, []]):
+            route = self.route(models, [account])
+        self.assertEqual(route['primary']['quota']['pool'], 'gemini')
+        self.assertEqual(route['primary']['quota']['tasks_remaining'], 5)
 
     def test_stale_agy_identity_with_profile_uses_agyw(self):
         self.active('agy-auth', ULTRA, '2030-01-01T11:30:00Z')

@@ -17,6 +17,7 @@ plan = "ultra"
 agy_account = "<agy-auth alias or id>"
 # Optional isolated agy HOME name, separate from the agy-auth identity.
 # agyw_profile = "<agyw-profile>"
+# reserved_pools = ["gemini"]  # Prefer other pools in the same capacity group.
 
 [[account]]
 id = "<grok-main>"

@@ -45,6 +45,7 @@ class QuotaAccountsTests(unittest.TestCase):
         self.assertTrue(by_id['<codex-plus>'].tracked)
         self.assertEqual(by_id['<codex-plus>'].plan, 'plus')
         self.assertIsNone(by_id['<grok-main>'].expires)
+        self.assertEqual(by_id['<agy-ultra>'].reserved_pools, ())
         self.assertEqual(SOURCE_KEYS['codex'], 'codex_profile')
 
     def test_agyw_profile_is_private_optional_and_agy_only(self):
@@ -117,6 +118,14 @@ class QuotaAccountsTests(unittest.TestCase):
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "codex"\nemail = "x"\n').code, 'unknown_key')
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "agy"\n').code, 'agent')
         self.assertEqual(self._code('[[account]]\nid = "<a>"\nagent = "grok"\nexpires = "2026-12-01"\n').code, 'expires')
+
+    def test_reserved_pools_rejects_invalid_values_without_echoing_them(self):
+        account = '[[account]]\nid = "<agy-a>"\nagent = "antigravity"\n'
+        for value in ('"gemini"', '[42]', '["fixture@example.com"]'):
+            with self.subTest(value=value):
+                error = self._code(account + f'reserved_pools = {value}\n')
+                self.assertEqual(error.code, 'reserved_pools')
+                self.assertNotIn('fixture@example.com', str(error))
 
     def test_missing_file(self):
         with self.assertRaises(AccountError) as ctx:
