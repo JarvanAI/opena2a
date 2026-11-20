@@ -160,7 +160,7 @@ class RootorcTakeoverTests(unittest.TestCase):
         self.assertEqual(receipt['coverage'], 'history_unavailable')
         self.assertEqual(receipt['characters'], 0)
         self.assertEqual(take_over(self.store, self.plan_id, self.host, pid=10), 'taken_over')
-        snapshot = RuntimeSnapshot(registry_config=RegistryConfig(None, 'local', None, b'x' * 32),
+        snapshot = RuntimeSnapshot(runtime_id=self.spec['runtime'], registry_config=RegistryConfig(None, 'local', None, b'x' * 32),
                                    routing_ready=True)
         conn = open_db(self.root / 'fixtures.sqlite')
         self.addCleanup(conn.close)
@@ -186,13 +186,21 @@ class RootorcTakeoverTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in reader.query.call_args_list],
                          ['run-show', 'run-use', 'run-show', 'run-show'])
 
-    def test_exhausted_backup_notice_is_sent_once(self):
-        from opena2a.ops.rootorc_handoff import notify_backup
+    def test_exhausted_backup_notice_claims_once_and_always_notifies_human(self):
+        from opena2a.ops.rootorc_handoff import emit_takeover_events, notify_backup
+        from opena2a.daemon.orca import RegistryConfig, RuntimeSnapshot
+        from opena2a.store import open_db
 
-        transport = Mock()
-        transport.reader.query.return_value = {'message': {'id': 'msg_fixture'}}
-        notify_backup(self.store, self.plan_id, self.host, transport)
-        notify_backup(self.store, self.plan_id, self.host, transport)
-        transport.reader.query.assert_called_once()
-        self.assertIn('term_new', transport.reader.query.call_args.args)
-        self.assertEqual(self.store.read(self.plan_id)['activation_notice'], 'accepted')
+        self.host.wake_backup.return_value = 'submitted'
+        notify_backup(self.store, self.plan_id, self.host)
+        notify_backup(self.store, self.plan_id, self.host)
+        self.host.wake_backup.assert_called_once()
+        record = self.store.read(self.plan_id)
+        self.assertEqual(record['activation_notice'], 'submitted')
+        snapshot = RuntimeSnapshot(runtime_id=self.spec['runtime'],
+                                   registry_config=RegistryConfig(None, 'local', None, b'x' * 32))
+        conn = open_db(self.root / 'fixture.sqlite')
+        self.addCleanup(conn.close)
+        emit_takeover_events(conn, [record], snapshot, NOW)
+        self.assertEqual(conn.execute('SELECT code, severity FROM daemon_events').fetchone()[:],
+                         ('rootorc_takeover_due', 'human'))

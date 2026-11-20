@@ -13,7 +13,7 @@ from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
 from ..daemon.delivery import ready_screen
 from ..daemon.events import _close, _open
-from ..daemon.orca import _activity, _identifier, _key, _object, _paged_workers, _same_endpoint
+from ..daemon.orca import _activity, _identifier, _key, _object, _paged_workers, _runs, _same_endpoint
 from ..paths import config_dir
 from ..quota.accounts import AccountError, is_agyw_profile, load_accounts
 from ..quota.collect import QuotaRow, latest_active, latest_credits
@@ -371,6 +371,33 @@ class RootorcHost(RelocationHost):
         self._backup_process(row, record['route'], caller_pid=pid)
         return endpoint
 
+    def wake_backup(self, record, *, approve):
+        reader = self.reader(record['spec']['runtime'])
+        endpoint = self.ready_backup(record, reader=reader)
+        if (endpoint.incarnation != record['backup_incarnation']
+                or 'terminal.prompt-delivery.v1' not in reader.capabilities):
+            raise PlanError('backup_prompt_unready')
+        if self.registry_identity(reader, endpoint) is not None or any(
+            run.get('coordinator_handle') == endpoint.handle for run in _runs(reader).values()
+        ):
+            raise PlanError('replacement_not_independent')
+        current = self.ready_backup(record, reader=reader)
+        if not _same_endpoint(endpoint, current) or current.last_output_at != endpoint.last_output_at:
+            raise PlanError('backup_prompt_unready')
+        approve()
+        request_id = str(uuid5(NAMESPACE_OID, 'opena2a:backup-notice:' + record['id']))
+        send = _object(reader.query(
+            'terminal', 'send', '--terminal', current.handle, '--text',
+            f"opena2a rootorc takeover --plan-id {record['id']} --prepare",
+            '--enter', '--wait-submit', '1', '--retry-request', request_id,
+        ).get('send'))
+        prompt = send.get('prompt')
+        if (send.get('accepted') is True and isinstance(prompt, dict)
+                and prompt.get('provider') != 'old-host'
+                and prompt.get('processIncarnation') == current.incarnation):
+            return 'submitted'
+        return 'human'
+
     def takeover_source(self, record):
         from ..quota.accounts import load_accounts
         from ..quota.forecast import load_quota_rules
@@ -379,7 +406,7 @@ class RootorcHost(RelocationHost):
         reader = self.reader(spec['runtime'])
         run = run_record(reader, spec['run'])
         handle = run.get('coordinator_handle')
-        if handle == record['replacement']:
+        if handle == record.get('replacement'):
             return 'replacement'
         if handle != spec['handle']:
             raise PlanError('run_binding_conflict')
@@ -521,15 +548,21 @@ def _backup_event(conn, snapshot, session_key, handle, code, evidence, now, cond
 
 
 def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
-    from ..daemon.service import LockBusy, private_lock
-
     store = OperationPlans(Path(root) / 'rootorc-backup')
     records = tuple(store.records())
-    configured = snapshot.registry_config
-    if not records or not configured:
+    if not records or not snapshot.registry_config or not snapshot.runtime_id:
         return
-    emit_takeover_events(conn, records, snapshot, now)
-    if not snapshot.runtime_id or not snapshot.scope or configured.environment != 'local' or not configured.directory:
+    try:
+        _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, runner)
+    finally:
+        emit_takeover_events(conn, store.records(), snapshot, now)
+
+
+def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, runner):
+    from ..daemon.service import LockBusy, private_lock
+
+    configured = snapshot.registry_config
+    if not snapshot.scope or configured.environment != 'local' or not configured.directory:
         return
     local = [record for record in records if record['spec']['runtime'] == snapshot.runtime_id]
     active = [record for record in local if _active_plan(record, now)]
@@ -569,6 +602,7 @@ def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
             continue
         if not pending_threshold and record['phase'] not in ('launch_pending', 'launched', 'handoff_ready'):
             continue
+        host = None
         try:
             host = RootorcHost(runner=runner)
             host.runtime = snapshot.runtime_id
@@ -587,6 +621,11 @@ def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
                         event(REVIEW, 'backup_needs_review', False)
                         continue
                     event(THRESHOLD, 'claude_threshold', True)
+                    if live == 'exhausted':
+                        with store.locked(plan_id) as updated:
+                            store.require(updated)
+                            updated['takeover_due'] = True
+                            store.save(updated)
                     # Rebuild from the current labels and account configuration, preserving the
                     # approved candidate order. A paused route can fall through to an approved one.
                     current_accounts = load_accounts(host.account_path)
@@ -601,6 +640,8 @@ def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
             if record['phase'] == 'launch_pending':
                 record = _recover_launch(store, plan_id, host)
                 if record['phase'] == 'launch_pending':
+                    if state == 'exhausted':
+                        notify_backup(store, plan_id, host)
                     event(REVIEW, 'backup_needs_review', True)
                     continue
             endpoint = host.ready_backup(record)
@@ -613,8 +654,7 @@ def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
             event(READY, 'backup_handoff_ready', record['phase'] == 'handoff_ready')
             event(REVIEW, 'backup_needs_review', False)
             if state == 'exhausted' and not record.get('activation_notice'):
-                from ..daemon.delivery import OrcaTransport
-                notify_backup(store, plan_id, host, OrcaTransport(snapshot, None, runner=runner))
+                notify_backup(store, plan_id, host)
         except LockBusy:
             continue
         except (PlanError, RelocateError, CoordinationError, CommandError, SwitchError, AccountError,
@@ -622,32 +662,32 @@ def poll_backups(conn, *, root, snapshot, rows, quota_rules, now, runner):
             event(REVIEW, 'backup_needs_review', True)
             if not pending_threshold:
                 event(READY, 'backup_handoff_ready', False)
+                if state == 'exhausted' and host is not None:
+                    try:
+                        notify_backup(store, plan_id, host)
+                    except (LockBusy, PlanError, RelocateError, CoordinationError, CommandError, OSError):
+                        pass
 
 
-def notify_backup(store, plan_id, host, transport):
+def notify_backup(store, plan_id, host):
     with store.locked(plan_id) as record:
         store.require(record)
-        if record['phase'] != 'handoff_ready' or record.get('activation_notice'):
-            return
-        endpoint = host.ready_backup(record)
-        if endpoint is None or endpoint.incarnation != record['backup_incarnation']:
+        if record['phase'] not in ('launch_pending', 'launched', 'handoff_ready') or record.get('activation_notice'):
             return
         if host.takeover_source(record) != 'exhausted':
             return
-        request_id = str(uuid5(NAMESPACE_OID, 'opena2a:backup-notice:' + plan_id))
+        store.require(record)
+        record['takeover_due'] = True
+        if record['phase'] != 'handoff_ready':
+            store.save(record)
+            return
+        # A lost or blocked prompt has no safe re-send path.
+        record['activation_notice'] = 'claimed'
+        store.save(record)
         try:
-            sender = transport._sender()
-            sent = transport.reader.query(
-                'orchestration', 'send', '--type', 'status', '--to', endpoint.handle,
-                '--from', sender, '--subject', 'OpenA2A rootorc backup ready to take over',
-                '--body', f'Use opena2a rootorc takeover --plan-id {plan_id} --prepare in this terminal.',
-                '--retry-request', request_id, '--full',
-            )
-            message = sent.get('message')
-            accepted = isinstance(message, dict) and _identifier(message.get('id'))
-        except CommandError:
-            accepted = False
-        record['activation_notice'] = 'accepted' if accepted else 'human'
+            record['activation_notice'] = host.wake_backup(record, approve=lambda: store.require(record))
+        except (PlanError, RelocateError, CommandError, CoordinationError, SwitchError, OSError):
+            record['activation_notice'] = 'human'
         store.save(record)
 
 
@@ -766,14 +806,18 @@ def take_over(store, plan_id, host, *, pid):
 
 
 def emit_takeover_events(conn, records, snapshot, now):
+    if not snapshot.registry_config or not snapshot.runtime_id:
+        return
     for record in records:
-        scope_key = _key(snapshot.registry_config.secret, 'rootorc-takeover', record['id'])
+        if record['spec']['runtime'] != snapshot.runtime_id:
+            continue
+        scope_key = _key(snapshot.registry_config.secret, snapshot.runtime_id, 'rootorc-takeover', record['id'])
         with conn:
             if record.get('handoff_missing'):
                 _open(conn, 'rootorc_handoff_missing', 'local', scope_key, 'handoff_missing',
                       now, severity='human')
-            if record.get('activation_notice') == 'human' and record['phase'] == 'handoff_ready':
-                _open(conn, 'rootorc_takeover_due', 'local', scope_key, 'takeover_mail_unverified',
+            if record.get('takeover_due') and record['phase'] not in ('taken_over', 'closed'):
+                _open(conn, 'rootorc_takeover_due', 'local', scope_key, 'takeover_due',
                       now, severity='human')
             else:
                 _close(conn, 'local', scope_key, 'rootorc_takeover_due', now, 'backup_state_changed')

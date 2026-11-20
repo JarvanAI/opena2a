@@ -39,3 +39,10 @@ binding and reads both back. Following an uncertain reply, inspect
 Use the same commit from the backup for an approved partial recovery. A
 conflicting third-party binding needs review. The acting backup remains in
 place when Claude quota resets.
+
+D43 allows one wake prompt in the idle, empty composer of the independently
+launched and plan-bound backup. The daemon verifies the tab title,
+incarnation and ownership, then submits the fixed takeover command once.
+A blocked, ambiguous or unsafe prompt moves to Human handling. The Human
+channel receives `rootorc_takeover_due` whether submission succeeds or
+requires an operator.

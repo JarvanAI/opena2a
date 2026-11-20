@@ -559,10 +559,12 @@ def _managed_runner(config, stop):
             env = dict(os.environ)
             for name in ('ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY', 'ORCA_STRUCTURED_SESSION'):
                 env.pop(name, None)
+        terminal_input = argv[1:3] == ['terminal', 'send']
         return run_command(argv, timeout=timeout, stop=stop,
                            max_bytes=65536 if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024,
                            discard_stdout=argv[:2] == ['codex-auth', 'refresh-usage'], env=env,
-                           known_json_errors=ORCA_MAIL_REJECTIONS if sending_mail else ())
+                           known_json_errors=(ORCA_MAIL_REJECTIONS if sending_mail else
+                                              ('agent_prompt_blocked',) if terminal_input else ()))
     return run
 
 

@@ -2153,7 +2153,7 @@ P6 交付共享的只读会话层、兼容 AH 的四个交接命令、Claude Cod
 
 - **接口与流程**。备份就绪后原 rootorc 用 `handoff` 留下任务状态、已决定事项、未完成事项和精确阅读锚点，事件只引用私有交接记录。确认原 rootorc 撞限后，备份先读交接和锚点后的公开对话。缺交接时按 G1 读最后已核验锚点后的公开对话，无锚点时读当前段，记录 `handoff_missing` 并通知 Human，依已获批准的计划接管。
 - **绑定**。备份从自己的已核验终端使用 `orca orchestration run-use --id <run> --from <handle>` 接管原 Run。Orca 禁止所属或祖先 Run 的 worker 执行接管，启动阶段即验证备份具备独立协调资格。保留既有 Task、Dispatch 及邮箱，读回新 coordinator 后让 A-O Registry 原名改指备份并核对原绑定已失效。若 Orca 成功而 Registry 写入失败，先核对两边的当前绑定和请求回执。仅在归属仍与本次计划吻合时按获批路径恢复，否则停在冲突状态交给 rootorc。
-- **通知**。使用 P4 的 Run 邮件和 Human 通道记录就绪、接管和失败。D24 保护既有终端。原 Claude 额度恢复后由现任备份继续协调，下一次更替走正常交接。
+- **通知**。使用 P4 的 Run 邮件和 Human 通道记录就绪、接管和失败。获批计划撞限后的独立备份按 D43 唤醒，D24 保护其他终端。原 Claude 额度恢复后由现任备份继续协调，下一次更替走正常交接。
 - **测试**。`test_rootorc_takeover_preserves_run_tasks_and_name` 检查阅读锚点、同 Run、既有 Task 和 Dispatch、旧协调者失效；`test_takeover_is_fenced_and_never_returns_on_reset` 覆盖权限拒绝、Run 已被其他人接管、Registry 冲突、重试、账户重置后保持现任。
 
 ## 三十九、P6 取舍与验收
@@ -2187,6 +2187,7 @@ P6 交付共享的只读会话层、兼容 AH 的四个交接命令、Claude Cod
 | D40 批准 | 采用 A。同一份计划按 D36 由任一已核验的 Registry rootorc 或 Human 批准，覆盖到阈值时拉起备份和撞限后接管。计划变化须重新批准，批准可以撤销。 |
 | D41 写入顺序 | 采用 A。核对 Registry 前置条件后先转 Run，再更新 Registry。部分失败按两边实际归属恢复。 |
 | D42 下切依据 | 采用 A。使用 P3 的新鲜容量和耗尽预测，按已定顺序选下一档。 |
+| D43 独立备份唤醒 | 接管前的独立备份没有 Run 邮箱消费者，结构化邮件也不会唤醒空闲 Agent。已批准且确认撞限后，用计划专属标题与 incarnation 核验备份，复用 P5 的空闲和空输入框检查，向该备份提交一次固定的 `opena2a rootorc takeover --plan-id <id> --prepare`。回执阻塞、未知或核验失败就交 Human，原操作由计划记录保证只尝试一次。所有结果在同轮经 Human 通道发出 `rootorc_takeover_due`，其他终端继续受 D24 保护。 |
 
 G1 补充任务 53。交接或锚点缺失时，从最后一个已核验锚点读取公开对话。没有锚点就读当前段。在私有交接记录标记 `handoff_missing`，通过 Human 通道通知，并按获批计划接管 Run，继续已决定的工作。之后需要的新批准按 D36 取得。
 
