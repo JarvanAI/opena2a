@@ -854,6 +854,83 @@ reset_drop_points = 1.0
   - `grep -c -F -f ~/.config/opena2a/private-markers.txt <输出文件>` 对每个输出文件都返回 0。这条命令只打印计数，不打印命中的内容。
 
   结论写进 `report.md`（私有区），同时列出所有警告和处理建议。
+
+### 任务 15：审查后的修复（2026-11-20，rootorc 决定）
+
+起因：只读审查（agy Opus 5.5 high，报告在私有区 `p2-quota/review.md`）认为当时不能合并。编号沿用审查报告。本任务的规则覆盖任务 11、12 里与之冲突的原文。
+
+**文件：** `opena2a/quota/collect.py`、`opena2a/quota/forecast.py`、`opena2a/quota/orca.py`、`opena2a/quota/accounts.py`、`opena2a/cli_quota.py`、`opena2a/runner.py`、`opena2a/store.py`、`opena2a/data/rules/quota.toml`，以及对应的测试。
+
+**要不要重查（I-1，取代任务 11 的原规则）**
+- 接口改为 `needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool`，去掉 `accounts` 参数。
+- 在 `SOURCES` 里逐个来源检查：只要有一个来源在 `quota_runs` 里没有任何记录，或者它最近一条的 `started_at` 早于 `now - max_age_minutes`，就返回真。
+- 失败的运行（`ok=0`）也算已尝试。
+- 有账号没有观测，不再触发重查；观测旧不旧，继续由行上的 `stale` 显示。
+- 只要有一个来源过期，就五个来源全部重跑：Orca 要先靠切换工具知道激活账号。
+
+**警告入库（I-2）**
+- 新增迁移 3：`ALTER TABLE quota_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'`。不改迁移 2，本机的库已经是版本 2。
+- 每个来源的警告，以 JSON 数组形式写进它自己那一条 `quota_runs`。
+- `show` 不论是否重查、是否带 `--cached`，都输出各来源最近一次运行的警告的并集：JSON 写进 `warnings`，文本模式打到 stderr。
+
+**预测（I-3、I-4、I-5、N-7，取代任务 12 的算法）**
+- `quota.toml` 的 `[forecast]` 增加三项：`min_delta_points = 2`、`min_window_minutes = 60`、`reset_match_minutes = 5`。`QuotaRules` 增加同名字段。
+- `load_samples(conn, account, pool, period, since, source: str, resets_at: str | None = None)`：
+  - 只取 `source` 这一个来源的样本。`show` 传入最新那一行的来源。
+  - `resets_at` 不为空时，只保留重置时间和它相差不超过 `reset_match_minutes` 的样本，这样重置前的样本不会混进来。
+- `forecast(samples, resets_at, now, rules, period: str | None = None)`，按顺序判断，先命中的先返回：
+  1. `resets_at` 不为空且不晚于 `now`：`reset_passed`。
+  2. 末样本已用 ≥ 100：`exhausted`。
+  3. 保留原来的"下降超过 `reset_drop_points` 就截断"，作为没有 `resets_at` 时的兜底。
+  4. `period` 是 `weekly` 或 `monthly`，并且 `resets_at` 已知时，用窗口平均速度：
+     - 窗口起点 = `resets_at` − 周期时长（`weekly` 10080 分钟，`monthly` 43200 分钟）；
+     - 末样本距窗口起点不到 `min_window_minutes`：`insufficient`；
+     - 末样本已用为 0：`idle`；已用不到 `min_delta_points`：`insufficient`；
+     - 速度 = 末样本已用 ÷ 末样本距窗口起点的小时数，`basis_minutes` 记这段时长。
+  5. 其他情况（`5h`，或者没有 `resets_at`），用原来的 lookback 速度：
+     - 样本不到 2 个，或者跨度不到 `min_span_minutes`：`insufficient`；
+     - 涨幅 ≤ 0：`idle`；涨幅不到 `min_delta_points`：`insufficient`。
+  6. 用完时间和最终状态的算法同任务 12 第 5、6 步。
+- 原来任务 12 的测试值保留，调用时传 `period=None`。
+
+**小问题，一并修**
+- **N-1**：只有 claude 和 cursor 用"只有一个候选账号就直接归属"。codex、agy、grok 必须由切换工具给出激活账号，并且这个账号在配置里，否则警告 `orca_<agent>_unattributed`，不入库。
+- **N-2**：文本模式的 `show` 把最近一次失败的来源打到 stderr，格式为 `source_<来源>_<错误码>`，来源名里的 `-` 换成 `_`，例如 `source_agy_auth_timeout`。
+- **N-4**：重置卡的可用张数，取最新的一条；同一时间的，按 `OBSERVATION_ORDER` 的来源优先级取。下次到期时间，取最新一条带到期信息的记录，并且它和前面那条的时间相差不超过 `max_age_minutes`；否则不显示。
+- **N-6**：`load_accounts` 发现同一个 Agent 下有两个账号用了同一个来源键时，报 `accounts_duplicate_source (account entry N)`。
+- **P-1**：`run_command` 用 `start_new_session=True` 启动。超时时用 `os.killpg` 杀掉整个进程组，再取输出，抛 `CommandError('timeout')`。stdin 仍为 DEVNULL。
+- **N-5**：在 `quota refresh --help` 里写明，单独 `--source orca` 时，有多个账号的 Agent 无法归属。
+
+**推后**：
+- N-3（没有 `ORCA_CLI_COMMAND` 时找不到 `orca-ide`）和 N-8（重复观测、保留策略）归 P4 常驻服务。
+- N-9 照旧，只看最新的缓存，在第十二节写明。
+- P-2 只做记录。
+
+**测试**（名字是要求，断言照上面的规则写）：
+- `test_needs_refresh_ignores_accounts_without_observations`
+- `test_needs_refresh_when_one_source_is_stale`
+- `test_needs_refresh_counts_failed_runs_as_attempted`
+- `test_migration_3_adds_warnings_and_keeps_data`
+- `test_show_cached_prints_stored_warnings`
+- `test_reset_passed_wins_over_exhausted`
+- `test_forecast_uses_only_latest_source`：两个来源交替，差 1 个点，结果不是 `exhausts_before_reset`。
+- `test_samples_from_previous_window_are_ignored`
+- `test_weekly_uses_window_average`：重置在 3 天后，15 分钟内涨 1 个点，结果不是 `exhausts_before_reset`。
+- `test_one_point_step_is_insufficient`
+- `test_orca_single_candidate_needs_active_for_switch_agents`
+- `test_show_text_prints_failed_sources`
+- `test_reset_credits_prefer_priority_and_recent_expiries`
+- `test_duplicate_source_key_rejected`
+- `test_timeout_kills_process_group`
+
+**验收**：
+- 全部测试、`check_package`、`privacy_scan --all` 通过。
+- 隔 15 分钟实跑两轮，每轮依次跑 `refresh` 和 `show`，输出存进私有区：
+  - 第二轮的 `show` 不再打印 `refreshing quota`；
+  - `show --cached --json` 的 `warnings` 能解释每一行 `no_data`；
+  - 周和月窗口不再因为涨了 1 个点就报 `exhausts_before_reset`；
+  - 隐私标记的计数为 0。
+- 结果补进 `report.md`。
 - [ ] **步骤 7：提交** `feat: add opena2a quota commands`。推送和开 PR 由 rootorc 处理。
 
 ## 十二、P2 的取舍（2026-11-20，rootorc 决定）
@@ -861,6 +938,11 @@ reset_drop_points = 1.0
 - **不改 P1 的映射表**：`aa-map.toml` 里 agy 的 Argon 记在 `gemini` 池，但 agy-auth 和 Orca 给 Argon 单独的 `argon` 池（<agy-pro> 上实测有）。P2 只按来源如实存池；两边怎么对应，到 P3 做 `recommend` 时再定。
 - **Reset Radar 不做**：它只有网页，JAR-50 里这一项留到 P9 跟 AA Coding Agent 网页解析一起做。DSH 按花费计费，本期标为 `untracked`。
 - **Codex 日志只作兜底**：日志里没有账号身份，只能靠"激活账号 + `plan_type` 一致"来归属，所以排在 Orca 后面。
+- **预测的取舍**〔2026-11-20 审查后〕：
+  - 周和月窗口改用窗口平均速度：它把不用的时段也算了进去，对取整也不敏感。代价是窗口刚开始时用得猛，预测会偏悲观。
+  - 5h 窗口仍用最近 3 小时的速度。
+  - P3 推荐执行者时，主要依据仍是"每个任务用掉多少"（0010 §8.2），预测只用来提示。
+  - codex-auth 只在最新的缓存超过 10 分钟时才刷新（审查 N-9）。其他 profile 的缓存可能更旧，这些行会带 `stale`。
 - **grok-switch 只跑 `--offline`**〔2026-11-20，P2 实现者提问后 rootorc 核实决定〕：理由见第八节"只读调用"。代价是非激活 Grok 账号本期看不到额度。后续要在 GrokSwitch 里加一个不刷新令牌的只读查额度方式，归 P5 的 P-grok-switch。
 - **Orca 的 agy 读数不带账号**〔2026-11-20 核实〕：Orca 在默认 HOME 里跑 `agy -p /usage`，读到的是 `~/.gemini/antigravity-cli/` 里当前登录的账号，它自己不保存 agy 账号。agy-auth 的全局切换改的就是这个文件，所以任务 9 用 `active` 参数把 Orca 的 agy 读数归给 agy-auth 的激活账号。核对时按各窗口的重置时间对，不按百分比：同一时刻不同账号的重置时间不一样。agyw 给每个 profile 单独一个 HOME，从 agyw 启动的 tab 可能用的是另一个账号，Orca 和 agy-auth 都看不到。P2 不跟踪 agyw，记作已知缺口，留到 P7 的"会话所属账号"。
 - **分工**：
