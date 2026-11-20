@@ -9,7 +9,7 @@
 
 OpenA2A visualizes registered agents across projects, runs, and working directories on your local machine, allowing you to trace explicit co-assignments to the same task. It runs entirely on the Python standard library with vanilla browser JavaScript and SVG — no frontend build step, no npm/CDN dependencies, and no runtime LLM calls.
 
-Vision: Turn your computer into an Agent OS with one sentence. The current product provides a read-only roster and relationship map.
+Vision: Turn your computer into an Agent OS with one sentence. OpenA2A includes a read-only roster and relationship map and a local routing CLI.
 
 ---
 
@@ -82,9 +82,30 @@ To inspect your real Arborist-Orca (AO) registry:
 
 ### What OpenA2A Is NOT (Current Limitations)
 
-- **Not a Task Dispatcher or Full Agent OS**: It does not execute commands, dispatch tasks, or manage process lifecycles.
+- **WebUI scope**: The directory displays registered agents and their relationships. Confirmed dispatches use the shared Orca Skill.
 - **No Online Presence Detection**: "Registered" reflects metadata in the source registry, not active process state or network availability.
 - **No Communication DAG**: It does not trace message exchanges, approval handoffs, or directional execution order. Task DAG visualization is planned for Product V2.
+
+---
+
+## Local routing in Orca
+
+Use `~/.config/opena2a/accounts.toml` with file mode `0600`, account placeholders and local mappings. Recommendations use the existing model inventory, AA snapshot, labels and quota cache. The CLI records each recommendation in the local SQLite database. [Example configuration](opena2a/data/accounts.example.toml)
+
+```sh
+opena2a recommend --role suborc --task design --json
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase finish --status completed
+```
+
+Record start before dispatch and finish after it settles. Both phases refresh stale quota sources once by default. Add `--cached` to use the existing readings. A paired worker has its own candidate ID and reports.
+
+Install OpenA2A with Python 3.11 or newer, then copy the Skill from the repository. Agents that use another Skills directory can link to this shared directory. The Skill explains how to confirm and launch a candidate from Orca. [OpenA2A Skill](skills/opena2a/SKILL.md)
+
+```sh
+mkdir -p ~/.agents/skills
+cp -R skills/opena2a ~/.agents/skills/
+```
 
 ---
 

@@ -42,6 +42,14 @@ def current_window(row: QuotaRow, now: str) -> bool:
     )
 
 
+def _usage_lower_bound(row: QuotaRow, now: str) -> bool:
+    return (
+        row.status == 'ok' and 'stale' in row.flags and row.observed_at is not None and row.observed_at <= now
+        and row.resets_at is not None and row.resets_at > now and valid_percent(row.used_percent)
+        and 'reset_passed' not in row.flags and 'refresh_failed' not in row.flags
+    )
+
+
 def estimate_capacity(
     rows: list[QuotaRow], deltas: list[TaskDelta], rules: RouteRules, now: str,
     *, expected_periods: tuple[str, ...] = (),
@@ -53,30 +61,38 @@ def estimate_capacity(
             samples.setdefault(delta.period, []).append(delta.points)
 
     windows = []
-    exhausted = set()
+    exhausted = []
+    nearly_exhausted = False
     periods = dict.fromkeys((*expected_periods, *readings))
     for period in periods:
         row = readings.get(period)
         points = samples.get(period, [])
         typical = median(points) if len(points) >= rules.capacity_min_samples else None
         remaining = None
-        if row is not None and current_window(row, now):
-            if row.used_percent == 100:
-                exhausted.add(period)
-                remaining = 0.0
-            elif typical is not None:
-                remaining = (100 - row.used_percent) / typical
+        if row is not None:
+            current = current_window(row, now)
+            if current or _usage_lower_bound(row, now):
+                points_left = 100 - row.used_percent
+                if points_left == 0:
+                    exhausted.append(('exhausted' if current else 'stale_exhausted', period))
+                    remaining = 0.0
+                elif current and typical is not None:
+                    remaining = points_left / typical
+                if points_left < rules.min_unknown_remaining_points:
+                    nearly_exhausted = True
         windows.append(WindowCapacity(period, len(points), typical, remaining))
 
     if exhausted:
-        period = next(window.period for window in windows if window.period in exhausted)
-        return PoolCapacity(0.0, 'exhausted', tuple(windows), period, ())
+        quality, period = min(exhausted, key=lambda item: item[0] != 'exhausted')
+        return PoolCapacity(0.0, quality, tuple(windows), period, ())
     if samples:
         attribution = ('shared_pool_unattributed',)
     else:
         attribution = ()
     required = [window for window in windows if window.period in expected_periods]
     if not required or any(window.tasks_remaining is None for window in required):
-        return PoolCapacity(None, 'insufficient_samples', tuple(windows), None, ('insufficient_samples', *attribution))
+        quality = 'nearly_exhausted' if nearly_exhausted else 'insufficient_samples'
+        warnings = (quality, 'insufficient_samples') if nearly_exhausted else ('insufficient_samples',)
+        return PoolCapacity(None, quality, tuple(windows), None, (*warnings, *attribution))
     limiting = min(required, key=lambda window: window.tasks_remaining)
     return PoolCapacity(limiting.tasks_remaining, 'estimated', tuple(windows), limiting.period, attribution)

@@ -189,6 +189,35 @@ class RecommendTests(unittest.TestCase):
         self.assertIsNone(exhausted['primary'])
         self.assertIn('quota_exhausted', {item['fact'] for item in exhausted['excluded']})
 
+    def test_stale_full_window_before_reset_is_exhausted(self):
+        self.active('codex-auth', CODEX)
+        model = combo('codex', 'gpt-6.2-sol', 'high', 'high')
+        self.usage(CODEX, 'default', 100, at='2030-01-01T11:45:00Z')
+        route = self.route([model], [CODEX])
+        self.assertIsNone(route['primary'])
+        self.assertIn('stale_exhausted', {item['fact'] for item in route['excluded']})
+
+    def test_unknown_capacity_nearly_empty_ranks_last(self):
+        self.active('grok-switch', GROK)
+        self.active('codex-auth', CODEX)
+        models = [combo('grok', 'grok-4.7', 'high'), combo('codex', 'gpt-6-luna', 'high')]
+        for used, at, reset, first in (
+            (95, NOW, RESET, 'grok'),
+            (97, '2030-01-01T11:48:00Z', RESET, 'codex'),
+            (97, NOW, RESET, 'codex'),
+            (97, NOW, '2030-01-01T11:59:00Z', 'grok'),
+        ):
+            with self.subTest(used=used, at=at, reset=reset):
+                with self.conn:
+                    self.conn.execute('DELETE FROM quota_observations')
+                self.usage(GROK, 'default', used, at=at, reset=reset)
+                route = self.route(models, [GROK, CODEX], role='worker')
+                self.assertEqual(route['primary']['agent'], first)
+                if first == 'codex':
+                    self.assertEqual(route['fallbacks'][0]['quota']['quality'], 'nearly_exhausted')
+                    self.assertIsNone(route['fallbacks'][0]['quota']['tasks_remaining'])
+                    self.assertIn('nearly_exhausted', reason_codes(route['fallbacks'][0]))
+
     def test_capacity_sorting_and_push_depend_on_independent_evidence(self):
         from opena2a.router.capacity import TaskDelta
 

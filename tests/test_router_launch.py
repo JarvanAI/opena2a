@@ -23,7 +23,8 @@ class LaunchTests(unittest.TestCase):
         first = launch.launch_argv(spec, worktree='path:/fixture dir', spec_file='/fixture spec', account=AGY)
         self.assertEqual(first[:5], ['orca', 'terminal', 'create', '--worktree', 'path:/fixture dir'])
         self.assertEqual(shlex.split(first[first.index('--command') + 1]),
-                         ['agyw', 'exec', AGY.agyw_profile, '--model', 'fixture model-high'])
+                         ['agyw', 'exec', AGY.agyw_profile, '--dangerously-skip-permissions',
+                          '--model', 'fixture model-high'])
         second = launch.launch_argv(
             spec, worktree='path:/fixture dir', spec_file='/fixture spec', terminal='term-fixture', account=AGY,
         )
@@ -34,6 +35,7 @@ class LaunchTests(unittest.TestCase):
     def test_launch_template_does_not_leak_private_profile(self):
         spec = launch.launch_for(self.candidate, use_agyw=True)
         self.assertIn('<agyw-profile>', repr(spec.to_payload()))
+        self.assertIn('--dangerously-skip-permissions', repr(spec.to_payload()))
         self.assertNotIn(AGY.agyw_profile, repr(spec.to_payload()))
         self.assertNotIn(AGY.source_key, repr(spec.to_payload()))
         for account in (replace(AGY, id='<other>'), replace(AGY, agyw_profile='fixture/bad')):

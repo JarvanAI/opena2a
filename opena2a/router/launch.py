@@ -75,7 +75,7 @@ def launch_for(candidate: Candidate, *, use_agyw: bool) -> LaunchSpec:
 
 
 def _isolated_terminal(spec: LaunchSpec, worktree: str, profile: str) -> list[str]:
-    command = shlex.join(['agyw', 'exec', profile, '--model', spec.cli_model_id])
+    command = shlex.join(['agyw', 'exec', profile, '--dangerously-skip-permissions', '--model', spec.cli_model_id])
     return ['orca', 'terminal', 'create', '--worktree', worktree, '--command', command, '--json']
 
 

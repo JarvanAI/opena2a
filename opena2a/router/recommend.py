@@ -258,8 +258,11 @@ def _quota_evidence(
     return QuotaEvidence(pool, capacity, tuple(windows), required, valid_credits, tuple(push_evidence))
 
 
-def _capacity_rank(remaining: float | None, save_below: float) -> tuple[int, float]:
+def _capacity_rank(capacity: PoolCapacity, save_below: float) -> tuple[int, float]:
+    remaining = capacity.tasks_remaining
     if remaining is None:
+        if capacity.quality == 'nearly_exhausted':
+            return 2, 0
         return 1, 0
     return (0 if remaining >= save_below else 2), -remaining
 
@@ -369,9 +372,10 @@ def recommend(
                         )
                     quota = pools[key]
                     remaining = quota.capacity.tasks_remaining
-                    if quota.capacity.quality == 'exhausted':
+                    if quota.capacity.quality in ('exhausted', 'stale_exhausted'):
                         if excluded is not None:
-                            excluded.append(Exclusion(agent, account.id, model, effort, 'R-pool-capacity', 'quota_exhausted'))
+                            fact = 'quota_exhausted' if quota.capacity.quality == 'exhausted' else 'stale_exhausted'
+                            excluded.append(Exclusion(agent, account.id, model, effort, 'R-pool-capacity', fact))
                         continue
 
                     posture = 'normal'
@@ -416,8 +420,9 @@ def recommend(
                             cursor_rank = 2
                         elif model == 'composer-2.5':
                             cursor_rank = 1
+                    capacity_rank = _capacity_rank(quota.capacity, rules.save_below)
                     order = (
-                        priority, cursor_rank, _capacity_rank(remaining, rules.save_below), tier_rank, cost,
+                        capacity_rank[0] == 2, priority, cursor_rank, capacity_rank, tier_rank, cost,
                         not default, agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )
                     candidate = Candidate(

@@ -31,6 +31,11 @@ def main(argv=None):
     if args_list and args_list[0] == 'quota':
         from . import cli_quota
         return cli_quota.main(args_list[1:])
+    if args_list and args_list[0] in ('recommend', 'report'):
+        from . import cli_recommend
+        if args_list[0] == 'recommend':
+            return cli_recommend.recommend_main(args_list[1:])
+        return cli_recommend.report_main(args_list[1:])
     parser = argparse.ArgumentParser(description='Serve the local Agent directory')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--config', help='explicit configuration JSON file')

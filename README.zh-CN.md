@@ -82,9 +82,30 @@ opena2a --demo
 
 ### 它不是什么（当前产品边界）
 
-- **不是任务下发器或完整 Agent OS**：不执行任务调度，不控制进程启停。
+- **WebUI 范围**：目录展示已登记的 Agent 与其关系。确认后的派活由 Orca 共享 Skill 执行。
 - **不探测在线状态**：“已注册”仅反映注册源元数据，不代表进程存活或在线。
 - **不是通信有向无环图**：不展示消息传输记录、审核流向或执行先后。Task DAG 展示为产品 V2 规划目标，当前尚未实现。
+
+---
+
+## 在 Orca 中推荐与派活
+
+先在 `~/.config/opena2a/accounts.toml` 中配置账号占位符及本机映射，文件权限设为 `0600`。推荐使用已有的模型清单、AA 快照、标签和额度缓存，每次结果都写入本机 SQLite。 [账号配置示例](opena2a/data/accounts.example.toml)
+
+```sh
+opena2a recommend --role suborc --task design --json
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
+opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase finish --status completed
+```
+
+在派活前报告 start，在任务结束后报告 finish。两个阶段默认在来源缓存过期时刷新一次，加 `--cached` 可直接用缓存读数。配套 worker 用自己的候选 ID 单独报告起止。
+
+用 Python 3.11 或更高版本安装 OpenA2A，再从仓库复制共享 Skill。使用其他 Skills 目录的 Agent 可链接到共享目录。启动前如何确认候选、工作区和账号，见 [OpenA2A Skill](skills/opena2a/SKILL.md)。
+
+```sh
+mkdir -p ~/.agents/skills
+cp -R skills/opena2a ~/.agents/skills/
+```
 
 ---
 

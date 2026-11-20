@@ -37,6 +37,7 @@ grok_review_days = 30
 [capacity]
 sample_days = 30
 min_samples = 3
+min_unknown_remaining_points = 5
 
 [windows.codex.plus]
 default = ["5h", "weekly"]

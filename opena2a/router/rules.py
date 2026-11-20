@@ -77,6 +77,7 @@ class RouteRules:
     grok_review_days: int
     capacity_sample_days: int
     capacity_min_samples: int
+    min_unknown_remaining_points: float
     windows: dict[tuple[str, str, str], tuple[str, ...]]
     save_below: float
     push_at_least: float
@@ -225,7 +226,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     worker = _section(data, 'worker', 'agents tiers weak_models cursor_models')
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days')
-    capacity = _section(data, 'capacity', 'sample_days min_samples')
+    capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points')
     posture = _section(data, 'posture', 'save_below push_at_least push_reset_minutes push_min_credits')
     daily_tasks, super_tasks = _tasks(daily['tasks']), _tasks(frontier['tasks'])
     if daily_tasks & super_tasks:
@@ -241,6 +242,9 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     save_below = _positive(posture['save_below'], integer=False)
     push_at_least = _positive(posture['push_at_least'], integer=False)
     if push_at_least < save_below:
+        raise RouteRulesError('field')
+    min_unknown_remaining = _positive(capacity['min_unknown_remaining_points'], integer=False)
+    if min_unknown_remaining > 100:
         raise RouteRulesError('field')
     return RouteRules(
         version=version,
@@ -265,6 +269,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         grok_review_days=_positive(expiry['grok_review_days']),
         capacity_sample_days=_positive(capacity['sample_days']),
         capacity_min_samples=_positive(capacity['min_samples']),
+        min_unknown_remaining_points=min_unknown_remaining,
         windows=_windows(data['windows']),
         save_below=save_below,
         push_at_least=push_at_least,
