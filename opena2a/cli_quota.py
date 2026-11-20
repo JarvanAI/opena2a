@@ -9,6 +9,8 @@ import sqlite3
 import sys
 
 from .catalog.inventory import AGENTS
+from .daemon.service import collect_scheduled
+from .paths import data_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.cache_stats import collect_cache_stats, summarize
 from .quota.collect import SOURCES, collect_quota, latest_credits, latest_quota, needs_refresh
@@ -67,10 +69,13 @@ def _latest_sources(conn) -> tuple[dict[str, dict], list[str]]:
 
 
 def _refresh(conn, accounts, args, rules) -> int:
-    result = collect_quota(
-        conn, accounts=accounts, runner=run_command, sources=args.source,
+    result = collect_scheduled(
+        conn, root=data_dir(), collector=collect_quota, force=True, accounts=accounts,
+        runner=run_command, sources=args.source,
         max_age_minutes=rules.max_age_minutes,
     )
+    if result is None:
+        return 2
     for source, status in result.statuses.items():
         count = f' ({result.counts[source]} observations)' if status == 'ok' else ''
         print(f'{source}: {status}{count}')
@@ -80,8 +85,12 @@ def _refresh(conn, accounts, args, rules) -> int:
 
 def _show(conn, accounts, args, rules) -> int:
     if not args.cached and needs_refresh(conn, max_age_minutes=rules.max_age_minutes):
-        print(f'refreshing quota (older than {rules.max_age_minutes} minutes)', file=sys.stderr)
-        collect_quota(conn, accounts=accounts, runner=run_command, max_age_minutes=rules.max_age_minutes)
+        collected = collect_scheduled(
+            conn, root=data_dir(), collector=collect_quota, accounts=accounts, runner=run_command,
+            schedule_minutes=rules.max_age_minutes, max_age_minutes=rules.max_age_minutes,
+        )
+        if collected is not None:
+            print(f'refreshing quota (older than {rules.max_age_minutes} minutes)', file=sys.stderr)
 
     sources, warnings = _latest_sources(conn)
     current = utc_now()

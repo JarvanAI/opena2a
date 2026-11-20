@@ -15,7 +15,8 @@ import sys
 from .catalog.build import MappingError, build_catalog, load_mapping
 from .catalog.labels import LabelError, load_labels
 from .catalog.tiers import load_tier_rules
-from .paths import config_dir
+from .daemon.service import collect_scheduled
+from .paths import config_dir, data_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.collect import SOURCES, collect_quota, latest_quota, needs_refresh
 from .quota.forecast import load_quota_rules
@@ -141,9 +142,15 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     if not cached:
         try:
             if needs_refresh(conn, now, rules.max_age_minutes):
-                result = collect_quota(conn, accounts=accounts, now=now, max_age_minutes=rules.max_age_minutes)
-                statuses = result.statuses
-                refreshed = result.reading_keys
+                result = collect_scheduled(
+                    conn, root=data_dir(), collector=collect_quota, now=now, accounts=accounts,
+                    schedule_minutes=rules.max_age_minutes, max_age_minutes=rules.max_age_minutes,
+                )
+                if result is not None:
+                    statuses = result.statuses
+                    refreshed = result.reading_keys
+                else:
+                    now, _ = _clock()
         except Exception:
             # A failed refresh must not prevent reporting with the cache.
             statuses = dict.fromkeys(SOURCES, 'failed')

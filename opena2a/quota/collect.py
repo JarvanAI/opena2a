@@ -1,9 +1,12 @@
 """Collect read-only quota facts and query the latest stored observations."""
 
+from __future__ import annotations
+
 from dataclasses import astuple, dataclass, field
 import json
 import os
 from pathlib import Path
+import time
 
 from ..runner import CommandError, resolve_orca, run_command
 from ..timeutil import format_utc, utc_now
@@ -33,6 +36,15 @@ class CollectResult:
     counts: dict[str, int]
     warnings: list[str]
     reading_keys: set[ReadingKey] = field(default_factory=set)
+    costs: dict[str, SourceCost] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceCost:
+    status: str
+    elapsed_ms: int
+    network_calls: int
+    provider_requests: str | int
 
 
 @dataclass(frozen=True)
@@ -183,19 +195,39 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
 
 def collect_quota(
     conn, *, accounts: list[Account], runner=run_command, now: str | None = None,
-    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10,
+    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10, stop=None,
 ) -> CollectResult:
     now = format_utc(now)
     home = codex_home if codex_home is not None else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     result = CollectResult({}, {}, [])
     active = {}
     for source in SOURCES:
+        if stop is not None and stop.is_set():
+            break
         if sources is not None and source not in sources:
             continue
         parsed = ParseResult()
         error = None
+        started = time.monotonic()
+        network_calls = 0
+
+        def measured(argv, *, timeout):
+            nonlocal network_calls
+            may_network = source in ('agy-auth', 'codex-auth')
+            discard = source == 'codex-auth'
+            if may_network:
+                network_calls += 1
+            try:
+                if discard and runner is run_command:
+                    return runner(argv, timeout=timeout, discard_stdout=True)
+                return runner(argv, timeout=timeout)
+            except CommandError as error:
+                if may_network and error.code in ('not_installed', 'os_error', 'stopped'):
+                    network_calls -= 1
+                raise
+
         try:
-            parsed = _collect_source(source, accounts, runner, now, home, active, max_age_minutes)
+            parsed = _collect_source(source, accounts, measured, now, home, active, max_age_minutes)
         except (CommandError, QuotaSourceError) as err:
             error = err.code
         except json.JSONDecodeError:
@@ -207,6 +239,9 @@ def collect_quota(
         result.statuses[source] = error or 'ok'
         result.counts[source] = len(parsed.observations)
         result.warnings.extend(parsed.warnings)
+        requests = 'unknown' if network_calls or (source == 'orca' and error != 'orca_cli_missing') else 0
+        result.costs[source] = SourceCost(error or 'ok', round(1000 * (time.monotonic() - started)),
+                                          network_calls, requests)
     return result
 
 

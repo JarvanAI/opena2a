@@ -152,7 +152,11 @@ class RuntimeReader:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise CommandError('orca_budget')
-        return self.runner(argv, timeout=min(timeout, remaining))
+        timeout = min(timeout, remaining)
+        if self.runner is run_command:
+            limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
+            return self.runner(argv, timeout=timeout, max_bytes=limit)
+        return self.runner(argv, timeout=timeout)
 
     def query(self, *args):
         if not self.executable:
@@ -562,6 +566,8 @@ def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]
         else:
             keys = {s.owner for s in snapshot.sessions if s.live and s.agent == event.agent and s.home == 'default'
                     and (not s.pools or event.pool in s.pools)}
+    elif event.scope == 'local':
+        keys = {recipient.key for recipient in snapshot.recipients}
     else:
         return ()
     unique = {}

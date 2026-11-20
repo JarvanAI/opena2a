@@ -21,6 +21,7 @@ class QuotaRules:
     min_delta_points: float
     min_window_minutes: float
     reset_match_minutes: float
+    inactive_poll_minutes: int = 60
 
 
 def load_quota_rules(path: Path | None = None) -> QuotaRules:
@@ -35,6 +36,7 @@ def load_quota_rules(path: Path | None = None) -> QuotaRules:
         min_delta_points=rules['min_delta_points'],
         min_window_minutes=rules['min_window_minutes'],
         reset_match_minutes=rules['reset_match_minutes'],
+        inactive_poll_minutes=data.get('inactive_poll_minutes', 60),
     )
 
 
