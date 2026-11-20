@@ -92,6 +92,8 @@ opena2a --demo
 
 先在 `~/.config/opena2a/accounts.toml` 中配置账号占位符及本机映射，文件权限设为 `0600`。推荐使用已有的模型清单、AA 快照、标签和额度缓存，每次结果都写入本机 SQLite。 [账号配置示例](opena2a/data/accounts.example.toml)
 
+运行 `opena2a accounts show` 查看订阅状态、已记录的额度用量和重置卡，或加 `--json` 查看结构化输出。命令读取本地缓存，推算的重置时间标为 `projected`。月度推算需要两条相隔一个月度窗口的重置记录。已知订阅续费日时，可在 `accounts.toml` 中设置 `renews_on = 2030-01-02`。
+
 ```sh
 opena2a recommend --role suborc --task design --json
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start

@@ -9,15 +9,29 @@ from .collect import OBSERVATION_ORDER, _LATEST_ORDER
 
 _BATCH = 500
 
+# Keep the last dated reading per window and one previous monthly boundary for projection.
 _OBSERVATIONS = f"""
     WITH ranked AS (
-        SELECT quota_observations.rowid AS observation_id,
+        SELECT quota_observations.rowid AS observation_id, account, pool, period, resets_at,
                row_number() OVER (PARTITION BY account, pool, period ORDER BY {OBSERVATION_ORDER}) AS rank
         FROM quota_observations JOIN quota_runs ON quota_runs.id = run_id
         WHERE quota_runs.ok = 1 AND account IN (SELECT value FROM json_each(:accounts))
+    ), dated AS (
+        SELECT observation_id, account, pool, period, resets_at,
+               first_value(resets_at) OVER (PARTITION BY account, pool, period ORDER BY rank) AS latest_reset,
+               row_number() OVER (PARTITION BY account, pool, period, resets_at ORDER BY rank) AS sample
+        FROM ranked WHERE resets_at IS NOT NULL
+    ), boundaries AS (
+        SELECT observation_id, period,
+               row_number() OVER (PARTITION BY account, pool, period ORDER BY resets_at DESC) AS boundary
+        FROM dated WHERE sample = 1 AND resets_at <= latest_reset
     )
     SELECT rowid FROM quota_observations
-    WHERE observed_at < :cutoff AND rowid NOT IN (SELECT observation_id FROM ranked WHERE rank = 1)
+    WHERE observed_at < :cutoff AND rowid NOT IN (
+        SELECT observation_id FROM ranked WHERE rank = 1
+        UNION ALL
+        SELECT observation_id FROM boundaries WHERE boundary = 1 OR (period = 'monthly' AND boundary = 2)
+    )
     LIMIT :batch
 """
 

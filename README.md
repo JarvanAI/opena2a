@@ -92,6 +92,8 @@ To inspect your real Arborist-Orca (AO) registry:
 
 Use `~/.config/opena2a/accounts.toml` with file mode `0600`, account placeholders and local mappings. Recommendations use the existing model inventory, AA snapshot, labels and quota cache. The CLI records each recommendation in the local SQLite database. [Example configuration](opena2a/data/accounts.example.toml)
 
+Run `opena2a accounts show` for subscription status, recorded quota usage and reset cards. Add `--json` for structured output. The command reads the local cache and labels estimated reset times `projected`. A monthly estimate requires two distinct recorded reset times one monthly window apart. Enter a known subscription renewal date as `renews_on = 2030-01-02` in `accounts.toml`.
+
 ```sh
 opena2a recommend --role suborc --task design --json
 opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
