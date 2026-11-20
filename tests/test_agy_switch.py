@@ -122,7 +122,7 @@ class AgySwitchTests(unittest.TestCase):
                 replace(plan.census.panes[0], dispatched=False), plan.census.panes[1]))
             plan = type(plan)(self.host, plan.target, plan.scope, clock=plan.clock)
         plan.request('confirm', pid=8)
-        for action in ('switch', 'rollback'):
+        for action in ('switch', 'rollback', 'refresh'):
             plan.request('approve', pid=8, action=action)
         return plan
 
@@ -164,14 +164,88 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(composer_state(dict(screen, draft='', tail=['Do you trust the files in this folder?', '›']),
                                         'fixture-pane'), 'input_unknown')
 
+    def complete_exit(self, plan):
+        plan.request('exit', pid=8, tab='tab-1')
+        self.host.census = replace(self.host.census, panes=(plan.census.panes[1],))
+        self.host.shell_foreground = True
+        self.assertEqual(plan.request('check-exit', pid=8, tab='tab-1')['code'], 'exited')
+
+    def test_account_steps_require_all_exits_and_order_stale_import_before_switch(self):
+        plan = self.approved_plan()
+        self.host.stale = True
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'sessions_remaining')
+        self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'approval_required')
+        plan.request('approve', pid=8, action='import')
+        self.complete_exit(plan)
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'import_required')
+        self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
+        self.assertEqual(plan.request('import', pid=8)['code'], 'imported')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switched')
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'import', 'switch'])
+
+    def test_unknown_switch_is_never_resubmitted_and_rollback_requires_reconfirmation(self):
+        plan = self.approved_plan()
+        self.complete_exit(plan)
+        self.host.ambiguous = True
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switch_unknown')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'switch_unknown')
+        self.host.verification = 'quota_mismatch'
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'quota_mismatch')
+        self.host.verification = 'verified'
+        self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
+        self.assertEqual(plan.request('switch', pid=8)['code'], 'new_plan_required')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'switch'])
+
+    def test_quota_windows_compare_percentages_and_future_not_fixed_reset(self):
+        from opena2a.ops.agy_switch_accounts import compare_windows
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        one = {('gemini', 'weekly'): (92, now + timedelta(days=7))}
+        two = {('gemini', 'weekly'): (92, now + timedelta(days=7, seconds=20))}
+        self.assertTrue(compare_windows(one, two, now, require_available=True))
+        self.assertFalse(compare_windows(one, {('gemini', 'weekly'): (92, now)}, now,
+                                         require_available=True))
+        self.assertFalse(compare_windows(one, {('gemini', 'weekly'): (12, two[('gemini', 'weekly')][1])},
+                                         now, require_available=True))
+
+    def test_import_never_activates_and_rejects_changed_registry(self):
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as root:
+            home = Path(root)
+            config = home / 'accounts.toml'
+            config.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n'
+                              'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n')
+            path = home / '.agyw/homes/fixture-free/.gemini/antigravity-cli/antigravity-oauth-token'
+            path.parent.mkdir(parents=True)
+            path.write_text('fixture only')
+            path.chmod(0o600)
+            before = {'fixture-free-id': {'id': 'fixture-free-id', 'alias': 'fixture-free'}}
+            calls = []
+            accounts = AgyAccounts(home, config, lambda argv, **kwargs: calls.append(argv) or '{}')
+            with (patch.object(accounts, 'registry', side_effect=[before, dict(before, unexpected={})]),
+                  patch.object(accounts, 'active_account', return_value='<agy-pro>'),
+                  patch.object(accounts, 'isolated_identity', return_value=True),
+                  patch.object(accounts, 'require_versions')):
+                self.assertEqual(accounts.import_target('<agy-free>', '<agy-pro>'), 'import_set_changed')
+            self.assertEqual(calls, [['agy-auth', 'import', str(path), '--json']])
+
 
 class FakeHost:
     def __init__(self, census):
         self.census = census
+        self.accounts = self
         self.calls = []
         self.writes = []
         self.exit_result = 'exit_sent'
         self.shell_foreground = False
+        self.active = '<agy-pro>'
+        self.stale = False
+        self.ambiguous = False
+        self.verification = 'verified'
 
     def scan(self):
         return self.census
@@ -188,3 +262,24 @@ class FakeHost:
 
     def exited(self, pane):
         return self.shell_foreground and all(item.process != pane.process for item in self.census.panes)
+
+    def prepare_accounts(self, target, panes):
+        return self.active, self.stale
+
+    def active_account(self):
+        return self.active
+
+    def import_target(self, target, original, panes=()):
+        self.writes.append(('import', target))
+        return 'imported'
+
+    def switch_account(self, target):
+        self.writes.append(('switch', target))
+        self.active = target
+        if self.ambiguous:
+            from opena2a.runner import CommandError
+            self.ambiguous = False
+            raise CommandError('timeout')
+
+    def verify_account(self, account, panes, attested, *, require_available):
+        return self.verification

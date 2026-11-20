@@ -22,7 +22,8 @@ _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
 _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
 _OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'approved', 'revoked',
-                 'exit_sent', 'exited'})
+                 'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back'})
+_EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches')
 
 
 class _Parser(argparse.ArgumentParser):
@@ -59,7 +60,7 @@ def _request_valid(request):
     return (step in (*STEPS, 'confirm')
             and (tab is None or isinstance(tab, str) and _TAB.fullmatch(tab))
             and (action is None or action in (*ACCOUNT_ACTIONS, 'exit'))
-            and (evidence is None or evidence in ('idle', 'timer', 'stalled')))
+            and (evidence is None or evidence in _EVIDENCE))
 
 
 def receive_request(listener, plan):
@@ -130,7 +131,7 @@ def main(argv=None):
     switch.add_argument('--step', choices=STEPS)
     switch.add_argument('--tab')
     switch.add_argument('--action', choices=(*ACCOUNT_ACTIONS, 'exit'))
-    switch.add_argument('--evidence', choices=('idle', 'timer', 'stalled'))
+    switch.add_argument('--evidence', choices=_EVIDENCE)
     switch.add_argument('--json', action='store_true')
     machine = False
     try:

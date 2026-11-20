@@ -19,6 +19,7 @@ from ..paths import config_dir, data_dir
 from ..quota.accounts import load_accounts
 from ..runner import CommandError, run_command
 from .agy_switch import Census, Pane, SwitchError
+from .agy_switch_accounts import AgyAccounts
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class LocalHost:
         self.runner = runner
         self.home = (home or Path.home()).resolve()
         self.account_path = account_path or config_dir() / 'accounts.toml'
+        self.accounts = AgyAccounts(self.home, self.account_path, runner)
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
         self.runtime = self.config.runtime_id

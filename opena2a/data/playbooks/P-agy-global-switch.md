@@ -27,6 +27,12 @@ The first live run on 2026-11-20 restored eight conversations in their
 original tabs. See the [live runbook](../../../docs/runbooks/2026-11-20-agy-global-switch.md).
 General enablement remains subject to the JAR-51 checks below.
 
+For a case approved by rootorc, the `agy-global-switch` Skill coordinates the
+OpenA2A steps. Use `opena2a agy switch --to '<agy-free>' --plan --json`
+to review the affected sessions and blockers. The foreground plan shares
+approvals and receipts with its step commands. Run live checks through the
+approved operator and record which tool versions and evidence are available.
+
 ### Preflight
 
 1. Confirm whether Human wants a default-HOME switch or all agy work on one
