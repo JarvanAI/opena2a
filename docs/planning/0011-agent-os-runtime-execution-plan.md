@@ -1357,3 +1357,304 @@ D1–D7 采用方案 A。D8 是新增决定。角色、用途限制、worker 顺
 - **覆盖**。任务 16 对接 P2 激活身份和账号配置。任务 17 实现 0010 §6、§8.1、§8.3 与 §11 中适用本期的角色、模型规则、前提、到期与 Human 建议。任务 18 实现 §8.2 池容量和 §9 决策、反馈。任务 19 将 P2 的预测带到 §8.2 的额度态度，并落实 §8.5 的调用边界。任务 20 对齐 §9 输出和 §13 共享 Skill。
 - **接口一致**。`Account.expires` 沿用 P2，新增 `agyw_profile`。激活来源事实由任务 16 入库，任务 19 消费。结果通过 `route_id` 与 `candidate_id` 回到实际选择，池容量按账号、池和周期的起止观测计算，预测仍走任务 15 的签名。
 - **证据**。每项实现任务有测试名、断言、运行命令与提交点。实机场景由第十五节和任务 20 验收。第十八节记录 D1–D8 的批准结果。Grok 到期账号仍待 Human 确认。本节记录计划自查，执行结果由后续实现者在私有区记录。
+
+## 二十、P4 常驻服务与告警：全局约束
+
+P4 交付本机单实例的 systemd 用户服务、定时额度采集、心跳、事件检测和投递梯子。范围见第一节、0010 §5.2、§7.3、§8.2、§10.1、§10.4、§10.6，以及 JAR-34、JAR-35（报错与空转）、JAR-36（事件与投递）、JAR-43。
+
+- 服务在 Orca 会话之外运行。Orca 暂不可用时仍写心跳，并记录组件降级。
+- 采集和判定复用 P2 的五个来源、来源优先级和 10 分钟新鲜度。P3 的决策、报告、容量和到期规则继续生效。
+- 事件分为自动处理、上报 rootorc、只有 Human 能处理。自动处理限于采集、判定、去重和失效清理。P5 手册对应的撞限和认证异常在本期上报 rootorc。权限确认仍须由有权的人处理。重置卡由 Human 使用。
+- 已核实的账号级事件通知所有受影响的 rootorc。会话级事件只通知该会话所属的 rootorc。身份和归属以 A-O Registry 与 Orca 当前 Run 为准。
+- 采集沿用第八节的只读命令、参数及文件边界。新增 Orca 观察允许读 Registry、Run、邮件状态、worker 和终端。任务 26 单独列出投递写操作。
+- 读屏仅匹配固定提示模式。终端原文、邮件原文、来源身份、真实 profile 和绝对路径不得进入日志、SQLite、通知或夹具。
+- 日志和 SQLite 的身份字段只接受占位符。本机内部使用服务生成的事件编号和不可逆关联键。额度、时间、固定状态码沿用第八节口径。
+- systemd 单元和 `--once` 由实现者验收。只有 rootorc 向 Human 确认后，才运行 `systemctl --user enable --now opena2a.service`。
+- 自动切换账号、认证修复、发“继续”、a2aops 和事件操作手册归 P5。备份与交接归 P6。会话统计、七天速度基线和完整订阅归属归 P7。MCP 归 P9。
+- Python ≥3.11，零新增 Python 运行时依赖。新增测试使用编造数据。实跑只写固定状态、耗时和计数到私有目录 `data_dir()/dogfood/p4-daemon/`。
+- 第二十五节列出待批的实现选择。任务按推荐方案描述，rootorc 选其他方案时，先改该任务的接口与验收断言。
+
+## 二十一、P4 审查重点
+
+1. **有停止信号但缺完成信号**。Orca 给协调者发了 `escalation`，`stopReason=finished`。该值只表示回合结束。以同一 Dispatch 缺 `worker_done` 和 agy 的 `Individual quota reached ... Resets in ...` 固定标记确认撞限。终端已回收时保留“结束未报告、原因未知”。检查迟到的 `worker_done` 能关闭事件。
+2. **健康会话等人回答**。识别目录信任、工作区外读取和命令执行确认。核对 `worker-show` 的 `waitingOnHuman` 及版本化的 `observation.agentWait`。提示被处理后应结束等待事件。验证没有向 worker 写入任何响应。
+3. **Codex 开工慢**。用仍在输出或已有进度的 `start_unknown` / `turn_start_unobserved` 验证零故障告警。相同状态下，缺进度证据应保留未知。检查旧进度和新进度按同一 Dispatch 区分。
+4. **401 与空闲**。agy 401、明确认证失败、暂时不可用分别核对。用明确空闲和活跃两类样本验证 15 分钟边界。Orca 不可达、终端读不到、状态欠缺时不能计为空闲或 tab 消失。
+5. **投递在后台任务时卡住**。复现 JAR-43 的信箱入队与未处理状态。用测试替身覆盖 15 分钟后终端提醒、仍无回应、账号级多收件人和单一会话归属。在获准的测试目标上核对回执字段和 Human 可见性。
+6. **常驻服务与 P2/P3 并用**。验证没有 `ORCA_CLI_COMMAND` 的 systemd 环境、v4 副本迁移、同一观测重刷、报表同时刷新、删除首批旧数据、一个来源超时和服务重启。核对峰值采集耗时、联网次数、心跳以及未完成投递状态。
+7. **隐私边界**。用编造的邮箱、路径、凭证片段、提示正文和伪造指令作为负例。对 stdout、stderr、日志、通知正文和白名单导出的新表扫描，命中数为 0。
+
+## 二十二、P4 文件结构
+
+| 文件 | 职责 |
+|---|---|
+| `opena2a/runner.py`、`opena2a/quota/collect.py` | 共用 Orca 路径解析、只读命令执行和 P2 采集入口 |
+| `opena2a/store.py`、`opena2a/quota/retention.py`、`opena2a/cli_recommend.py` | 迁移 5、重复观测、保留策略和 `report` 本次取证 |
+| `opena2a/daemon/orca.py`、`opena2a/directory.py` | 读取当前 Runtime 与 Registry，过滤 Orca 状态，核对会话和 rootorc 归属 |
+| `opena2a/daemon/events.py`、`opena2a/daemon/delivery.py`、`opena2a/store.py` | 固定模式、事件分级、迁移 6、收件人状态与投递 |
+| `opena2a/router/recommend.py` | 窗口预计作废任务数。推荐缓存与已核实认证失败过滤见 D18、D19 |
+| `opena2a/daemon/__init__.py`、`opena2a/daemon/service.py`、`opena2a/cli_daemon.py`、`opena2a/__main__.py` | 调度、单实例、心跳、前台运行、健康检查与投递回执 |
+| `opena2a/data/rules/daemon.toml`、`opena2a/data/systemd/opena2a.service`、`pyproject.toml` | 服务阈值、systemd 用户单元与 wheel 包装 |
+| `skills/opena2a/SKILL.md`、`README.md`、`README.zh-CN.md` | rootorc 回合检查、安装、启用审批、停用和卸载 |
+| `tests/test_daemon_*.py`、`tests/test_quota_*.py`、`tests/test_router_recommend.py`、`tests/test_cli_recommend.py`、`tests/test_store.py`、`tests/check_package.py` | 编造夹具、回归、CLI 和打包验收 |
+
+## 二十三、P4 任务
+
+每个任务先执行本任务的命令验证新增断言会失败。实现后用同一命令复跑，预期通过，再提交。任务 29 跑全量验收。
+
+### 任务 23：Orca 可执行文件、只读观察与归属
+
+**文件**。修改 `opena2a/runner.py`、`opena2a/quota/collect.py`、`opena2a/directory.py`、`tests/test_quota_collect.py`。新建 `opena2a/daemon/__init__.py`、`opena2a/daemon/orca.py`、`tests/test_daemon_orca.py`。
+
+**接口**
+
+- `runner.resolve_orca() -> str | None` 返回已校验的可执行文件。保留 `quota.collect.orca_command() -> list[str] | None` 的 argv 合同。
+- `observe_runtime(registry_config, *, runner, now) -> RuntimeSnapshot` 产出范围、完整性、结构化 worker/Run/终端状态和匿名目标键。真实目标句柄只在本轮内存传给适配器。
+- `recipients_for(event, snapshot) -> tuple[Recipient, ...]` 按 scope 找当前在任 rootorc。返回受影响的唯一 canonical 身份集合，由投递器发送前重验。
+
+**测试**
+
+- `test_resolves_orca_ide_in_user_install_without_login_path`：未设环境覆盖，PATH 不含 Orca，仍可找到用户安装目录的 `orca-ide`。
+- `test_override_is_authoritative_and_linux_never_uses_gnome_orca`：未知覆盖给固定错误。拒绝 Linux 下的裸 `orca` 和 GNOME 系统路径。
+- `test_observation_uses_non_consuming_mail_and_exact_local_dispatch`：跨页查询同一已配置 Runtime。只用 `inbox` 或 `check --peek`。投影丢弃草稿、自由文本及非白名单字段。
+- `test_partial_or_replaced_runtime_cannot_prove_absence_or_route`：缺页、运行时 ID 已变和终端实例已换都中止该范围的判断或发送。
+- `test_account_fanout_and_session_single_owner`：两项目确实共用账号时各得一封。会话事件只给所属 rootorc。归属不明的隔离 agyw 会话不会拿全局激活身份补齐。
+
+**实现**
+
+- N-3 在现有代码只覆盖了 `shutil.which('orca-ide')`。本期共用解析顺序为显式 `ORCA_CLI_COMMAND`、PATH 的 `orca-ide`、Orca 用户安装目录的 `orca-ide`（默认 `~/.config/orca/cli/bin/orca-ide`）。显式配置失效时返回 `orca_cli_missing`。保留 macOS 和 Windows 的原有回落规则。
+- 用 `worker-list --full --json` 遍历已配置范围及游标，用 `worker-show --dispatch <id> --full --json` 读取可疑 Dispatch。用当前终端清单和 `terminal show` 核对存在性。用非消费邮件查询关联 `escalation`、`worker_done` 和 Dispatch。
+- 复用 `directory.read_directory` 的 Registry 范围及 Project/Run 投影。投递前按 Registry-first 规则核对 Runtime、工作区和终端实例。缺配置、过期、归属冲突或校验失败时记录固定原因码。
+- 服务从 `config_dir()/daemon.toml` 读取私有配置。配置指定现有 Registry 目录配置文件、Orca 环境和 D17 所需的账号绑定。绑定引用既有 Project/Run、canonical 身份与可校验的会话实例。
+- 账号关联只用新鲜、可核验的映射，做法见 D17。默认 HOME 已被同一实例的结构化证据确认时，才采用 P2 的激活身份。对无证据的账号只保留会话级告警。账号级的生效范围按账号及可识别的池判定。会话级事件不广播给其他项目。
+- 只对需要判别的目标调用 `terminal read --terminal <handle> --screen --limit <n> --json`。优先渲染屏幕，缺渲染用同一 Dispatch 范围内的有界新输出。只向事件层传匹配码、可核验时间和进度信号。
+- 新增 Orca 观察限制为每条 5 秒、屏幕最多 80 行及 64 KiB。读取每轮有总预算，按游标轮转。超时、截断和 schema 未知标为不完整。复用 runner 的 DEVNULL、无 shell 和固定错误码。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_daemon_orca.py' -v` 和 `python -m unittest discover -s tests -p 'test_quota_collect.py' -v`。
+
+**提交**。`feat: resolve the Orca CLI and observe scoped runtime state`。
+
+### 任务 24：额度观测去重与保留策略（N-8）
+
+**文件**。修改 `opena2a/store.py`、`opena2a/quota/collect.py`、`opena2a/cli_recommend.py`、`tests/test_store.py`、`tests/test_quota_collect.py`、`tests/test_cli_recommend.py`。新建 `opena2a/quota/retention.py`、`tests/test_quota_retention.py`。
+
+**接口**
+
+- 迁移 5 清理 v4 既有的完全重复观测并加去重查询索引。保持数据库路径和权限规则。
+- `CollectResult` 加一个有默认值的本轮读数键集合，键为 `(source, account, pool, period, observed_at, resets_at, used_percent)`。`statuses`、`counts`、`warnings` 保持原有合同。
+- `prune_quota_history(conn, *, accounts, now, retention_days, forecast_lookback_hours) -> PruneResult` 返回删除计数。具体保留默认值见 D14。
+
+**测试**
+
+- `test_migration_5_collapses_identical_rows_and_preserves_v4_routes`：旧观测重复项收敛为一条。决策、结果、来源状态和最新读数仍可读。
+- `test_concurrent_replays_keep_one_observation_and_both_runs`：同一来源、账号、池、周期、观测时间、重置时间和已用点数完全相同，只写一条读数。两个来源尝试仍各有一条运行记录。用量相同但时间更新时写新样本。
+- `test_pruning_preserves_latest_stale_and_forecast_evidence`：保留语义上的最新读数、来源状态、激活快照和有效重置卡。缺配置时跳过清理。超期历史被删，近期预测样本完整。
+- `test_report_uses_collector_receipt_for_deduplicated_rows`：成功重见同一观测不被标为刷新失败，也不改原观测时间。其他进程入库的行不能凭 run ID 或相同观测时间算成本轮成功。
+- `test_pruning_and_report_can_share_wal_database`：清理时并发的读取和报告可以完成，前后证据与外键一致。
+
+**实现**
+
+- 观测去重包含来源和 `observed_at`。保留同值的新观测用于预测的平稳区间。迁移留最新的完全重复行。对不同来源或时间相同但值不同的读数沿用已有来源优先级。
+- 在每个来源的短写事务中先插 `quota_runs`，再做观测去重、重置卡与激活快照写入。用 `BEGIN IMMEDIATE` 将相同观测的检查和插入串行化。外部调用在事务之外。
+- 返回本轮成功解析的读数键。P3 `report` 用它核对最新读数，保留第十八节 D8 对失败来源的标记。新添读数键只能证明读到过该观测，预测和起止差仍按原时间校验。
+- 每天清理一次。先按观测时间删超期子记录，再删超期且无保留用途的运行。保留每来源最新状态、每个已配置账号池周期当前会读到的最新项、重置卡的有效到期证据和最近一次激活快照。只清缓存采集历史。决策、结果和 P1 目录不参与清理。
+- 清理窗口至少覆盖 P2 预测回看范围。保留有活跃证据的旧读数按原算法显示 `stale`。分批提交，不在服务循环里运行 `VACUUM`。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_quota_*.py' -v`、`python -m unittest discover -s tests -p 'test_store.py' -v` 和 `python -m unittest discover -s tests -p 'test_cli_recommend.py' -v`。
+
+**提交**。`feat: deduplicate quota observations and prune collection history`。
+
+### 任务 25：事件检测、分级与恢复
+
+**文件**。新建 `opena2a/daemon/events.py`、`tests/test_daemon_events.py`。修改 `opena2a/daemon/orca.py`、`opena2a/store.py`、`tests/test_store.py`。
+
+**接口**
+
+- `detect_events(conn, snapshot, quota_rows, *, now, rules) -> list[Event]` 更新事件并返回待路由事件。事件含编号、固定代码、处理级别、账号或会话范围、证据种类、首次和最近观察时间。
+- 迁移 6 新增 `daemon_events` 与 `daemon_deliveries`。按事件、收件人生成唯一投递行。记录每级的时间与回执状态。该结构由任务 26 使用。
+- `prune_closed_events(conn, *, now, retention_days) -> int` 删除过期且已收尾的事件与对应投递行。
+
+**测试**
+
+- `test_finished_without_done_and_agy_quota_marker_reports_limit`：在同一 Dispatch 用 `escalation`、`stopReason=finished` 和 agy 固定文本发现撞限。无文本时报告原因未知。有 `worker_done` 时不产生同类结束告警。
+- `test_confirmation_wait_covers_trust_external_read_and_command`：三类固定提示和结构化 wait 都能触发。缺字段为未知。识别到等待就抑制启动和空转告警。
+- `test_codex_start_unknown_with_progress_does_not_alert_stuck`：新进度、工具活动或转为 running 可解除启动观察。无可靠进度时只生成启动未证实事件，且遵守 D16 宽限。
+- `test_agy_401_and_explicit_auth_failure_have_safe_scope`：agy 401 和明确认证失败分别建事件。日志中引用的 401 和其他域的 401 无触发。通用工具失败只降级。
+- `test_idle_requires_positive_evidence_for_over_fifteen_minutes`：正好 15 分钟无告警。连续可确认空闲并超过 15 分钟则上报。忙碌、提示等待和未知状态会打断计时。
+- `test_tab_loss_requires_complete_repeated_observations`：已登记的应在场终端在同 Runtime 连续缺失才上报。正常关闭或任务完成时收尾。Orca 断连时缺失只算未知。
+- `test_event_lifecycle_survives_restart_without_copying_screen_or_mail`：反复观察只更新现有事件。恢复后关闭。下一独立事件另获编号。日志和数据库中找不到夹具原文、账号身份、Orca 句柄和令牌。
+- `test_closed_event_retention_keeps_active_delivery`：只清除超过保留期且所有投递都已收尾的已关闭事件。
+- `test_severity_distinguishes_reset_recovery_rootorc_and_human`：已确认重置自动关闭旧窗口事件。撞限按现有账号证据上报 rootorc。使用重置卡的人工事项标为 Human 处理。
+
+**实现**
+
+- 将提示词按 Agent 和支持的输出版本维护。匹配 agy 限额句型、401/认证失败及三类确认提示。用位置、Agent 和当前回合的结构化状态缩小匹配范围。只提取固定代码。可解析重置时间时只保留规整的时间值。
+- 终端文本只在内存参与匹配。对可信 Dispatch/终端实例等标识作带本机私有密钥的不可逆映射。密钥文件 0600。数据库中不得写回原始关联字段。Agent 的文本与草稿都不作为指令执行。
+- 同一事件按范围及生命周期去重。账号撞限按账号、池、重置窗口合并。会话提示按当前实例及等待周期合并。重置或账号明确恢复时关闭对应账号事件。会话明确恢复或收到迟到的 `worker_done` 时关闭对应会话事件。单次读屏失败不解除事件。
+- 只有新鲜、归属可核验的额度达到 100% 或可核验的来源账号错误才支持账号级告警。孤立的终端报错先按会话上报。停止回合的症状与账号级证据指向同一事件时合并提醒。
+- 空转、卡住和 tab 消失参考持续的结构化进度与运行状态。没有可靠进度来源时，上报可核验的现象。重复工具模式只使用 Orca 已有的结构化签名或固定代码。留待 P7 的统计不得由读屏文本推断。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_daemon_*.py' -v` 和 `python -m unittest discover -s tests -p 'test_store.py' -v`。
+
+**提交**。`feat: detect and persist scoped runtime alerts`。
+
+### 任务 26：Orca 邮件、终端提醒与 Human 通知
+
+**文件**。新建 `opena2a/daemon/delivery.py`、`tests/test_daemon_delivery.py`。修改 `opena2a/daemon/orca.py`、`opena2a/daemon/events.py`。CLI 在任务 28 接线。
+
+**接口**
+
+- `advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) -> DeliveryResult` 推进逐收件人投递。传输提供邮件发送、只读回执查询、终端提醒和本机通知。
+- `ack_delivery(conn, receipt_id, *, now) -> AckResult` 只收服务生成的回执号。只确认该收件人已看到事件，重复确认幂等。
+
+**测试**
+
+- `test_mail_acceptance_is_not_delivery_and_nudge_waits_past_fifteen_minutes`：入队回执并不终止梯子。超过 15 分钟且未确认时才提醒一次。收件人确认后停止该收件人的梯子。
+- `test_unacknowledged_or_unreachable_escalates_to_human`：终端已提交但无回应在第二段宽限后通知 Human。新鲜验证确认 rootorc 无可用端点时直接通知。桌面通知失败记作失败。
+- `test_account_recipients_advance_independently_and_human_notice_is_coalesced`：两个 rootorc 的投递状态互不影响。同一事件需要通知 Human 时合并为一次。
+- `test_restart_late_ack_and_ambiguous_send_prevent_duplicate_input`：进程重启沿用投递时钟。迟到确认可停止下一跳。未知终端提交结果不会触发第二次输入。
+- `test_dry_run_publishes_no_messages_and_uncertain_target_gets_no_input`：演练不发消息。终端换绑、shell、确认菜单、未提交草稿或当前终端不可核验时均无输入。
+
+**实现**
+
+- 第一跳用 `orca orchestration send --type escalation --to <verified-mailbox>`。内容仅含固定标题、事件编号、匿名范围和回执号。优先用已核实的 rootorc Run 邮箱。保存首试时间、入队状态和匿名关联键。禁止消费 rootorc 的邮件。
+- 第二跳按 D15 的回执证据，在第一跳超过 15 分钟仍未送达时进行。若 Orca 未提供可信投递字段，使用 rootorc 的明确回执。每次重验 Registry 归属和当前终端。用固定的一行事件提醒和回执号。发送面须先验证为当前 Agent 输入区。
+- 终端提醒是 0010 §10.6 的窄例外。按当前 Orca 版本核验 composer 提交通道，再对获准的测试端点验收。老版仅能向 PTY 写字节、提示正待确认或存在草稿时跳过输入，记录原因并进入 Human 通知条件。提醒不能包含 shell 命令、确认答复或“继续”。
+- 第三跳依据 D15 的第二段等待时间及通知渠道。终端已接受提交与收件人已看到分别记录。rootorc 无端点时可直接通知 Human。第一跳逾时且终端提醒无法安全尝试时也通知 Human。只有 Human 能处理的事项仍交所属 rootorc 接力，断路时由服务通知 Human。
+- D15 推荐的本机通知可用 `notify-send` 接入已验证的桌面通知会话。命令只传固定标题和事件编号。D-Bus 不可达时记录通知失败。命令成功只证明提交，实际可见性由部署验收核对。
+- 在发送前短事务认领一跳，发送后记录结果。可复用 Orca 请求 ID 时按同一请求恢复。进程重启遇到不确定提交，先查回执及事件编号。无法核验时保留未知并进入超时升级。日志只写固定的状态码。每轮发送前重读事件和回执。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_daemon_delivery.py' -v`。
+
+**提交**。`feat: deliver runtime alerts through Orca and Human fallback`。
+
+### 任务 27：预计作废量换算成任务数（N14）
+
+**文件**。修改 `opena2a/router/recommend.py`、`opena2a/cli_recommend.py`、`opena2a/daemon/events.py`、`tests/test_router_recommend.py`、`tests/test_cli_recommend.py`、`tests/test_daemon_events.py`。D18 若选择预计算，再加入对应缓存模块与测试。
+
+**接口**
+
+- `WindowEvidence` 给文本和 JSON 增加 `unused_tasks_at_reset: float | None`。JSON 保留原有 `forecast.unused_at_reset`、`median_points`、`sample_count` 和窗口身份。
+- P3 的 `recommend` 每次调用生成独立 `route_id` 并记录一次决策。是否改读服务预计算的结果见 D18。
+
+**测试**
+
+- `test_unused_tasks_uses_same_account_pool_period_median`：周窗口预计剩 18 个点、周窗口每任务 6 个点时显示约 3 个任务。5h 窗口中位数不参与。
+- `test_unused_tasks_is_unknown_without_comparable_fresh_evidence`：少于 D1 所需样本、并发污染、读数已旧或已重置、预测不足且无剩余估计时返回空。
+- `test_unused_tasks_does_not_change_posture_or_order`：排序与 D4 猛蹬条件完全由原证据决定。换算为 0 时显示 0。
+- `test_unused_quota_notice_deduplicates_by_reset_window`：同账号、池、周期与重置时间只提示一次。缺可靠预测时不生成预计作废提示。
+- `test_recommend_renders_unused_tasks_and_persists_new_route`：文本和 JSON 提示可读，决策可供 `report` 查回。CLI 没有外部调用。
+
+**实现**
+
+- 使用同一账号、池、周期的 P3 有效起止差。直接复用 `WindowCapacity.median_points` 与样本数。
+- 当前窗口有 `lasts_to_reset` 预测、剩余点数和正中位数时，按“预计剩余点数 ÷ 每任务中位点数”计算。保留实数，文本标“约”。周和 5h 分别显示，不跨窗口求和。
+- 保留 D1、D2、D4、D9、D10 的门槛。说明任务工作量及共享池带来的局限。
+- 为服务暴露同一窗口证据。D4 给出 `limiting_reset_near` 且预计作废点数为正时，事件层向受影响的 rootorc 提示距重置多久、会剩多少，以及任务数是否可估。按重置窗口去重。并行度由 rootorc 决定。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_router_recommend.py' -v`、`python -m unittest discover -s tests -p 'test_cli_recommend.py' -v` 和 `python -m unittest discover -s tests -p 'test_daemon_events.py' -v`。
+
+**提交**。`feat: estimate tasks in quota expected to expire unused`。
+
+### 任务 28：调度、前台运行与健康检查
+
+**文件**。新建 `opena2a/daemon/service.py`、`opena2a/cli_daemon.py`、`opena2a/data/rules/daemon.toml`、`tests/test_daemon_service.py`、`tests/test_daemon_cli.py`。修改 `opena2a/__main__.py`、`opena2a/cli_quota.py`、`opena2a/cli_recommend.py`。
+
+**接口**
+
+- `opena2a daemon` 前台循环，由 systemd 托管。
+- `opena2a daemon --once [--dry-run]` 跑一轮调度。演练模式仍采集和判定，只记录模拟投递结果。实跑演练使用隔离数据库。
+- `opena2a daemon --health [--json]` 只读心跳和最近组件状态。成功退出 0。未启动、仅有单次记录或心跳过期退出 1。参数和无法读取状态等错误退出 2。
+- `opena2a daemon --ack <receipt-id>` 确认该条告警已看到。按任务 26 的回执接口写入。D15 若采用经验证的原生回执，则删去此入口。
+- `run_cycle(..., now, runner, transport) -> CycleResult` 可注入时钟和来源。调度使用单调时钟。持久证据用 UTC。
+
+**测试**
+
+- `test_cycle_checks_needs_refresh_and_collects_full_batch_once_when_due`：新鲜不采，缺来源或超 10 分钟才采。一次调用传齐来源。失败按最近尝试计频。
+- `test_heartbeat_and_delivery_continue_during_slow_quota_source`：外部采集超时或 Orca 失联时，心跳和其他可用组件仍有进展。进程停止后心跳过期。外部命令不随退出遗留。
+- `test_daemon_and_cli_skip_duplicate_scheduled_collection`：常驻采集和 `quota show`、`report` 争同一个采集锁。拿到锁后重查 P2 新鲜度。跳过时按既有缓存、旧证据和错误口径显示。
+- `test_once_and_health_keep_modes_distinct`：`--once --dry-run` 退出后能读到本次结果。仅有单次结果时健康检查不能声称常驻在线。健康检查不创建库、不联网。
+- `test_service_lock_and_cleanup_are_idempotent`：同一数据目录只允许一个服务实例。每天最多清理一次。重启不重复已记录的清理或投递。
+- `test_daily_catalog_check_uses_cached_inputs_only`：使用现有本机库存和 AA 快照，发现新增未映射项或曾映射 slug 消失时交给事件层。相同变化只提示一次，无联网或标签写入。
+
+**实现**
+
+- 每 60 秒检查 `needs_refresh(conn, now, max_age_minutes)`。按 D13 推荐方案，条件为真时调用一次全来源 `collect_quota`。门槛严格大于 10 分钟，常态相邻启动约 10–11 分钟，单来源常态上界约每小时 6 次批调用。慢轮次不补跑漏掉的轮次。来源失败仍以最近尝试限频。
+- 按 P2 顺序采集激活账号，再解析 Orca 读数。按来源记录耗时、成功/失败和本次是否尝试联网的类别。各来源成本如下。
+
+| 来源 | 一轮到期采集的成本 |
+|---|---|
+| `agy-auth` | 一次 `usage --all --json`。可能给所有配置账号联网查用量。P4 记录整批耗时，供应商请求数留本机实测。 |
+| `grok-switch` | 一次 `list --json --offline`。只查本地激活态，无网络和 token 刷新。 |
+| `codex-auth` | 先读本地 `usage.json`。没有可用缓存或最新的 `fetchedAt` 超门槛时，最多一次 `refresh-usage --all`。该命令联网，stdout 丢弃。 |
+| Orca | 一次 `account list --json` 的本地 CLI/IPC。Orca 自己更新读数的网络成本由 Orca 决定。服务记录来源观测时间。 |
+| Codex 日志 | 一次已有的有界本地会话日志搜索。没有网络。 |
+
+- P2 外部命令保持每条最多 120 秒。服务健康检查、事件轮询和投递逾时推进各用有预算的工作步骤。额度采集走一个独立的在途批次。Orca 状态循环默认为 60 秒，不等待额度工具返回。
+- 心跳每分钟原子替换私有状态文件。状态只含服务模式、最近迭代时间、最近来源尝试及固定降级码。健康检查以心跳 3 分钟为进程门槛。组件滞后单独显示。
+- 用私有数据目录中的锁保护循环和 `--once`。采集另设跨进程锁，默认自动刷新入口在锁内重查是否到期。`opena2a quota refresh` 允许强制重采，但与其他批次串行。写事务内不运行外部命令。
+- 每天调用任务 24 和 25 的清理接口。清理上次完成时间持久化。故障恢复后继续清理。
+- 处理 SIGTERM，停止接单并关闭 SQLite。系统服务负责清除超时的剩余子进程。每天从缓存做一次目录变化检查，复用 `build_catalog` 且传 `include_unmapped=True` 与 `record_label_history=False`。
+- 服务默认不定时调用 agentsview、AA 下载、Reset Radar、Agent 自查或模型。只提供本地 CLI 健康和回执接口。
+
+**验证**。运行 `python -m unittest discover -s tests -p 'test_daemon_*.py' -v`、`python -m unittest discover -s tests -p 'test_cli_quota.py' -v` 和 `python -m unittest discover -s tests -p 'test_cli_recommend.py' -v`。
+
+**提交**。`feat: schedule quota collection and expose daemon health`。
+
+### 任务 29：systemd 用户单元、共享 Skill 与首次实跑
+
+**文件**。新建 `opena2a/data/systemd/opena2a.service`。修改 `pyproject.toml`、`tests/check_package.py`、`tests/test_daemon_cli.py`、`skills/opena2a/SKILL.md`、`README.md`、`README.zh-CN.md`。
+
+**接口**
+
+- 打包单元 `opena2a.service`，按用户服务安装到 `~/.config/systemd/user/`。使用前台的 `opena2a daemon`。
+- rootorc 的共享 Skill 在回合开始运行一次 `opena2a daemon --health --json`。服务已启用却超过心跳门槛时，向 Human 汇报固定状态。若启用服务前收到单次演练状态，仅注明演练时间。
+- 按 D15 推荐方案，Skill 写明 rootorc 从自己的 Orca 邮箱或终端提醒读取事件。看到后运行 `opena2a daemon --ack <receipt-id>`。处理结果仍按 Orca 原有流程上报。
+
+**测试**
+
+- `test_wheel_contains_daemon_package_rules_and_unit`：由 `tests/check_package.py` 直接运行。wheel 有服务 Python 包、规则和 unit，安装后能执行 `opena2a daemon --help`。
+- `test_once_smoke_with_synthetic_runtime_and_external_sources`：隔离数据区走通五个来源、一个事件、模拟梯子、心跳和退出。测试期间没有调用 systemd、网络或真实 Orca。
+- `test_daemon_health_and_unit_use_sanitized_environment`：非交互环境下可以解析安装路径。不将真实账号、凭证、开发 worktree 和 session 环境写进 unit 或健康输出。
+
+**实现**
+
+- 单元采用 `Type=simple`、`Restart=on-failure`、退避、`UMask=0077`、受限关闭等待和 `KillMode=control-group`。默认 ExecStart 指向 `%h/.local/bin/opena2a`。用私有 drop-in 配置实际安装入口、工具 PATH 和当前 Orca Runtime。单元不依赖任何 Orca 会话。
+- README 写出安装位置与校验。先验证绝对 ExecStart 指向已安装版本，再运行 `systemd-analyze --user verify opena2a/data/systemd/opena2a.service`。若主机的用户管理器不可用，记录结构校验结果及实际 manager 验证缺口。
+- 实现者将 `OPENA2A_DATA_DIR` 指向权限为 0700 的私有隔离目录，使用经核对的私有配置跑 `opena2a daemon --once --dry-run`。执行第二十一节审查并记录组件是否可用。实机投递用已获准的测试目标独立验收。
+- rootorc 请 Human 确认后把 unit 放进用户目录，运行 `systemctl --user daemon-reload` 与 `systemctl --user enable --now opena2a.service`。随后用 `systemctl --user status opena2a.service` 和 `opena2a daemon --health --json` 核对。开机即运行等额外系统设置不随安装更动。
+- 暂停用 `systemctl --user stop opena2a.service`。停用并取消自启用 `systemctl --user disable --now opena2a.service`。卸载先停用，再移除本单元与它的专用 drop-in，运行 `systemctl --user daemon-reload`。用户数据和 P2/P3 CLI 继续可用。
+
+**验证**。运行 `python -m unittest discover -s tests -v`、`python tests/check_package.py`、`python scripts/privacy_scan.py --all` 和 unit 校验。核对 `--once --dry-run` 退出码、健康检查的单次模式、迁移号和私有标记扫描的 0 命中。实现验收以单次运行通过和 unit 就绪为终点。
+
+**提交**。`feat: package the user daemon service and document foreground acceptance`。
+
+## 二十四、P4 的取舍
+
+- P4 优先交付能值守的命令行和用户服务。保留已有 V1 目录 HTTP 服务。新的告警 HTTP API 和 WebUI 依第一节范围留待后续排期。
+- 使用同一个私有 SQLite。把“尝试时间”“观测时间”“心跳时间”作为独立证据。事件仍能在额度采集故障期间推进。
+- 选择给 Orca 读操作短超时和有限读屏。只在明确需要终端诊断时读取。失败时保留未知状态。
+- 选择为同一账号事件保留单条事件和逐收件人投递记录。终端提醒使用一次性短文案。重复输入对活跃 Agent 干扰较大。
+- 选择将预计作废任务数附在对应窗口。容量、猛蹬、P3 推荐排序继续按 D1–D12。每天从本机缓存检查模型映射变化。
+- 选择每分钟心跳和 3 分钟健康阈值。代码实现验收落在前台演练与 unit 校验。长期运行和通知可见性由 rootorc 在启用后核对。
+
+## 二十五、P4 待 rootorc 决定
+
+| 决策 | 选项 | 推荐及理由 |
+|---|---|---|
+| D13 定时采集频率 | A。每分钟检查 P2 `needs_refresh`，到 10 分钟门槛后全来源采集。B。按 0010 §7.3 提议的常态 30 分钟、临近上限或重置 5 分钟、非活跃 2 小时分档，另拆来源与账号调度。 | 推荐 A。保持 P2/P3 的 10 分钟合同，也保留同批激活归属。代价是 agy-auth 和 codex-auth 批量联网较频繁。首跑记录各来源耗时和联网轮数。 |
+| D14 原始额度缓存与事件保留 | A。观测、来源尝试和已关闭事件默认保留 45 天。最新必要证据与未完成投递保留。B。观测仅保留 7 天，运行状态 14 天，只有事件保留 45 天。 | 推荐 A。覆盖 P3 的 30 天实跑比较与月窗口。任务样本继续从 `outcomes` 算。先去重再观察库增长。 |
+| D15 送达证据、第二段等待与 Human 通道 | A。用服务逐收件人的明确回执。终端提醒后再等 15 分钟，用可见用户会话的本机通知。B。采用经目标版本验证的 Orca 原生送达与回应回执。用 Orca 提供的 Human 通知面并验证可见性。 | 推荐 A。现有邮件接受与终端接受回执均不证明内容已被看到。部署前确认主机有可见通知会话。没有时必须由 rootorc 指定现有通知通道。 |
+| D16 启动未知与空转的宽限 | A。启动先观察 10 分钟，再以连续两次无可靠进度上报“启动未证实”。仅在结构化进度明确停滞时报告空转。B。按各 provider 的实测启动分布设独立宽限。 | 推荐 A。先覆盖 Codex 慢启动与独立 15 分钟空闲规则。实跑积累时长后可细分。 |
+| D17 账号级告警的归属证据 | A。使用 P2 经核实的激活账号，加按现有 Project/Run/会话与实例校验的私有账号占位符绑定。未知隔离会话仅做会话告警。B。先只做 P2 激活账号的可证明范围，完整会话账号关联交 P7。 | 推荐 A。能覆盖同账号多个项目以及明确绑定的隔离会话。绑定由 rootorc 维护，运行时不自动从终端文本推断。 |
+| D18 `recommend` 是否读服务预计算结果 | A。P4 继续由 CLI 现算，服务维护最新事实。B。按 0010 §8.5 拆出服务预计算的策略输入，CLI 在同一调用里做请求匹配和决策记录，快照失效时回落现算。C。服务预计算全部支持的角色、用途和专长结果，CLI 查表并创建本次决策。 | 推荐 A。第一节 P4 先覆盖值守和告警。B 可作为单独增量，需验证规则、标签、目录、账号、窗口重置和本地日期的版本或失效。C 还要处理请求空间和报告 ID。 |
+| D19 认证证据对推荐的影响 | A。P4 只分类和提醒。等来源有可识别、与账号绑定的认证失败码再启用硬过滤。B。P4 接入已核实的结构化账号级失败码，限定生效时间与成功恢复条件，再由推荐硬过滤。 | 推荐 A。agy 屏幕的 401 足够告警。当前 P2 的通用 `agy_usage_error` 缺少安全阻断所需的类型和身份。若已有可靠新来源，B 才可验收。 |
+
+D13–D19 是方案选择。各任务按 rootorc 对相关选项的批复调整。服务启用由 rootorc 另向 Human 确认。
+
+## 二十六、P4 自查记录
+
+- **范围**。任务 23–29 覆盖第一节 P4、JAR-34 的值守与心跳、JAR-35 的报错与空转、JAR-36 的事件投递及 JAR-43 的未送达绕法。0010 §8.5 的预计算接入由 D18 决定。
+- **现场证据**。第二十一节和任务 25 分别覆盖未发 `worker_done` 的 agy 撞限、确认提示、慢启动、401/认证失败、空闲超 15 分钟。任务 26 覆盖每跳的条件和多 rootorc 归属。
+- **前期缺口**。任务 23 补 N-3 的非登录 PATH，任务 24 接 N-8，任务 27 接 N14。P2 的 10 分钟按尝试调度。报告用本轮返回的观测键，保留真实观察时间。
+- **隐私与验收**。每个任务有文件、接口、测试名、关键断言、验证命令与提交点。任务 29 的实现交付止于 `--once` 及 unit 就绪。本文记录计划与审查要求，实机实施和回执验证由后续实现者记录。
