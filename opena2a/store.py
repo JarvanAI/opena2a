@@ -240,6 +240,59 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        'ALTER TABLE daemon_events ADD COLUMN resolution_code TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN resolved_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN resolution_human_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN resolution_delivered_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN escalation_code TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN escalated_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN escalation_human_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN escalation_delivered_at TEXT',
+        'ALTER TABLE daemon_events ADD COLUMN disposition_owner TEXT',
+        'ALTER TABLE daemon_deliveries RENAME TO p4_daemon_deliveries',
+        """
+        CREATE TABLE daemon_deliveries (
+            event_id TEXT NOT NULL REFERENCES daemon_events(id) ON DELETE CASCADE,
+            recipient_key TEXT NOT NULL,
+            receipt_id TEXT NOT NULL UNIQUE,
+            mail_at TEXT,
+            mail_status TEXT,
+            nudge_at TEXT,
+            nudge_status TEXT,
+            human_at TEXT,
+            ack_at TEXT,
+            stage TEXT NOT NULL DEFAULT 'alert' CHECK (stage IN ('alert', 'escalation', 'resolution')),
+            PRIMARY KEY (event_id, stage, recipient_key)
+        )
+        """,
+        "INSERT INTO daemon_deliveries SELECT *, 'alert' FROM p4_daemon_deliveries",
+        'DROP TABLE p4_daemon_deliveries',
+        """
+        CREATE TABLE playbook_runs (
+            request_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES daemon_events(id) ON DELETE CASCADE,
+            operation TEXT NOT NULL,
+            step TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('claimed', 'running', 'unknown', 'finished')),
+            claimed_at TEXT NOT NULL,
+            finished_at TEXT,
+            result_code TEXT
+        )
+        """,
+        'CREATE INDEX playbook_runs_event ON playbook_runs(event_id, state)',
+        """
+        CREATE TABLE a2aops_runs (
+            request_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES daemon_events(id) ON DELETE CASCADE,
+            state TEXT NOT NULL CHECK (state IN ('claimed', 'running', 'unknown', 'finished')),
+            claimed_at TEXT NOT NULL,
+            finished_at TEXT,
+            result_code TEXT
+        )
+        """,
+        'CREATE INDEX a2aops_runs_event ON a2aops_runs(event_id, state)',
+    ),
 )
 
 
@@ -292,6 +345,14 @@ def open_db(path: Path | None = None) -> sqlite3.Connection:
     except Exception:
         conn.close()
         raise
+
+
+def open_db_readonly(path: Path | None = None) -> sqlite3.Connection:
+    """Read the live database without creating it or applying migrations."""
+    target = db_path() if path is None else Path(path)
+    conn = sqlite3.connect(f'{target.resolve().as_uri()}?mode=ro', uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _same_path(source: Path, destination: Path) -> bool:

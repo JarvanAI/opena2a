@@ -1,6 +1,6 @@
 """Advance the receipt-driven delivery ladder through narrowly scoped adapters."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 import json
 import os
@@ -29,6 +29,7 @@ _MAIL_STATES = ('accepted', 'unknown', 'unreachable', *_SENDER_STATES)
 _NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
 _READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
                   'claude': {'❯'}, 'antigravity': {'›'}}
+_STAGES = ('alert', 'escalation', 'resolution')
 
 
 @dataclass(frozen=True)
@@ -58,30 +59,44 @@ def ack_delivery(conn, receipt_id, *, now) -> AckResult:
 
 
 def _open_event(conn, event):
-    row = conn.execute('SELECT closed_at, human_at FROM daemon_events WHERE id = ?', (event.id,)).fetchone()
-    return row if row and row['closed_at'] is None else None
+    stage = event.delivery_stage
+    if stage not in _STAGES:
+        return None
+    if stage == 'alert':
+        return conn.execute("""
+            SELECT human_at FROM daemon_events
+            WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
+        """, (event.id,)).fetchone()
+    return conn.execute(f"""
+        SELECT {stage}_human_at AS human_at FROM daemon_events
+        WHERE id = ? AND {stage}_code = ? AND {stage}_delivered_at IS NULL
+    """, (event.id, event.disposition_code)).fetchone()
 
 
 def _delivery(conn, event, key):
-    return conn.execute('SELECT * FROM daemon_deliveries WHERE event_id = ? AND recipient_key = ?',
-                        (event.id, key)).fetchone()
+    return conn.execute('SELECT * FROM daemon_deliveries WHERE event_id = ? AND stage = ? AND recipient_key = ?',
+                        (event.id, event.delivery_stage, key)).fetchone()
 
 
 def _claim(conn, event, key, stage, now):
     column = {'mail': 'mail_at', 'nudge': 'nudge_at'}[stage]
+    conn.execute('BEGIN IMMEDIATE')
     with conn:
+        if _open_event(conn, event) is None:
+            return False
         return bool(conn.execute(f"""
             UPDATE daemon_deliveries SET {column} = ?
-            WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL AND human_at IS NULL AND {column} IS NULL
-              AND EXISTS (SELECT 1 FROM daemon_events WHERE id = ? AND closed_at IS NULL)
-        """, (now, event.id, key, event.id)).rowcount)
+            WHERE event_id = ? AND stage = ? AND recipient_key = ?
+                AND ack_at IS NULL AND human_at IS NULL AND {column} IS NULL
+        """, (now, event.id, event.delivery_stage, key)).rowcount)
 
 
 def _record(conn, event, key, stage, status):
     column = {'mail': 'mail_status', 'nudge': 'nudge_status'}[stage]
     with conn:
-        conn.execute(f'UPDATE daemon_deliveries SET {column} = ? WHERE event_id = ? AND recipient_key = ?',
-                     (status, event.id, key))
+        conn.execute(f"""
+            UPDATE daemon_deliveries SET {column} = ? WHERE event_id = ? AND stage = ? AND recipient_key = ?
+        """, (status, event.id, event.delivery_stage, key))
 
 
 def _human(conn, event, transport, now, key=None):
@@ -94,13 +109,15 @@ def _human(conn, event, transport, now, key=None):
             return 'acknowledged'
     result = 'recorded' if current['human_at'] else transport.notify_human(event, now)
     if result in ('recorded', 'desktop_unavailable'):
+        stage = event.delivery_stage
+        column = 'human_at' if stage == 'alert' else f'{stage}_human_at'
         with conn:
-            conn.execute('UPDATE daemon_events SET human_at = coalesce(human_at, ?) WHERE id = ?', (now, event.id))
+            conn.execute(f'UPDATE daemon_events SET {column} = coalesce({column}, ?) WHERE id = ?', (now, event.id))
             if key is not None:
                 conn.execute("""
                     UPDATE daemon_deliveries SET human_at = coalesce(human_at, ?)
-                    WHERE event_id = ? AND recipient_key = ? AND ack_at IS NULL
-                """, (now, event.id, key))
+                    WHERE event_id = ? AND stage = ? AND recipient_key = ? AND ack_at IS NULL
+                """, (now, event.id, stage, key))
     return result if result in ('recorded', 'desktop_unavailable', 'write_failed') else 'write_failed'
 
 
@@ -110,10 +127,44 @@ def _elapsed(now, then, timeout):
 
 def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) -> DeliveryResult:
     now = format_utc(now)
-    current = _open_event(conn, event)
-    if current is None or event.severity == 'automatic':
-        return DeliveryResult()
     recipients = tuple(dict.fromkeys(r for r in recipients if _valid(_RECIPIENT_KEY, r.key)))
+    codes = list(_advance_stage(conn, event, recipients, now, transport, dry_run).codes)
+    if dry_run:
+        return DeliveryResult(tuple(codes))
+    row = conn.execute("""
+        SELECT escalation_code, resolution_code FROM daemon_events WHERE id = ?
+    """, (event.id,)).fetchone()
+    if row is not None:
+        for stage in _STAGES[1:]:
+            code = row[f'{stage}_code']
+            if code is None:
+                continue
+            notice = replace(event, delivery_stage=stage, disposition_code=code)
+            codes.extend(_advance_stage(conn, notice, recipients, now, transport, False).codes)
+            _complete_stage(conn, notice, now)
+    return DeliveryResult(tuple(codes))
+
+
+def _complete_stage(conn, event, now):
+    stage = event.delivery_stage
+    with conn:
+        conn.execute(f"""
+            UPDATE daemon_events SET {stage}_delivered_at = ?
+            WHERE id = ? AND {stage}_delivered_at IS NULL
+                AND ({stage}_human_at IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
+                ))
+                AND NOT EXISTS (
+                    SELECT 1 FROM daemon_deliveries WHERE event_id = daemon_events.id AND stage = ?
+                        AND ack_at IS NULL AND human_at IS NULL
+                )
+        """, (now, event.id, stage, stage))
+
+
+def _advance_stage(conn, event, recipients, now, transport, dry_run):
+    current = _open_event(conn, event)
+    if current is None or (event.severity == 'automatic' and event.delivery_stage == 'alert'):
+        return DeliveryResult()
     if not recipients and event.scope == 'session' and event.owner is None:
         return DeliveryResult(('owner_unknown',))
     if dry_run:
@@ -129,13 +180,16 @@ def advance_delivery(conn, event, recipients, *, now, transport, dry_run=False) 
 
     codes = []
     wait_minutes = getattr(transport, 'wait_minutes', 15)
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        if _open_event(conn, event) is None:
+            return DeliveryResult()
+        conn.executemany("""
+            INSERT OR IGNORE INTO daemon_deliveries(event_id, stage, recipient_key, receipt_id)
+            VALUES (?, ?, ?, ?)
+        """, ((event.id, event.delivery_stage, r.key, 'receipt_' + uuid4().hex) for r in recipients))
     for recipient in recipients:
         key = recipient.key
-        with conn:
-            conn.execute("""
-                INSERT OR IGNORE INTO daemon_deliveries(event_id, recipient_key, receipt_id)
-                SELECT id, ?, ? FROM daemon_events WHERE id = ? AND closed_at IS NULL
-            """, (key, 'receipt_' + uuid4().hex, event.id))
         row = _delivery(conn, event, key)
         if row is None or row['ack_at'] is not None or row['human_at'] is not None:
             continue
@@ -212,12 +266,17 @@ class HumanChannel:
                     existing = json.loads(line)
                 except (ValueError, RecursionError):
                     continue
-                if isinstance(existing, dict) and existing.get('event_id') == event.id:
+                if (isinstance(existing, dict) and existing.get('event_id') == event.id
+                        and existing.get('stage', 'alert') == event.delivery_stage):
                     return 'recorded'
             if content and not content.endswith('\n'):
                 content += '\n'
             record = {'event_id': event.id, 'code': event.code, 'at': format_utc(now),
                       'scope': event.scope if event.scope in ('account', 'session', 'local') else 'local'}
+            if event.delivery_stage != 'alert':
+                if event.delivery_stage not in _STAGES or not _valid(_CODE, event.disposition_code):
+                    return 'write_failed'
+                record.update(stage=event.delivery_stage, disposition=event.disposition_code)
             if is_account_id(event.account):
                 record['account'] = event.account
             atomic_private_text(self.path, content + json.dumps(record) + '\n')
@@ -236,6 +295,10 @@ def _body(event, receipt, *, detail=False):
         raise CommandError('delivery_invalid')
     scope = event.account if is_account_id(event.account) else 'session' if event.scope == 'session' else 'local'
     body = f'OpenA2A {event.code} {event.id} {scope} receipt {receipt}'
+    if event.delivery_stage != 'alert':
+        if event.delivery_stage not in _STAGES or not _valid(_CODE, event.disposition_code):
+            raise CommandError('delivery_invalid')
+        body += f' {event.delivery_stage} {event.disposition_code}'
     if (detail and event.code == 'unused_quota_at_reset' and valid_percent(event.unused_points)
             and event.resets_at and event.pool in POOLS and event.period in PERIODS):
         remaining = max(0, round((utc_now(event.resets_at) - utc_now(event.last_at)).total_seconds() / 60))

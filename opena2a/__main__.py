@@ -37,6 +37,9 @@ def main(argv=None):
     if args_list and args_list[0] == 'playbook':
         from . import cli_playbook
         return cli_playbook.main(args_list[1:])
+    if args_list and args_list[0] == 'events':
+        from . import cli_events
+        return cli_events.main(args_list[1:])
     if args_list and args_list[0] in ('recommend', 'report'):
         from . import cli_recommend
         if args_list[0] == 'recommend':

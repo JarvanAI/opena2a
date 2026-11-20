@@ -19,6 +19,18 @@ _AUTH = ('agy_unauthorized', 'authentication_failed')
 _WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
 _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
                   *_WORKER_CODES, 'tab_missing')
+_EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
+_EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota_at_reset',
+                          'catalog_unmapped', 'catalog_slug_missing'))
+_EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
+    'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
+    'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
+    'cached_catalog_delta'))
+RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
+ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
+                             'operation_failed', 'human_required', 'outcome_unknown'})
+DISPOSITION_CODES = {'resolve': RESULT_CODES, 'escalate': ESCALATION_CODES}
+_CLAIM_TABLES = ('playbook_runs', 'a2aops_runs')
 
 
 @dataclass(frozen=True)
@@ -46,6 +58,8 @@ class Event:
     owner: str | None = None
     unused_points: float | None = None
     unused_tasks: float | None = None
+    delivery_stage: str = 'alert'
+    disposition_code: str | None = None
 
 
 def _digest(*parts):
@@ -54,6 +68,101 @@ def _digest(*parts):
 
 def _private_key(value):
     return isinstance(value, str) and _KEY.fullmatch(value) is not None
+
+
+def valid_event_id(value):
+    return isinstance(value, str) and _EVENT_ID.fullmatch(value) is not None
+
+
+def playbook_for(code, agent):
+    if code == 'quota_limit':
+        return {'codex': 'P-codex-switch', 'grok': 'P-grok-switch',
+                'antigravity': 'P-agy-global-switch'}.get(agent)
+    if code in _AUTH and agent == 'antigravity':
+        return 'P-agy-auth-repair'
+    return None
+
+
+def event_view(conn, event_id, *, minimal=False):
+    if not valid_event_id(event_id):
+        return None
+    schema = conn.execute('PRAGMA user_version').fetchone()[0]
+    if schema < 6:
+        return None
+    row = conn.execute('SELECT * FROM daemon_events WHERE id = ?', (event_id,)).fetchone()
+    if row is None:
+        return None
+    code = row['code'] if row['code'] in _EVENT_CODES else 'unknown'
+    view = dict(id=row['id'], code=code, severity=row['severity'], scope=row['scope'],
+                evidence=row['evidence'] if row['evidence'] in _EVIDENCE_CODES else 'unknown',
+                playbook=playbook_for(code, row['agent']))
+    if row['scope'] == 'account' and is_account_id(row['account']):
+        view['account'] = row['account']
+    if minimal:
+        return view
+    stages = ('alert', 'escalation', 'resolution') if schema >= 7 else ('alert',)
+    deliveries = {stage: {'pending': 0, 'acknowledged': 0, 'human_notified': 0}
+                  for stage in stages}
+    stage_column = 'stage' if schema >= 7 else "'alert' AS stage"
+    for delivery in conn.execute(f"""
+        SELECT {stage_column}, ack_at, human_at FROM daemon_deliveries WHERE event_id = ?
+    """, (event_id,)):
+        status = ('acknowledged' if delivery['ack_at'] else
+                  'human_notified' if delivery['human_at'] else 'pending')
+        deliveries[delivery['stage']][status] += 1
+    view.update(deliveries=deliveries, resolution=None, escalation=None,
+                status='closed' if row['closed_at'] else 'open')
+    if schema >= 7:
+        for stage, at, allowed in (('escalation', 'escalated_at', ESCALATION_CODES),
+                                   ('resolution', 'resolved_at', RESULT_CODES)):
+            value = row[f'{stage}_code']
+            if value in allowed:
+                view[stage] = {'code': value, 'at': row[at],
+                               'delivery': 'complete' if row[f'{stage}_delivered_at'] else 'pending'}
+        if view['resolution']:
+            view['status'] = 'resolved'
+    return view
+
+
+def write_disposition(conn, event_id, action, code, *, now, claim=None):
+    """Apply a fixed disposition under the current operation claim or as an unclaimed operator."""
+    if not valid_event_id(event_id):
+        return 'unknown_event'
+    if code not in DISPOSITION_CODES.get(action, ()):
+        return 'invalid_arguments'
+    column, timestamp, status = {
+        'resolve': ('resolution_code', 'resolved_at', 'resolved'),
+        'escalate': ('escalation_code', 'escalated_at', 'escalated'),
+    }[action]
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        row = conn.execute("""
+            SELECT e.*, h.owner_key FROM daemon_events AS e
+            LEFT JOIN daemon_session_health AS h ON e.scope = 'session' AND e.scope_key = h.scope_key
+            WHERE e.id = ?
+        """, (event_id,)).fetchone()
+        if row is None:
+            return 'unknown_event'
+        if claim is None and row[column] == code:
+            return status
+        active = [(table, run['request_id'], run['state'])
+                  for table in _CLAIM_TABLES
+                  for run in conn.execute(f"""
+                      SELECT request_id, state FROM {table} WHERE event_id = ? AND state <> 'finished'
+                  """, (event_id,))]
+        if claim is not None and active != [(*claim, 'running')]:
+            return 'stale_claim'
+        if claim is None and active:
+            return 'event_claimed'
+        if row[column] == code:
+            return status
+        if row[column] is not None or row['resolution_code'] is not None or row['closed_at'] is not None:
+            return 'event_conflict'
+        conn.execute(f"""
+            UPDATE daemon_events SET {column} = ?, {timestamp} = ?,
+                disposition_owner = coalesce(disposition_owner, ?) WHERE id = ?
+        """, (code, format_utc(now), row['owner_key'], event_id))
+    return status
 
 
 def _event(row):
@@ -240,9 +349,13 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
                     _session_signals(conn, Session(missing['scope_key'], None, absent=True),
                                      now, rules, runtime, complete=snapshot.complete)
         result = conn.execute("""
-            SELECT e.*, health.owner_key FROM daemon_events AS e
+            SELECT e.*, coalesce(health.owner_key, e.disposition_owner) AS owner_key FROM daemon_events AS e
             LEFT JOIN daemon_session_health AS health ON scope = 'session' AND health.scope_key = e.scope_key
-            WHERE closed_at IS NULL AND (scope <> 'session' OR e.runtime_key = ?)
+            WHERE (scope <> 'session' OR e.runtime_key = ?) AND (
+                (closed_at IS NULL AND resolved_at IS NULL)
+                OR (resolution_code IS NOT NULL AND resolution_delivered_at IS NULL)
+                OR (escalation_code IS NOT NULL AND escalation_delivered_at IS NULL)
+            )
             ORDER BY first_at, code, id
         """, (runtime,)).fetchall()
     return [_event(row) for row in result]
@@ -251,7 +364,13 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
 def prune_closed_events(conn, *, now, retention_days=45) -> int:
     cutoff = format_utc(utc_now(now) - timedelta(days=retention_days))
     with conn:
-        count = conn.execute('DELETE FROM daemon_events WHERE closed_at < ?', (cutoff,)).rowcount
+        count = conn.execute("""
+            DELETE FROM daemon_events WHERE coalesce(closed_at, resolved_at) < ?
+                AND (resolution_code IS NULL OR resolution_delivered_at IS NOT NULL)
+                AND (escalation_code IS NULL OR escalation_delivered_at IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = daemon_events.id AND state <> 'finished')
+                AND NOT EXISTS (SELECT 1 FROM a2aops_runs WHERE event_id = daemon_events.id AND state <> 'finished')
+        """, (cutoff,)).rowcount
         conn.execute("""
             DELETE FROM daemon_session_health WHERE last_at < ? AND NOT EXISTS (
                 SELECT 1 FROM daemon_events WHERE scope = 'session' AND daemon_events.scope_key = daemon_session_health.scope_key
