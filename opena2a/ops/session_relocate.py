@@ -20,6 +20,16 @@ from ..sessions.relocation import CLAUDE_EXECUTABLES, RelocationError, claude_co
 from .agy_switch_host import LocalHost, Process, session_leaders
 
 _VERSION = re.compile(r'\b(\d+\.\d+\.\d+)\b')
+_CLAUDE_ENV = ('HOME', 'CLAUDE_CONFIG_DIR', 'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR')
+_CLAUDE_SETUP_PROMPTS = tuple(re.compile(pattern, re.I) for pattern in (
+    r'^\W*(?:choose|select)\b.*\b(?:theme|text style)\b',
+    r'^\W*(?:welcome to )?(?:claude code )?onboarding\b',
+    r'^\W*(?:select (?:(?:a|your) )?login method|login required|(?:sign|log) in to claude)\b',
+    r'^\W*(?:not logged in\b.*|please (?:run|use) )?/login\b',
+    r'^\W*(?:\d+\.\s*)?(?:workspace trust|(?:yes, i )?trust this (?:folder|workspace))\b',
+    r'^\W*is this a project you created or one you trust\?',
+    r'^\W*(?:error:\s*)?(?:no conversation found|(?:could not|cannot) find (?:the |a )?conversation)\b',
+))
 
 
 class RelocateError(ValueError):
@@ -31,6 +41,7 @@ class ClaudeSession:
     process: Process
     shell: Process
     config: Path
+    source_env: dict[str, str]
     session: str
     executable: Path | None
     launcher: str
@@ -186,6 +197,24 @@ def _require_launcher_pin(spec):
         raise RelocateError('launcher_unverified')
 
 
+def _config_root(env):
+    home = Path(env.get('HOME', ''))
+    if not home.is_absolute():
+        raise RelocateError('claude_config_unverified')
+    try:
+        return claude_config_root(env.get('CLAUDE_CONFIG_DIR') or home / '.claude')
+    except RelocationError as error:
+        raise RelocateError(str(error)) from None
+
+
+def _approved_config_env(spec):
+    env = spec.get('source_env')
+    if (not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values())
+            or str(_config_root(env)) != spec.get('config')):
+        raise RelocateError('claude_config_unverified')
+    return env
+
+
 class RelocationHost(LocalHost):
     def __init__(self, **kwargs):
         kwargs.setdefault('root', data_dir() / 'session-relocate')
@@ -245,17 +274,10 @@ class RelocationHost(LocalHost):
             raise RelocateError('session_cwd_changed')
         env = {}
         for entry in (proc / 'environ').read_bytes().split(b'\0'):
-            key, _, value = entry.partition(b'=')
-            if key in (b'HOME', b'CLAUDE_CONFIG_DIR', b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'):
-                env[key] = os.fsdecode(value)
-        home = Path(env.get(b'HOME', ''))
-        config = Path(env.get(b'CLAUDE_CONFIG_DIR') or home / '.claude')
-        if not home.is_absolute():
-            raise RelocateError('claude_config_unverified')
-        try:
-            config = claude_config_root(config)
-        except RelocationError as error:
-            raise RelocateError(str(error)) from None
+            key, _, value = os.fsdecode(entry).partition('=')
+            if key in _CLAUDE_ENV:
+                env[key] = value
+        config = _config_root(env)
         session_file = config / 'sessions' / f'{process.pid}.json'
         if session_file.parent.is_symlink() or session_file.is_symlink() or not session_file.is_file():
             raise RelocateError('claude_session_unverified')
@@ -290,26 +312,34 @@ class RelocationHost(LocalHost):
                     raise RelocateError('launcher_unverified') from None
             try:
                 command, used_plugin = claude_startup(
-                    (str(launcher), *args), session_id, plugin=env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'),
+                    (str(launcher), *args), session_id, plugin=env.get('ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'),
                 )
             except RelocationError as error:
                 raise RelocateError(str(error)) from None
         if not self._pane_binding_unchanged(binding) or self.processes().get(process.pid) != process:
             raise RelocateError('claude_process_unverified')
-        return ClaudeSession(process, shell, config, session_id, executable, launcher_kind,
+        return ClaudeSession(process, shell, config, env, session_id, executable, launcher_kind,
                              launcher_identity, launcher_shared_write, command, used_plugin)
 
-    def idle(self, reader, endpoint):
-        if not endpoint.writable or endpoint.waiting is not False:
+    def idle(self, reader, endpoint, *, check_onboarding=False):
+        can_resume = endpoint.writable and endpoint.waiting is False
+        if not can_resume and not check_onboarding:
             raise RelocateError('session_busy')
         screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
                                        '--screen', '--limit', '80').get('terminal'))
         tail = screen.get('tail')
         draft = screen.get('draft')
         if (screen.get('source') != 'screen' or screen.get('handle') != endpoint.handle
-                or screen.get('status') != 'running' or screen.get('truncated') is not False
-                or screen.get('limited') is True or draft not in (None, '') or not isinstance(tail, list)
-                or any(not isinstance(line, str) for line in tail)
+                or screen.get('status') != 'running' or not isinstance(tail, list)
+                or any(not isinstance(line, str) for line in tail)):
+            raise RelocateError('session_busy')
+        if check_onboarding:
+            markers = match_screen('claude', tail, waiting=True)
+            if ('trust_wait' in markers or 'authentication_failed' in markers
+                    or any(pattern.search(line) for pattern in _CLAUDE_SETUP_PROMPTS for line in tail)):
+                raise RelocateError('replacement_onboarding')
+        if (not can_resume or screen.get('truncated') is not False
+                or screen.get('limited') is True or draft not in (None, '')
                 or match_screen('claude', tail[-8:], waiting=True)
                 or not any(line.strip() == '❯' for line in tail[-8:])
                 or any(re.search(r'background task|\[Pasted text|esc to interrupt', line, re.I)
@@ -344,7 +374,7 @@ class RelocationHost(LocalHost):
         return {'runtime': reader.runtime_id, 'handle': handle, 'incarnation': endpoint.incarnation,
                 'workspace': endpoint.workspace, 'worktree': str(source_path), 'tab': row['tabId'],
                 'process': list(observed.process.key), 'shell': list(observed.shell.key),
-                'config': str(observed.config), 'session': observed.session,
+                'config': str(observed.config), 'source_env': observed.source_env, 'session': observed.session,
                 'argv': list(files.argv), 'base_argv': list(files.base_argv),
                 'launcher': observed.launcher, 'launcher_identity': observed.launcher_identity,
                 'launcher_shared_write': observed.launcher_shared_write,
@@ -461,13 +491,14 @@ class RelocationHost(LocalHost):
         reader = self.reader(spec['runtime'])
         row, endpoint = self._replacement_endpoint(reader, spec, replacement)
         try:
+            self.idle(reader, endpoint, check_onboarding=True)
             observed = self.claude(row, endpoint)
-            self.idle(reader, endpoint)
         except RelocateError as error:
             if str(error) in ('claude_process_unverified', 'claude_session_unverified', 'session_busy'):
                 return False
             raise
         if (observed.session != spec['session'] or str(observed.config) != spec['config']
+                or observed.source_env != spec['source_env']
                 or tuple(spec['base_argv']) != observed.argv or list(observed.shell.key) != replacement['shell']
                 or observed.launcher != spec['launcher'] or observed.launcher_identity != spec['launcher_identity']
                 or observed.launcher_shared_write != spec['launcher_shared_write']
@@ -735,8 +766,11 @@ def execute(store, plan_id, host, *, pid):
             return record['phase']
         store.require(record)
         _checked_actor(record, host, pid, applying=True)
+        if record['phase'] == 'replacement_onboarding':
+            return record['phase']
         spec = record['spec']
         _require_launcher_pin(spec)
+        _approved_config_env(spec)
         source, target = Path(spec['files']), Path(spec['destination'])
 
         def phase(value):
@@ -745,6 +779,15 @@ def execute(store, plan_id, host, *, pid):
 
         def request(step):
             return str(uuid5(NAMESPACE_OID, f'{plan_id}:{step}'))
+
+        def replacement_blocker():
+            try:
+                return None if host.replacement_ready(spec, record['replacement']) else 'waiting_for_resume'
+            except RelocateError as error:
+                if str(error) != 'replacement_onboarding':
+                    raise
+                phase('replacement_onboarding')
+                return record['phase']
 
         if record['phase'] == 'planned':
             try:
@@ -786,8 +829,8 @@ def execute(store, plan_id, host, *, pid):
         if record['phase'] == 'launch_pending':
             return 'launch_result_unknown'
         if record['phase'] in ('launched', 'rebind_pending'):
-            if not host.replacement_ready(spec, record['replacement']):
-                return 'waiting_for_resume'
+            if blocker := replacement_blocker():
+                return blocker
             store.require(record)
             phase('rebind_pending')
             if not host.rebind(spec, record['replacement'], request('bind'), pid=pid):
@@ -795,8 +838,8 @@ def execute(store, plan_id, host, *, pid):
             phase('close_pending')
         if record['phase'] == 'close_pending':
             store.require(record)
-            if not host.replacement_ready(spec, record['replacement']):
-                return 'waiting_for_resume'
+            if blocker := replacement_blocker():
+                return blocker
             if not host.bindings_verified(spec, record['replacement']):
                 raise RelocateError('binding_changed')
             host.close_source(spec)
@@ -856,10 +899,11 @@ def resume(store, plan_id, host, *, pid):
     _require_launcher_pin(spec)
     if host.terminal(pid, spec['runtime']) != caller:
         raise RelocateError('target_unverified')
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=spec['config'])
+    source_env = _approved_config_env(spec)
+    env = {name: value for name, value in os.environ.items() if name not in _CLAUDE_ENV}
+    env.update((name, source_env[name]) for name in _CLAUDE_ENV if name in source_env)
     argv = list(spec['argv'])
     if spec['plugin_dir'] is not None:
-        env['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'] = spec['plugin_dir']
         argv.extend(('--plugin-dir', spec['plugin_dir']))
     # Reopen the current approval and recheck the target shell's PATH at exec.
     store.require(store.read(plan_id))

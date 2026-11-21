@@ -42,6 +42,7 @@ class FakeRuntime:
         self.version_commands = []
         self.draft = ''
         self.tail = ['❯']
+        self.limited = False
         self.provider = 'structured'
         self.launch_unknown = False
         self.verify_transfer = True
@@ -57,7 +58,7 @@ class FakeRuntime:
             return {'terminal': self.terminal_rows[more[1]]}
         if (area, operation) == ('terminal', 'read'):
             screen = {'handle': more[1], 'source': 'screen', 'status': 'running',
-                      'truncated': False, 'tail': self.tail}
+                      'truncated': False, 'limited': self.limited, 'tail': self.tail}
             if self.draft is not None:
                 screen['draft'] = self.draft
             return {'terminal': screen}
@@ -220,6 +221,16 @@ class NativeRelocationTests(unittest.TestCase):
         environ = self.proc / '101' / 'environ'
         environ.write_bytes(environ.read_bytes().replace(os.fsencode(self.config), os.fsencode(link)))
         return link
+
+    def change_source_env(self, **changes):
+        environ = self.proc / '101' / 'environ'
+        entries = dict(os.fsdecode(item).split('=', 1) for item in environ.read_bytes().split(b'\0') if item)
+        for name, value in changes.items():
+            if value is None:
+                entries.pop(name, None)
+            else:
+                entries[name] = str(value)
+        environ.write_bytes(b'\0'.join(os.fsencode(f'{name}={value}') for name, value in entries.items()))
 
     def native_executable(self, *, deleted):
         native = self.root / 'claude.exe'
@@ -398,6 +409,8 @@ class NativeRelocationTests(unittest.TestCase):
             status = json.loads(output.getvalue())
         for view in (pending, status):
             self.assertIs(view['launcher_shared_write'], True)
+            self.assertEqual(view['config_env'], 'explicit')
+            self.assertNotIn('source_env', view)
             self.assertNotIn('launcher_identity', view)
             self.assertNotIn(str(target), json.dumps(view))
 
@@ -690,6 +703,7 @@ class NativeRelocationTests(unittest.TestCase):
         view = json.loads(out.getvalue())
         self.assertEqual(view['memory'], {'files': 1, 'conflicts': 1})
         self.assertEqual(view['launcher'], 'direct')
+        self.assertEqual(view['config_env'], 'explicit')
         self.assertNotIn(str(self.executable), out.getvalue())
         self.assertFalse((self.root / 'session-relocate').exists())
         self.runtime.draft = 'fixture draft'
@@ -732,6 +746,109 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(self.runtime.registry['binding_diagnostics'], self.diagnostics(row))
         self.assertEqual(self.runtime.registry['agent_name'], IDENTITY[-1])
         self.assertEqual(Path(spec['destination']).read_text(), self.initial * 2)
+
+    def test_resume_preserves_an_inherited_config_and_discards_target_overrides(self):
+        alias = self.root / '.claude'
+        alias.symlink_to(self.config, target_is_directory=True)
+        cmdline = self.proc / '101' / 'cmdline'
+        cmdline.write_bytes(cmdline.read_bytes().replace(b'--plugin-dir\0' + os.fsencode(self.plugin) + b'\0', b''))
+        self.change_source_env(CLAUDE_CONFIG_DIR=None, ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR=None)
+        plan, spec = self.plan()
+        self.assertEqual(spec['config'], str(self.config))
+        self.assertNotIn('CLAUDE_CONFIG_DIR', spec['source_env'])
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        overrides = {'HOME': str(self.target), 'CLAUDE_CONFIG_DIR': str(self.target),
+                     'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR': 'different-plugin', 'FIXTURE_TARGET_ENV': 'retained'}
+        with (patch.dict(os.environ, overrides), patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target),
+              patch('os.execve') as launch):
+            resume(self.store, plan, self.host, pid=200)
+        _, argv, env = launch.call_args.args
+        self.assertEqual(env['HOME'], str(self.root))
+        self.assertNotIn('CLAUDE_CONFIG_DIR', env)
+        self.assertNotIn('ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR', env)
+        self.assertNotIn('--plugin-dir', argv)
+        self.assertEqual(env['FIXTURE_TARGET_ENV'], 'retained')
+
+    def test_resume_preserves_an_explicit_config_alias_and_rechecks_its_target(self):
+        link = self.linked_config()
+        home = self.root / 'home-alias'
+        home.symlink_to(self.root, target_is_directory=True)
+        cmdline = self.proc / '101' / 'cmdline'
+        cmdline.write_bytes(cmdline.read_bytes().replace(b'--plugin-dir\0' + os.fsencode(self.plugin) + b'\0', b''))
+        self.change_source_env(HOME=home)
+        plan, spec = self.plan()
+        self.assertEqual(spec['config'], str(self.config))
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        alternate = self.root / 'alternate-config'
+        alternate.mkdir(mode=0o700)
+        with (patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target),
+              patch('os.execve') as launch):
+            resume(self.store, plan, self.host, pid=200)
+            _, argv, env = launch.call_args.args
+            self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(link))
+            self.assertEqual(env['HOME'], str(home))
+            self.assertEqual(env['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'], self.plugin)
+            self.assertNotIn('--plugin-dir', argv)
+            launch.reset_mock()
+            link.unlink()
+            link.symlink_to(alternate, target_is_directory=True)
+            with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
+                resume(self.store, plan, self.host, pid=200)
+            launch.assert_not_called()
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+
+    def test_old_config_plan_can_roll_back_but_cannot_start_relocation(self):
+        plan, spec = self.plan()
+        spec.pop('source_env', None)
+        self.store.save(dict(self.store.read(plan), spec=spec))
+        with self.assertRaisesRegex(RelocateError, 'claude_config_unverified'):
+            execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_replacement_screen_detects_setup_before_claude_registers_a_session(self):
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        replacement = self.store.read(plan)['replacement']
+        self.runtime.terminal_rows[replacement['handle']]['waitingOnHuman'] = True
+        self.runtime.limited = True
+        self.runtime.writes.clear()
+        for prompt in (
+            'Choose the text style that looks best with your terminal',
+            'Select a color theme',
+            'Claude Code onboarding',
+            'Select login method',
+            '/login',
+            'Do you trust the files in this folder?',
+            '❯ 1. Yes, I trust this folder',
+            f'Error: No conversation found with session ID: {SID}',
+        ):
+            with self.subTest(prompt=prompt):
+                self.runtime.tail = [prompt, *([''] * 12)]
+                with self.assertRaisesRegex(RelocateError, 'replacement_onboarding'):
+                    self.host.replacement_ready(spec, replacement)
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_onboarding_blocks_further_apply_and_status_recommends_rollback(self):
+        plan, _ = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.runtime.tail = ['Select login method']
+        self.runtime.writes.clear()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'replacement_onboarding')
+        self.runtime.tail = ['❯']
+        with (patch('opena2a.cli_session.OperationPlans', return_value=self.store),
+              patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+              patch('opena2a.cli_session.os.getpid', return_value=301)):
+            for action in ('--apply', '--status'):
+                with redirect_stdout(StringIO()) as output:
+                    self.assertEqual(main(['session', 'relocate', action, plan]), 0)
+                view = json.loads(output.getvalue())
+                self.assertEqual(view['code'], 'replacement_onboarding')
+                self.assertEqual(view['recommended_action'], 'rollback')
+        self.assertEqual(self.runtime.writes, [])
+        self.assertIn('term_source', self.runtime.terminal_rows)
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertTrue(self.transcript.is_file())
 
     def test_unregistered_exit_requires_operator_and_then_continues(self):
         self.runtime.run_state = self.runtime.registry = None
