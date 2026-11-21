@@ -1,6 +1,7 @@
 """Preflight and execution evidence for Claude Code session relocation."""
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -14,13 +15,26 @@ from ..paths import data_dir
 from ..runner import CommandError
 from ..sessions import get_adapter
 from ..sessions.relocation import CLAUDE_EXECUTABLES, RelocationError, claude_config_root, claude_startup
-from .agy_switch_host import LocalHost, process_chain
+from .agy_switch_host import LocalHost, Process, session_leaders
 
 _VERSION = re.compile(r'\b(\d+\.\d+\.\d+)\b')
 
 
 class RelocateError(ValueError):
     pass
+
+
+@dataclass(frozen=True, repr=False)
+class ClaudeSession:
+    process: Process
+    shell: Process
+    config: Path
+    session: str
+    executable: Path | None
+    launcher: str
+    launcher_identity: tuple[int, ...] | None
+    argv: tuple[str, ...] | None
+    plugin: str | None
 
 
 def _ipc_stdio(proc):
@@ -72,6 +86,32 @@ def _claude_executable(proc, argv0, *, check_restart):
         raise RelocateError('claude_executable_unverified') from None
 
 
+def _claude_launcher(shell_proc):
+    try:
+        raw = (shell_proc / 'environ').read_bytes().split(b'\0')
+        path = next((os.fsdecode(item[5:]) for item in raw if item.startswith(b'PATH=')), '')
+        uid = os.getuid()
+        for component in path.split(os.pathsep):
+            directory = Path(component)
+            if not directory.is_absolute():
+                break
+            try:
+                directory = directory.resolve(strict=True)
+                entry = directory / 'claude'
+                info = entry.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            parent = directory.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022
+                    or parent.st_uid not in (0, uid) or parent.st_mode & 0o022
+                    or not str(entry).isprintable() or not os.access(entry, os.X_OK)):
+                break
+            return entry, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    except (OSError, RuntimeError):
+        pass
+    raise RelocateError('launcher_unverified')
+
+
 class RelocationHost(LocalHost):
     def __init__(self, **kwargs):
         kwargs.setdefault('root', data_dir() / 'session-relocate')
@@ -94,9 +134,14 @@ class RelocationHost(LocalHost):
         selected = [row for row in rows if row.get('handle') == handle]
         if len(selected) != 1 or not _identifier(selected[0].get('tabId')):
             raise RelocateError('terminal_unverified')
-        row, endpoint = self._verify_pane(reader, selected[0])
+        listed = selected[0]
+        row, endpoint = self._verify_pane(reader, listed)
         if sum(item.get('tabId') == row['tabId'] for item in rows) != 1:
             raise RelocateError('split_tab')
+        if (root := listed.get('rootProcessId')) is not None:
+            if row.get('rootProcessId') not in (None, root):
+                raise RelocateError('terminal_unverified')
+            row = dict(row, rootProcessId=root)
         return row, endpoint
 
     def claude(self, row, endpoint, *, require_idle=True, check_restart=True):
@@ -105,14 +150,19 @@ class RelocationHost(LocalHost):
         for process in processes.values():
             if process.name not in CLAUDE_EXECUTABLES or process.foreground != process.group:
                 continue
-            chain = process_chain(process, processes)
-            if chain and self._shell_matches(chain[-1], row):
-                matches.append((process, chain[-1]))
+            bound = self._pane_binding(process.pid, processes, (row,))
+            if bound is not None:
+                _, binding = bound
+                if (process != binding.shell and process.tty == binding.root.tty
+                        and process.session == binding.root.session):
+                    matches.append((process, binding))
         if len(matches) != 1 or endpoint.agent != 'claude' or not endpoint.path:
             raise RelocateError('claude_process_unverified')
-        process, shell = matches[0]
-        if shell.foreground != process.group or require_idle and any(
-            p.parent == process.pid and p.tty == process.tty and not _ipc_stdio(self.proc / str(p.pid))
+        process, binding = matches[0]
+        shell = binding.shell
+        if binding.root.foreground != process.group or require_idle and any(
+            p.parent == process.pid and p.tty == process.tty and p.session == process.session
+            and not _ipc_stdio(self.proc / str(p.pid))
             for p in processes.values()
         ):
             raise RelocateError('session_busy')
@@ -148,19 +198,29 @@ class RelocationHost(LocalHost):
         if require_idle and (session.get('backgroundTasks') or session.get('activeTool')):
             raise RelocateError('session_busy')
         raw_argv = (proc / 'cmdline').read_bytes().removesuffix(b'\0').split(b'\0')
-        launcher, *args = map(os.fsdecode, raw_argv)
-        executable = _claude_executable(proc, launcher, check_restart=check_restart)
-        command = used_plugin = None
+        argv0, *args = map(os.fsdecode, raw_argv)
+        wrapped = binding.root != shell or process.parent != shell.pid or shell.foreground != process.pid
+        launcher_kind = 'wrapped' if wrapped else 'direct'
+        executable = _claude_executable(proc, argv0, check_restart=check_restart)
+        command = used_plugin = launcher_identity = None
         if check_restart:
+            launcher, launcher_identity = _claude_launcher(self.proc / str(shell.pid))
+            if wrapped:
+                try:
+                    if launcher.samefile(executable):
+                        raise RelocateError('launcher_unverified')
+                except OSError:
+                    raise RelocateError('launcher_unverified') from None
             try:
                 command, used_plugin = claude_startup(
-                    (str(executable), *args), session_id, plugin=env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'),
+                    (str(launcher), *args), session_id, plugin=env.get(b'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'),
                 )
             except RelocationError as error:
                 raise RelocateError(str(error)) from None
-        if self.processes().get(process.pid) != process:
+        if not self._pane_binding_unchanged(binding) or self.processes().get(process.pid) != process:
             raise RelocateError('claude_process_unverified')
-        return process, shell, config, session_id, command, used_plugin
+        return ClaudeSession(process, shell, config, session_id, executable, launcher_kind,
+                             launcher_identity, command, used_plugin)
 
     def idle(self, reader, endpoint):
         if not endpoint.writable or endpoint.waiting is not False:
@@ -185,18 +245,18 @@ class RelocationHost(LocalHost):
         worktree, destination = self.target(reader, target)
         if worktree == endpoint.workspace:
             raise RelocateError('destination_conflict')
-        process, shell, config, sid, command, plugin = self.claude(row, endpoint)
+        observed = self.claude(row, endpoint)
         self.idle(reader, endpoint)
         versions = {}
-        for name, executable in (('orca', reader.executable), ('claude', command[0])):
+        for name, executable in (('orca', reader.executable), ('claude', str(observed.executable))):
             output = self.runner([executable, '--version'], timeout=3)
             match = _VERSION.search(output)
             versions[name] = match[1] if match else None
         if not load_playbooks()['P-session-relocate'].supports(versions):
             raise RelocateError('unsupported_version')
         source_path = Path(endpoint.path).resolve(strict=True)
-        files = get_adapter('claude').relocation(config, source_path,
-                                                Path(destination).resolve(strict=True), sid, command)
+        files = get_adapter('claude').relocation(observed.config, source_path,
+                                                Path(destination).resolve(strict=True), observed.session, observed.argv)
         runs = [key for key, run in _runs(reader).items() if run.get('coordinator_handle') == handle]
         if len(runs) > 1:
             raise RelocateError('run_conflict')
@@ -206,9 +266,11 @@ class RelocationHost(LocalHost):
         launch_title = row.get('title')
         return {'runtime': reader.runtime_id, 'handle': handle, 'incarnation': endpoint.incarnation,
                 'workspace': endpoint.workspace, 'worktree': str(source_path), 'tab': row['tabId'],
-                'process': list(process.key), 'shell': list(shell.key), 'config': str(config),
-                'session': sid, 'argv': list(files.argv), 'base_argv': list(files.base_argv),
-                'plugin_dir': plugin, 'files': str(files.source),
+                'process': list(observed.process.key), 'shell': list(observed.shell.key),
+                'config': str(observed.config), 'session': observed.session,
+                'argv': list(files.argv), 'base_argv': list(files.base_argv),
+                'launcher': observed.launcher, 'launcher_identity': list(observed.launcher_identity),
+                'plugin_dir': observed.plugin, 'files': str(files.source),
                 'destination': str(files.destination), 'target': worktree, 'target_path': destination,
                 'memory': memory_inventory(files.source_memory, files.destination_memory),
                 'title': launch_title if (isinstance(launch_title, str) and launch_title.isprintable()
@@ -245,14 +307,15 @@ class RelocationHost(LocalHost):
         row, endpoint = self.endpoint(reader, spec['handle'])
         if spec['registry'] is None or self.registry_identity(reader, endpoint) != spec['registry']:
             raise RelocateError('operator_exit_required')
-        process, shell, _, sid, _, _ = self.claude(row, endpoint)
+        observed = self.claude(row, endpoint)
         self.idle(reader, endpoint)
-        if (list(process.key) != spec['process'] or list(shell.key) != spec['shell']
-                or endpoint.incarnation != spec['incarnation'] or sid != spec['session']
+        if (list(observed.process.key) != spec['process'] or list(observed.shell.key) != spec['shell']
+                or endpoint.incarnation != spec['incarnation'] or observed.session != spec['session']
                 or 'terminal.prompt-delivery.v1' not in reader.capabilities):
             raise RelocateError('exit_unverified')
         latest_row, latest = self.endpoint(reader, endpoint.handle)
-        if latest != endpoint or latest_row['tabId'] != spec['tab'] or self.processes().get(process.pid) != process:
+        if (latest != endpoint or latest_row['tabId'] != spec['tab']
+                or self.processes().get(observed.process.pid) != observed.process):
             raise RelocateError('exit_unverified')
         sent = _object(reader.query('terminal', 'send', '--terminal', endpoint.handle, '--text', '/exit',
                                     '--enter', '--retry-request', request_id).get('send'))
@@ -270,7 +333,16 @@ class RelocationHost(LocalHost):
         if (shell is None or list(shell.key) != spec['shell'] or not self._shell_matches(shell, row)
                 or endpoint.workspace != spec['workspace'] or row['tabId'] != spec['tab']):
             raise RelocateError('source_tab_changed')
-        return (process is None or list(process.key) != spec['process']) and shell.foreground == shell.group
+        if (process is not None and list(process.key) == spec['process']) or shell.foreground != shell.group:
+            return False
+        return self._exclusive_shell(row, processes, shell)
+
+    def _exclusive_shell(self, row, processes, shell):
+        bound = self._pane_binding(shell.pid, processes, (row,))
+        if bound is None:
+            return False
+        _, binding = bound
+        return binding.root == binding.shell == shell and self._pane_binding_unchanged(binding)
 
     def launch_replacement(self, spec, plan_id):
         reader = self.reader(spec['runtime'])
@@ -286,14 +358,17 @@ class RelocationHost(LocalHost):
         if (endpoint.workspace != spec['target'] or
                 terminal.get('incarnationId', endpoint.incarnation) != endpoint.incarnation):
             raise RelocateError('launch_result_unknown')
+        processes = self.processes()
         shells = []
-        for process in self.processes().values():
+        for process in processes.values():
             try:
                 if self._shell_matches(process, row):
                     shells.append(process)
             except (FileNotFoundError, ProcessLookupError):
                 continue
         if len(shells) != 1:
+            raise RelocateError('launch_result_unknown')
+        if not self._exclusive_shell(row, processes, shells[0]):
             raise RelocateError('launch_result_unknown')
         return {'handle': handle, 'incarnation': endpoint.incarnation, 'shell': list(shells[0].key)}
 
@@ -308,15 +383,16 @@ class RelocationHost(LocalHost):
         reader = self.reader(spec['runtime'])
         row, endpoint = self._replacement_endpoint(reader, spec, replacement)
         try:
-            _, shell, config, sid, argv, plugin = self.claude(row, endpoint)
+            observed = self.claude(row, endpoint)
             self.idle(reader, endpoint)
         except RelocateError as error:
             if str(error) in ('claude_process_unverified', 'claude_session_unverified', 'session_busy'):
                 return False
             raise
-        if (sid != spec['session'] or str(config) != spec['config'] or tuple(spec['base_argv']) != argv
-                or list(shell.key) != replacement['shell']
-                or spec['plugin_dir'] is not None and spec['plugin_dir'] != plugin):
+        if (observed.session != spec['session'] or str(observed.config) != spec['config']
+                or tuple(spec['base_argv']) != observed.argv or list(observed.shell.key) != replacement['shell']
+                or observed.launcher != spec['launcher'] or list(observed.launcher_identity) != spec['launcher_identity']
+                or spec['plugin_dir'] is not None and spec['plugin_dir'] != observed.plugin):
             raise RelocateError('resume_identity_changed')
         return True
 
@@ -394,8 +470,11 @@ class RelocationHost(LocalHost):
                for process in processes.values()):
             return False
         if not rows:
+            if any(process.pid != shell_pid and env.get('ORCA_TERMINAL_HANDLE') == replacement['handle']
+                   for process, env in session_leaders(processes, self.environment)):
+                return False
             return shell is None or shell.key != (shell_pid, shell_start)
-        if (shell is None or shell.key != (shell_pid, shell_start) or not self._shell_matches(shell, row)
+        if (shell is None or shell.key != (shell_pid, shell_start) or not self._exclusive_shell(row, processes, shell)
                 or shell.foreground != shell.group):
             return False
         reader.query('terminal', 'close', '--terminal', endpoint.handle, '--tab')
@@ -578,6 +657,8 @@ def execute(store, plan_id, host, *, pid):
         store.require(record)
         _checked_actor(record, host, pid, applying=True)
         spec = record['spec']
+        if spec.get('launcher') not in ('wrapped', 'direct') or not spec.get('launcher_identity'):
+            raise RelocateError('launcher_unverified')
         source, target = Path(spec['files']), Path(spec['destination'])
 
         def phase(value):
@@ -686,6 +767,12 @@ def resume(store, plan_id, host, *, pid):
             or list(caller[2]) != replacement['shell']
             or Path.cwd().resolve(strict=True) != Path(spec['target_path'])):
         raise RelocateError('target_unverified')
+    if spec.get('launcher') not in ('wrapped', 'direct'):
+        raise RelocateError('launcher_unverified')
+    launcher, identity = _claude_launcher(host.proc / str(replacement['shell'][0]))
+    if (str(launcher) != spec['argv'][0] or list(identity) != spec.get('launcher_identity')
+            or host.terminal(pid, spec['runtime']) != caller):
+        raise RelocateError('launcher_unverified')
     # Reopen the current approval immediately before starting Claude.
     store.require(store.read(plan_id))
     env = dict(os.environ, CLAUDE_CONFIG_DIR=spec['config'])

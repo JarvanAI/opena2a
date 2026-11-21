@@ -122,7 +122,7 @@ class NativeRelocationTests(unittest.TestCase):
             path.mkdir(parents=True)
         self.config.chmod(0o700)
         self.executable = self.root / 'claude'
-        self.executable.touch()
+        self.executable.touch(mode=0o700)
         self.plugin = str(self.root / 'fixture-plugin')
         project = project_dir(self.config, self.source)
         self.transcript = project / (SID + '.jsonl')
@@ -175,7 +175,7 @@ class NativeRelocationTests(unittest.TestCase):
                   str(group if group is not None else pid), str(shell), str(shell + 5), str(foreground)]
         fields.extend(['0'] * 13 + [str(pid)])
         (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
-        values = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config),
+        values = {'HOME': str(self.root), 'PATH': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config),
                   'ORCA_TERMINAL_HANDLE': row['handle'], 'ORCA_PANE_KEY': row['tabId'] + ':' + row['leafId']}
         if plugin:
             values['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'] = self.plugin
@@ -222,14 +222,151 @@ class NativeRelocationTests(unittest.TestCase):
     def native_executable(self, *, deleted):
         native = self.root / 'claude.exe'
         native.touch(mode=0o700)
-        self.executable.unlink()
-        self.executable.symlink_to(native)
-        exe = self.proc / '101' / 'exe'
+        proc = self.proc / '101'
+        cmdline = proc / 'cmdline'
+        cmdline.write_bytes(cmdline.read_bytes().replace(os.fsencode(self.executable) + b'\0',
+                                                        os.fsencode(native) + b'\0', 1))
+        exe = proc / 'exe'
         exe.unlink()
         exe.symlink_to(native.with_name('claude.exe (deleted)') if deleted else native)
         stat = self.proc / '101' / 'stat'
         stat.write_text(stat.read_text().replace('(claude)', '(claude.exe)'))
         return native
+
+    def wrapped_claude(self, label, source, shell):
+        row = self.runtime.terminal_rows['term_' + label]
+        row['agentIdentity'] = 'claude'
+        row.pop('rootProcessId', None)
+        wrapper, agent = shell + 1, shell + 20
+        self.process(shell, shell, source, 'shell', wrapper, row)
+        self.process(wrapper, shell, source, 'fixture-wrapper', wrapper, row)
+        self.process(agent, agent, source, 'claude', agent, row, parent=1)
+        inner = self.root / 'claude.exe'
+        inner.touch(mode=0o700)
+        proc = self.proc / str(agent)
+        (proc / 'exe').unlink()
+        (proc / 'exe').symlink_to(inner)
+        cmdline = proc / 'cmdline'
+        cmdline.write_bytes(cmdline.read_bytes().replace(os.fsencode(self.executable) + b'\0',
+                                                        os.fsencode(inner) + b'\0', 1))
+        return inner
+
+    def test_wrapped_source_exit_resume_and_target_readiness(self):
+        from shutil import rmtree
+
+        inner = self.wrapped_claude('source', self.source, 100)
+        self.runtime.run_state = self.runtime.registry = None
+        plan, spec = self.plan()
+        self.assertEqual(spec['shell'], [100, 100])
+        self.assertEqual(spec['process'], [120, 120])
+        self.assertEqual(spec['launcher'], 'wrapped')
+        self.assertEqual(spec['argv'], [str(self.executable), '--effort', 'high', '--resume', SID])
+        self.assertEqual(self.runtime.version_commands[-1], str(inner))
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'operator_exit_required')
+        self.assertFalse(self.host.source_exited(spec))
+        rmtree(self.proc / '120')
+        self.assertFalse(self.host.source_exited(spec))
+        self.exit_source()
+        self.assertTrue(self.host.source_exited(spec))
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
+            resume(self.store, plan, self.host, pid=200)
+        self.assertEqual(launch.call_args.args[0], str(self.executable))
+        self.wrapped_claude('replacement', self.target, 200)
+        self.assertTrue(self.host.replacement_ready(spec, self.store.read(plan)['replacement']))
+
+    def test_wrapped_launch_rejects_path_entry_pointing_to_inner_binary(self):
+        inner = self.wrapped_claude('source', self.source, 100)
+        self.executable.unlink()
+        self.executable.hardlink_to(inner)
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_same_tty_claude_under_a_wrapper_is_classified_as_wrapped(self):
+        row = self.runtime.terminal_rows['term_source']
+        self.process(101, 100, self.source, 'fixture-wrapper', 101, row)
+        self.process(102, 100, self.source, 'claude', 101, row, parent=101, group=101)
+        inner = self.root / 'claude.exe'
+        inner.touch(mode=0o700)
+        exe = self.proc / '102' / 'exe'
+        exe.unlink()
+        exe.symlink_to(inner)
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['launcher'], 'wrapped')
+        self.assertEqual(spec['argv'][0], str(self.executable))
+
+    def test_wrapped_claude_checks_children_in_its_own_session(self):
+        self.wrapped_claude('source', self.source, 100)
+        row = self.runtime.terminal_rows['term_source']
+        self.process(121, 120, self.source, 'fixture-mcp', 120, row, parent=120, group=120)
+        fds = self.proc / '121' / 'fd'
+        fds.mkdir()
+        (fds / '0').symlink_to('socket:[1]')
+        with self.assertRaisesRegex(RelocateError, 'session_busy'):
+            self.host.inspect('term_source', 'fixture-target')
+        (fds / '1').symlink_to('pipe:[2]')
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['launcher'], 'wrapped')
+
+    def test_rollback_waits_for_a_detached_claude_after_the_target_tab_disappears(self):
+        from shutil import rmtree
+
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.wrapped_claude('replacement', self.target, 200)
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'restore_binding_or_stop_replacement')
+        del self.runtime.terminal_rows['term_replacement']
+        rmtree(self.proc / '200')
+        rmtree(self.proc / '201')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'restore_binding_or_stop_replacement')
+        self.assertTrue(Path(spec['destination']).is_file())
+        rmtree(self.proc / '220')
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+
+    def test_path_launcher_requires_owned_regular_nonwritable_entry_and_directory(self):
+        self.executable.chmod(0o722)
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.executable.chmod(0o700)
+        self.root.chmod(0o720)
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.root.chmod(0o700)
+        lstat = Path.lstat
+
+        def foreign_entry_owner(path):
+            info = lstat(path)
+            if path == self.executable:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+            return info
+
+        with (patch.object(Path, 'lstat', foreign_entry_owner),
+              self.assertRaisesRegex(RelocateError, 'launcher_unverified')):
+            self.host.inspect('term_source', 'fixture-target')
+        self.native_executable(deleted=False)
+        self.executable.unlink()
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.executable.symlink_to(self.root / 'claude.exe')
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_resume_rejects_legacy_inner_argv_and_later_symlink(self):
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        saved = self.store.read(plan)
+        legacy = {key: value for key, value in spec.items() if key != 'launcher'}
+        legacy['argv'] = [str(self.root / 'claude.exe'), *spec['argv'][1:]]
+        self.store.save(dict(saved, spec=legacy))
+        with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
+            with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+                resume(self.store, plan, self.host, pid=200)
+            self.store.save(saved)
+            self.executable.rename(self.root / 'launcher')
+            self.executable.symlink_to(self.root / 'launcher')
+            with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+                resume(self.store, plan, self.host, pid=200)
+        launch.assert_not_called()
 
     def test_idle_stdio_child_is_allowed_but_active_turns_and_tasks_are_busy(self):
         row = self.runtime.terminal_rows['term_source']
@@ -326,7 +463,7 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(self.runtime.version_commands[-1], str(native))
         self.runtime.version = '2.1.328'
         spec = self.host.inspect('term_source', 'fixture-target')
-        self.assertEqual(spec['argv'][0], str(native))
+        self.assertEqual(spec['argv'][0], str(self.executable))
         native.parent.chmod(0o720)
         with self.assertRaisesRegex(RelocateError, 'claude_executable_unverified'):
             self.host.inspect('term_source', 'fixture-target')
@@ -340,7 +477,10 @@ class NativeRelocationTests(unittest.TestCase):
 
     def test_native_binary_can_be_named_claude_exe(self):
         native = self.native_executable(deleted=False)
-        self.assertEqual(self.host.inspect('term_source', 'fixture-target')['argv'][0], str(native))
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(spec['argv'][0], str(self.executable))
+        self.assertEqual(spec['launcher'], 'direct')
+        self.assertEqual(self.runtime.version_commands[-1], str(native))
 
     def test_rootorc_backup_rechecks_linked_config_and_deleted_binary(self):
         self.linked_config()
@@ -394,7 +534,10 @@ class NativeRelocationTests(unittest.TestCase):
               patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root)}), redirect_stdout(StringIO()) as out):
             self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source', '--to', 'fixture-target',
                                    '--dry-run']), 0)
-        self.assertEqual(json.loads(out.getvalue())['memory'], {'files': 1, 'conflicts': 1})
+        view = json.loads(out.getvalue())
+        self.assertEqual(view['memory'], {'files': 1, 'conflicts': 1})
+        self.assertEqual(view['launcher'], 'direct')
+        self.assertNotIn(str(self.executable), out.getvalue())
         self.assertFalse((self.root / 'session-relocate').exists())
         self.runtime.draft = 'fixture draft'
         with self.assertRaisesRegex(RelocateError, 'session_busy'):

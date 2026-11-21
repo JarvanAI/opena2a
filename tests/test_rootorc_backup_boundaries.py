@@ -301,7 +301,8 @@ class BackupBoundaries(unittest.TestCase):
         reader.runtime_id = 'fixture-runtime'
         endpoint = SimpleNamespace(path=str(self.root), workspace='fixture-worktree', incarnation='fixture-inc')
         host.endpoint = Mock(return_value=({}, endpoint))
-        host.claude = Mock(return_value=(SimpleNamespace(key=(2, 3)), None, self.root, 'fixture-session', None, None))
+        host.claude = Mock(return_value=SimpleNamespace(process=SimpleNamespace(key=(2, 3)),
+                                                      config=self.root, session='fixture-session'))
         identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
         host.registry_identity = Mock(return_value=identity)
         host.target = Mock(return_value=(endpoint.workspace, endpoint.path))

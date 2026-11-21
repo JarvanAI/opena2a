@@ -50,10 +50,14 @@ class Process:
 
 
 @dataclass(frozen=True)
-class Caller:
+class PaneBinding:
     root: Process
     lineage: tuple[Process, ...]
     shell_lineage: tuple[Process, ...] = ()
+
+    @property
+    def shell(self):
+        return self.shell_lineage[0] if self.shell_lineage else self.root
 
 
 def read_process(path):
@@ -95,6 +99,16 @@ def _claims_pane(env, row):
     pane = env.get('ORCA_PANE_KEY') or env.get('ORCA_AGENT_PANE')
     return (_identifier(handle) and _identifier(tab) and _identifier(leaf)
             and pane == f'{tab}:{leaf}' and env.get('ORCA_TERMINAL_HANDLE') == handle)
+
+
+def session_leaders(processes, environment):
+    for process in processes.values():
+        if process.pid != process.session or not process.tty:
+            continue
+        try:
+            yield process, environment(process)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
 
 
 def _process_present(processes, key):
@@ -277,7 +291,7 @@ class LocalHost:
         if shell.pid != shell.session or not shell.tty:
             return False
         return (_claims_pane(self.environment(shell), row)
-                and row.get('rootProcessId', shell.pid) == shell.pid)
+                and row.get('rootProcessId') in (None, shell.pid))
 
     def _terminals(self, reader):
         result = reader.query('terminal', 'list', '--limit', '1000')
@@ -384,12 +398,7 @@ class LocalHost:
             codes.add('accounts_changed')
         return Census(reader.runtime_id, revision, tuple(panes), tuple(sorted(codes)))
 
-    def _caller(self, pid, runtime):
-        reader = self.reader(runtime)
-        if reader.runtime_id != runtime:
-            return None
-        terminals = self._terminals(reader)
-        processes = self.processes()
+    def _pane_binding(self, pid, processes, terminals):
         chain = _parent_chain(processes.get(pid), processes)
         if not chain:
             return None
@@ -413,15 +422,8 @@ class LocalHost:
             return None
 
         # A wrapper can launch the Agent on its own pty outside the Orca shell's lineage.
-        peers = []
-        for process in processes.values():
-            if process == root or process.pid != process.session or not process.tty:
-                continue
-            try:
-                if _claims_pane(environment(process), row):
-                    peers.append(process)
-            except (FileNotFoundError, ProcessLookupError):
-                continue
+        peers = [process for process, env in session_leaders(processes, environment)
+                 if process != root and _claims_pane(env, row)]
         if len(peers) > 1:
             return None
         shell = peers[0] if peers else root
@@ -432,16 +434,27 @@ class LocalHost:
                     or any(environment(parent).get('ORCA_TERMINAL_HANDLE') for parent in shell_lineage[1:])):
                 return None
 
-        detail, endpoint = self._verify_pane(reader, row)
-        if any(item.get('rootProcessId') not in (None, shell.pid) for item in (row, detail)):
+        if row.get('rootProcessId') not in (None, shell.pid):
             return None
-        caller = Caller(root, chain, shell_lineage)
-        if self._caller_unchanged(caller):
+        return row, PaneBinding(root, chain, shell_lineage)
+
+    def _caller(self, pid, runtime):
+        reader = self.reader(runtime)
+        if reader.runtime_id != runtime:
+            return None
+        terminals = self._terminals(reader)
+        bound = self._pane_binding(pid, self.processes(), terminals)
+        if bound is None:
+            return None
+        row, caller = bound
+        detail, endpoint = self._verify_pane(reader, row)
+        if (detail.get('rootProcessId') in (None, caller.shell.pid)
+                and self._pane_binding_unchanged(caller)):
             return reader, endpoint, caller
         return None
 
-    def _caller_unchanged(self, caller):
-        for observed in caller.lineage + caller.shell_lineage:
+    def _pane_binding_unchanged(self, binding):
+        for observed in binding.lineage + binding.shell_lineage:
             current = read_process(self.proc / str(observed.pid))
             if (current.key, current.parent, current.session, current.tty) != (
                 observed.key, observed.parent, observed.session, observed.tty,
@@ -477,7 +490,7 @@ class LocalHost:
             if codes or not owners or any(owner.endpoint != endpoint for owner in owners.values()):
                 return None
             identities = {owner.canonical for owner in owners.values()}
-            if len(identities) == 1 and self._caller_unchanged(caller):
+            if len(identities) == 1 and self._pane_binding_unchanged(caller):
                 return identities.pop(), endpoint.handle, endpoint.incarnation, caller.root.key
         except (OSError, ValueError, CommandError):
             return None
