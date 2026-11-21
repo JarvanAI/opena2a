@@ -42,6 +42,7 @@ class FakeRuntime:
         self.version_commands = []
         self.draft = ''
         self.tail = ['❯']
+        self.limited = False
         self.provider = 'structured'
         self.launch_unknown = False
         self.verify_transfer = True
@@ -57,7 +58,7 @@ class FakeRuntime:
             return {'terminal': self.terminal_rows[more[1]]}
         if (area, operation) == ('terminal', 'read'):
             screen = {'handle': more[1], 'source': 'screen', 'status': 'running',
-                      'truncated': False, 'tail': self.tail}
+                      'truncated': False, 'limited': self.limited, 'tail': self.tail}
             if self.draft is not None:
                 screen['draft'] = self.draft
             return {'terminal': screen}
@@ -804,6 +805,50 @@ class NativeRelocationTests(unittest.TestCase):
             execute(self.store, plan, self.host, pid=301)
         self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
         self.assertEqual(self.runtime.writes, [])
+
+    def test_replacement_screen_detects_setup_before_claude_registers_a_session(self):
+        plan, spec = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        replacement = self.store.read(plan)['replacement']
+        self.runtime.terminal_rows[replacement['handle']]['waitingOnHuman'] = True
+        self.runtime.limited = True
+        self.runtime.writes.clear()
+        for prompt in (
+            'Choose the text style that looks best with your terminal',
+            'Select a color theme',
+            'Claude Code onboarding',
+            'Select login method',
+            '/login',
+            'Do you trust the files in this folder?',
+            '❯ 1. Yes, I trust this folder',
+            f'Error: No conversation found with session ID: {SID}',
+        ):
+            with self.subTest(prompt=prompt):
+                self.runtime.tail = [prompt, *([''] * 12)]
+                with self.assertRaisesRegex(RelocateError, 'replacement_onboarding'):
+                    self.host.replacement_ready(spec, replacement)
+        self.assertEqual(self.runtime.writes, [])
+
+    def test_onboarding_blocks_further_apply_and_status_recommends_rollback(self):
+        plan, _ = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        self.runtime.tail = ['Select login method']
+        self.runtime.writes.clear()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'replacement_onboarding')
+        self.runtime.tail = ['❯']
+        with (patch('opena2a.cli_session.OperationPlans', return_value=self.store),
+              patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+              patch('opena2a.cli_session.os.getpid', return_value=301)):
+            for action in ('--apply', '--status'):
+                with redirect_stdout(StringIO()) as output:
+                    self.assertEqual(main(['session', 'relocate', action, plan]), 0)
+                view = json.loads(output.getvalue())
+                self.assertEqual(view['code'], 'replacement_onboarding')
+                self.assertEqual(view['recommended_action'], 'rollback')
+        self.assertEqual(self.runtime.writes, [])
+        self.assertIn('term_source', self.runtime.terminal_rows)
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+        self.assertTrue(self.transcript.is_file())
 
     def test_unregistered_exit_requires_operator_and_then_continues(self):
         self.runtime.run_state = self.runtime.registry = None

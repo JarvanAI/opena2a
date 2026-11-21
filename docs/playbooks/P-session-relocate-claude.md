@@ -18,6 +18,7 @@
 3. **核验原 shell 的入口并记下启动参数。** 按 D46 取原 Orca shell 的 PATH 中首个 `claude`，解析至最终目标。链接链最多 40 级，遇到环或无法核验的入口时停止。链接、目标及经过的目录应归当前用户或 root 所有。目标应为当前用户可执行的普通文件。目录和目标不得有 other 写权限，sticky 目录可例外。包装入口必须与内层 Claude 可执行文件不同。
    - 组或 ACL 的有效写权限可以通过。以 `launcher_shared_write: true` 提醒批准人，省略路径和用户名。
    - 在私有计划中记录每个链接的 `lstat` 设备、inode、修改时间、大小和链接目标原文，以及最终文件的设备、inode、修改时间、大小和权限位。记录模型、effort、权限参数与 tab 标题。
+   - 在私有计划中记下源 Claude 进程是否设置了 `HOME`、`CLAUDE_CONFIG_DIR` 和 `ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR`，以及它们的原始值。对外只用 `config_env` 报告 `inherited` 或 `explicit`。
 4. **核对旧 tab 只有一个 pane**：`orca terminal list --environment <env> --worktree id:<old_wt> --include-visual-layouts --json`。有分屏的话，第 6 步不能按 tab 关。
 5. **核对身份与编排绑定**：
    - 查 A-O Registry 有没有登记这个终端，登记了的话搬完要重新绑定；
@@ -42,6 +43,7 @@
 5. **新建 tab 并恢复**：
 
    启动前按同一规则核验目标 shell 的 PATH 入口，逐项比对已批准的链接链和目标文件记录。有变化时停止启动并按失败流程处理。自动恢复遇到这种情况时报告 `launcher_changed`。
+   恢复时使用源 Claude 进程的环境原值，移除源进程未设置的变量。源进程没有设置 `CLAUDE_CONFIG_DIR` 时，恢复时也保持未设置，即使目标 shell 设置了该变量。按原值核验实际配置根与计划一致后再启动。
 
    ```sh
    orca terminal create --environment <env> --worktree id:<new_wt> \
@@ -49,13 +51,8 @@
      --command "<已核验的 Claude 入口> <原权限参数> --effort <原 effort> --resume <sid>" --json
    ```
 
-   Orca 会自动注入 agent-view 插件参数，不用手动拼。
-6. **处理信任提示**：`orca terminal wait --environment <env> --terminal <new> --for tui-idle --timeout-ms 15000 --json`。如果返回 `blockedReason: "agent-trust-workspace"`：
-   - **默认高亮的是 `No, exit`，直接回车会退出。**
-   - 先**不带** `--enter` 发下箭头：`--text $'\x1b[B'`。带 `--enter` 会走 bracketed paste，转义字节就失效了。
-   - 读屏，确认光标在 `Yes, I trust this folder`。
-   - 再**不带** `--enter` 发 `--text $'\r'`。
-   - 再等一次 `tui-idle`。大会话渲染要多等几秒，再读一次屏。
+   启动时保留源会话的插件环境与参数。
+6. **检查首次使用界面。** 用 `orca terminal wait --environment <env> --terminal <new> --for tui-idle --timeout-ms 15000 --json` 等待，再读屏。替换终端出现主题选择、首次使用、登录、项目信任或找不到会话的提示时，停止迁移并按失败流程回滚。保留现场，勿向提示界面输入内容。
 
 ## 3. 事后验证（全部通过才关旧 tab）
 
@@ -71,7 +68,7 @@
 
 1. 关闭新 tab，确认没有新的 Claude 进程占用 `<sid>`；
 2. 把 JSONL 原样移回 `~/.claude/projects/<old_slug>/`（或用备份恢复）；
-3. 在仍然保留的旧 tab 里，按 D46 重新核验原 shell PATH 中的 Claude 入口，并与已批准记录逐项比对。入口变化时先核验当前入口并重新取得启动批准。用核验通过的入口、原参数和 `--resume <sid>` 恢复原会话。
+3. 在仍然保留的旧 tab 里，按 D46 重新核验原 shell PATH 中的 Claude 入口，并与已批准记录逐项比对。入口变化时先核验当前入口并重新取得启动批准。按步骤 5 核验配置根，用核验通过的入口、源进程的原始配置环境、原参数和 `--resume <sid>` 恢复原会话。
 4. 把失败的步骤和屏幕内容报给 rootorc，不猜着重试。
 
 ## 5. 顺带的发现

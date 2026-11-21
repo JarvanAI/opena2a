@@ -21,6 +21,15 @@ from .agy_switch_host import LocalHost, Process, session_leaders
 
 _VERSION = re.compile(r'\b(\d+\.\d+\.\d+)\b')
 _CLAUDE_ENV = ('HOME', 'CLAUDE_CONFIG_DIR', 'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR')
+_CLAUDE_SETUP_PROMPTS = tuple(re.compile(pattern, re.I) for pattern in (
+    r'^\W*(?:choose|select)\b.*\b(?:theme|text style)\b',
+    r'^\W*(?:welcome to )?(?:claude code )?onboarding\b',
+    r'^\W*(?:select (?:(?:a|your) )?login method|login required|(?:sign|log) in to claude)\b',
+    r'^\W*(?:not logged in\b.*|please (?:run|use) )?/login\b',
+    r'^\W*(?:\d+\.\s*)?(?:workspace trust|(?:yes, i )?trust this (?:folder|workspace))\b',
+    r'^\W*is this a project you created or one you trust\?',
+    r'^\W*(?:error:\s*)?(?:no conversation found|(?:could not|cannot) find (?:the |a )?conversation)\b',
+))
 
 
 class RelocateError(ValueError):
@@ -312,17 +321,25 @@ class RelocationHost(LocalHost):
         return ClaudeSession(process, shell, config, env, session_id, executable, launcher_kind,
                              launcher_identity, launcher_shared_write, command, used_plugin)
 
-    def idle(self, reader, endpoint):
-        if not endpoint.writable or endpoint.waiting is not False:
+    def idle(self, reader, endpoint, *, check_onboarding=False):
+        can_resume = endpoint.writable and endpoint.waiting is False
+        if not can_resume and not check_onboarding:
             raise RelocateError('session_busy')
         screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
                                        '--screen', '--limit', '80').get('terminal'))
         tail = screen.get('tail')
         draft = screen.get('draft')
         if (screen.get('source') != 'screen' or screen.get('handle') != endpoint.handle
-                or screen.get('status') != 'running' or screen.get('truncated') is not False
-                or screen.get('limited') is True or draft not in (None, '') or not isinstance(tail, list)
-                or any(not isinstance(line, str) for line in tail)
+                or screen.get('status') != 'running' or not isinstance(tail, list)
+                or any(not isinstance(line, str) for line in tail)):
+            raise RelocateError('session_busy')
+        if check_onboarding:
+            markers = match_screen('claude', tail, waiting=True)
+            if ('trust_wait' in markers or 'authentication_failed' in markers
+                    or any(pattern.search(line) for pattern in _CLAUDE_SETUP_PROMPTS for line in tail)):
+                raise RelocateError('replacement_onboarding')
+        if (not can_resume or screen.get('truncated') is not False
+                or screen.get('limited') is True or draft not in (None, '')
                 or match_screen('claude', tail[-8:], waiting=True)
                 or not any(line.strip() == '❯' for line in tail[-8:])
                 or any(re.search(r'background task|\[Pasted text|esc to interrupt', line, re.I)
@@ -474,8 +491,8 @@ class RelocationHost(LocalHost):
         reader = self.reader(spec['runtime'])
         row, endpoint = self._replacement_endpoint(reader, spec, replacement)
         try:
+            self.idle(reader, endpoint, check_onboarding=True)
             observed = self.claude(row, endpoint)
-            self.idle(reader, endpoint)
         except RelocateError as error:
             if str(error) in ('claude_process_unverified', 'claude_session_unverified', 'session_busy'):
                 return False
@@ -749,6 +766,8 @@ def execute(store, plan_id, host, *, pid):
             return record['phase']
         store.require(record)
         _checked_actor(record, host, pid, applying=True)
+        if record['phase'] == 'replacement_onboarding':
+            return record['phase']
         spec = record['spec']
         _require_launcher_pin(spec)
         _approved_config_env(spec)
@@ -760,6 +779,15 @@ def execute(store, plan_id, host, *, pid):
 
         def request(step):
             return str(uuid5(NAMESPACE_OID, f'{plan_id}:{step}'))
+
+        def replacement_blocker():
+            try:
+                return None if host.replacement_ready(spec, record['replacement']) else 'waiting_for_resume'
+            except RelocateError as error:
+                if str(error) != 'replacement_onboarding':
+                    raise
+                phase('replacement_onboarding')
+                return record['phase']
 
         if record['phase'] == 'planned':
             try:
@@ -801,8 +829,8 @@ def execute(store, plan_id, host, *, pid):
         if record['phase'] == 'launch_pending':
             return 'launch_result_unknown'
         if record['phase'] in ('launched', 'rebind_pending'):
-            if not host.replacement_ready(spec, record['replacement']):
-                return 'waiting_for_resume'
+            if blocker := replacement_blocker():
+                return blocker
             store.require(record)
             phase('rebind_pending')
             if not host.rebind(spec, record['replacement'], request('bind'), pid=pid):
@@ -810,8 +838,8 @@ def execute(store, plan_id, host, *, pid):
             phase('close_pending')
         if record['phase'] == 'close_pending':
             store.require(record)
-            if not host.replacement_ready(spec, record['replacement']):
-                return 'waiting_for_resume'
+            if blocker := replacement_blocker():
+                return blocker
             if not host.bindings_verified(spec, record['replacement']):
                 raise RelocateError('binding_changed')
             host.close_source(spec)

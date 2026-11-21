@@ -80,6 +80,8 @@ def main(argv=None):
                                      human=args.approved_by == 'human', asked_at=args.asked_at,
                                      revoke=args.revoke is not None)
             view = dict(code='revoked' if args.revoke else 'approved', plan_id=record['id'])
+        if view['code'] == 'replacement_onboarding':
+            view['recommended_action'] = 'rollback'
         print(json.dumps(view))
         return 0
     except (PlanError, RelocateError, RelocationError, PlaybookError, DaemonError, SwitchError, CoordinationError) as error:
