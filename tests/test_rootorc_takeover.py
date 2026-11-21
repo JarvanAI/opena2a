@@ -442,3 +442,12 @@ class TakeoverTests(unittest.TestCase):
         expected.mkdir(parents=True)
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(expected).encode())
         self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
+
+    def test_codex_takeover_caller_can_run_without_a_tty(self):
+        tool = self.proc / '202' / 'stat'
+        tool.write_text(tool.read_text().replace('201 202 200 205 202', '201 202 202 0 -1'))
+        record = self.store.read(self.plan)
+        self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
+        tool.write_text(tool.read_text().replace('201 202 202 0 -1', '200 202 202 0 -1'))
+        with self.assertRaisesRegex(PlanError, 'backup_start_unverified'):
+            self.host.backup_caller(record, 202)

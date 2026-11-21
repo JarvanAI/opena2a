@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass
 from contextlib import closing, contextmanager
+from functools import cache
 from hashlib import sha256
 import json
 import os
@@ -48,6 +49,13 @@ class Process:
         return self.pid, self.start
 
 
+@dataclass(frozen=True)
+class Caller:
+    root: Process
+    lineage: tuple[Process, ...]
+    shell_lineage: tuple[Process, ...] = ()
+
+
 def read_process(path):
     lead, _, rest = (path / 'stat').read_text(errors='surrogateescape').rpartition(') ')
     pid, _, name = lead.partition(' (')
@@ -56,6 +64,7 @@ def read_process(path):
 
 
 def process_chain(process, processes):
+    """Find the controlling shell for operations that require foreground tty evidence."""
     chain = []
     tty, session = process.tty, process.session
     while process and process.tty == tty and tty and process.session == session:
@@ -66,6 +75,26 @@ def process_chain(process, processes):
             return tuple(chain)
         process = processes.get(process.parent)
     return ()
+
+
+def _parent_chain(process, processes):
+    """Walk the same-user process snapshot across tty and session boundaries."""
+    chain = []
+    seen = set()
+    while process is not None:
+        if process.pid in seen or (chain and process.start > chain[-1].start):
+            return ()
+        chain.append(process)
+        seen.add(process.pid)
+        process = processes.get(process.parent)
+    return tuple(chain)
+
+
+def _claims_pane(env, row):
+    handle, tab, leaf = row.get('handle'), row.get('tabId'), row.get('leafId')
+    pane = env.get('ORCA_PANE_KEY') or env.get('ORCA_AGENT_PANE')
+    return (_identifier(handle) and _identifier(tab) and _identifier(leaf)
+            and pane == f'{tab}:{leaf}' and env.get('ORCA_TERMINAL_HANDLE') == handle)
 
 
 def _process_present(processes, key):
@@ -247,10 +276,7 @@ class LocalHost:
     def _shell_matches(self, shell, row):
         if shell.pid != shell.session or not shell.tty:
             return False
-        env = self.environment(shell)
-        pane = env.get('ORCA_PANE_KEY') or env.get('ORCA_AGENT_PANE')
-        return (pane == f"{row.get('tabId')}:{row.get('leafId')}"
-                and env.get('ORCA_TERMINAL_HANDLE') == row.get('handle')
+        return (_claims_pane(self.environment(shell), row)
                 and row.get('rootProcessId', shell.pid) == shell.pid)
 
     def _terminals(self, reader):
@@ -362,35 +388,73 @@ class LocalHost:
         reader = self.reader(runtime)
         if reader.runtime_id != runtime:
             return None
+        terminals = self._terminals(reader)
         processes = self.processes()
-        caller = processes.get(pid)
-        chain = process_chain(caller, processes) if caller else ()
+        chain = _parent_chain(processes.get(pid), processes)
         if not chain:
             return None
-        matches = [row for row in self._terminals(reader) if self._shell_matches(chain[-1], row)]
+
+        environment = cache(self.environment)
+        for root in chain:
+            if root.pid != root.session or not root.tty:
+                continue
+            matches = [row for row in terminals if _claims_pane(environment(root), row)]
+            if matches:
+                break
+        else:
+            return None
         if len(matches) != 1:
             return None
-        row, endpoint = self._verify_pane(reader, matches[0])
-        controlling_shells = []
-        for process in processes.values():
-            try:
-                if self._shell_matches(process, row):
-                    controlling_shells.append(process.key)
-            except FileNotFoundError:
-                continue
-        if controlling_shells != [chain[-1].key]:
+        row = matches[0]
+        handle = row['handle']
+        if (sum(item.get('handle') == handle for item in terminals) != 1
+                or any(environment(process).get('ORCA_TERMINAL_HANDLE') not in (None, '', handle)
+                       for process in chain)):
             return None
-        # The terminal's controlling shell and the kernel-identified caller must
-        # be in the same session. A CLI-supplied handle or PID has no authority.
-        return reader, endpoint, chain[-1].key, caller.key
+
+        # A wrapper can launch the Agent on its own pty outside the Orca shell's lineage.
+        peers = []
+        for process in processes.values():
+            if process == root or process.pid != process.session or not process.tty:
+                continue
+            try:
+                if _claims_pane(environment(process), row):
+                    peers.append(process)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        if len(peers) > 1:
+            return None
+        shell = peers[0] if peers else root
+        shell_lineage = ()
+        if peers:
+            shell_lineage = _parent_chain(shell, processes)
+            if (not shell_lineage or shell in chain or root.start < shell.start
+                    or any(environment(parent).get('ORCA_TERMINAL_HANDLE') for parent in shell_lineage[1:])):
+                return None
+
+        detail, endpoint = self._verify_pane(reader, row)
+        if any(item.get('rootProcessId') not in (None, shell.pid) for item in (row, detail)):
+            return None
+        caller = Caller(root, chain, shell_lineage)
+        if self._caller_unchanged(caller):
+            return reader, endpoint, caller
+        return None
+
+    def _caller_unchanged(self, caller):
+        for observed in caller.lineage + caller.shell_lineage:
+            current = read_process(self.proc / str(observed.pid))
+            if (current.key, current.parent, current.session, current.tty) != (
+                observed.key, observed.parent, observed.session, observed.tty,
+            ):
+                return False
+        return True
 
     def terminal(self, pid, runtime):
         try:
-            caller = self._caller(pid, runtime)
-            if caller is not None:
-                _, endpoint, shell, key = caller
-                if read_process(self.proc / str(pid)).key == key:
-                    return endpoint.handle, endpoint.incarnation, shell
+            binding = self._caller(pid, runtime)
+            if binding is not None:
+                _, endpoint, caller = binding
+                return endpoint.handle, endpoint.incarnation, caller.root.key
         except (OSError, ValueError, CommandError):
             return None
         return None
@@ -399,10 +463,10 @@ class LocalHost:
         if self.config.directory is None:
             return None
         try:
-            caller = self._caller(pid, runtime)
-            if caller is None:
+            binding = self._caller(pid, runtime)
+            if binding is None:
                 return None
-            reader, endpoint, shell, key = caller
+            reader, endpoint, caller = binding
             runs = _runs(reader)
             if not any(run.get('coordinator_handle') == endpoint.handle for run in runs.values()):
                 return None
@@ -413,8 +477,8 @@ class LocalHost:
             if codes or not owners or any(owner.endpoint != endpoint for owner in owners.values()):
                 return None
             identities = {owner.canonical for owner in owners.values()}
-            if len(identities) == 1 and read_process(self.proc / str(pid)).key == key:
-                return identities.pop(), endpoint.handle, endpoint.incarnation, shell
+            if len(identities) == 1 and self._caller_unchanged(caller):
+                return identities.pop(), endpoint.handle, endpoint.incarnation, caller.root.key
         except (OSError, ValueError, CommandError):
             return None
         return None
