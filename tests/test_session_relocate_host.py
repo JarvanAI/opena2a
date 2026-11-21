@@ -5,6 +5,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import stat
+from struct import pack
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -323,31 +325,135 @@ class NativeRelocationTests(unittest.TestCase):
         rmtree(self.proc / '220')
         self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
 
-    def test_path_launcher_requires_owned_regular_nonwritable_entry_and_directory(self):
+    def test_path_launcher_rejects_other_writes_on_the_file_or_any_ancestor(self):
         self.executable.chmod(0o722)
         with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
             self.host.inspect('term_source', 'fixture-target')
         self.executable.chmod(0o700)
-        self.root.chmod(0o720)
+        self.root.chmod(0o702)
         with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
             self.host.inspect('term_source', 'fixture-target')
         self.root.chmod(0o700)
+        self.native_executable(deleted=False)
+        target = self.linked_launcher()
+        target.parent.parent.chmod(0o777)
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        target.parent.parent.chmod(0o1777)
+        self.host.inspect('term_source', 'fixture-target')
+
+    def linked_launcher(self):
+        directory = self.root / 'shared-root' / 'wrappers'
+        directory.mkdir(parents=True)
+        target = directory / 'fixture-launcher'
+        self.executable.rename(target)
+        self.executable.symlink_to(target.relative_to(self.root))
+        return target
+
+    def test_path_launcher_accepts_a_symlink_into_a_group_and_acl_writable_directory(self):
+        self.wrapped_claude('source', self.source, 100)
+        target = self.linked_launcher()
+        target.parent.parent.chmod(0o755)
+        target.parent.chmod(0o775)
+
+        def set_acl(named_permissions):
+            acl = pack('<I', 2) + b''.join(pack('<HHI', tag, perm, who) for tag, perm, who in (
+                (1, 7, 0xffffffff), (2, named_permissions, os.getuid() + 1), (4, 5, 0xffffffff),
+                (16, 7, 0xffffffff), (32, 5, 0xffffffff),
+            ))
+            os.setxattr(target.parent, 'system.posix_acl_access', acl)
+
+        set_acl(7)
         lstat = Path.lstat
 
-        def foreign_entry_owner(path):
+        def private_ancestor(path):
             info = lstat(path)
-            if path == self.executable:
-                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+            if path in self.root.parents:
+                return SimpleNamespace(st_uid=info.st_uid, st_mode=info.st_mode & ~stat.S_IWGRP)
             return info
 
-        with (patch.object(Path, 'lstat', foreign_entry_owner),
-              self.assertRaisesRegex(RelocateError, 'launcher_unverified')):
-            self.host.inspect('term_source', 'fixture-target')
+        with patch.object(Path, 'lstat', private_ancestor):
+            spec = self.host.inspect('term_source', 'fixture-target')
+            set_acl(5)
+            self.assertIs(self.host.inspect('term_source', 'fixture-target')['launcher_shared_write'], False)
+        self.assertEqual(spec['launcher'], 'wrapped')
+        self.assertIs(spec['launcher_shared_write'], True)
+        self.assertEqual(spec['argv'][0], str(self.executable))
+        self.assertEqual(spec['launcher_identity']['links'][0]['destination'], os.readlink(self.executable))
+        self.assertEqual(spec['launcher_identity']['target']['path'], str(target))
+
+    def test_launcher_warning_is_visible_in_plan_preview_and_status_without_identity(self):
+        self.wrapped_claude('source', self.source, 100)
+        target = self.linked_launcher()
+        target.parent.chmod(0o775)
+        args = ['session', 'relocate']
+        with (patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+              patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root)})):
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main([*args, '--terminal', 'term_source', '--to', 'fixture-target']), 0)
+            pending = json.loads(output.getvalue())
+            self.assertEqual(pending['code'], 'awaiting_approval')
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main([*args, '--status', pending['plan_id']]), 0)
+            status = json.loads(output.getvalue())
+        for view in (pending, status):
+            self.assertIs(view['launcher_shared_write'], True)
+            self.assertNotIn('launcher_identity', view)
+            self.assertNotIn(str(target), json.dumps(view))
+
+    def test_path_launcher_rejects_foreign_owners_of_links_and_targets(self):
         self.native_executable(deleted=False)
+        target = self.linked_launcher()
+        lstat = Path.lstat
+        for foreign in (self.executable, target):
+            with self.subTest(foreign=foreign.name):
+                def foreign_entry_owner(path):
+                    info = lstat(path)
+                    if path == foreign:
+                        return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+                    return info
+
+                with (patch.object(Path, 'lstat', foreign_entry_owner),
+                      self.assertRaisesRegex(RelocateError, 'launcher_unverified')):
+                    self.host.inspect('term_source', 'fixture-target')
+
+    def test_path_launcher_requires_a_present_executable_target(self):
+        self.native_executable(deleted=False)
+        self.executable.chmod(0o600)
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
         self.executable.unlink()
         with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
             self.host.inspect('term_source', 'fixture-target')
-        self.executable.symlink_to(self.root / 'claude.exe')
+        self.executable.symlink_to('missing-launcher')
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+
+    def test_path_launcher_pins_directory_links_and_enforces_linux_link_limit(self):
+        self.native_executable(deleted=False)
+        final = self.root / 'fixture-launcher'
+        self.executable.rename(final)
+        names = [self.executable, *(self.root / f'link-{index}' for index in range(1, 40))]
+        for link, target in zip(names, [*names[1:], final]):
+            link.symlink_to(target.name)
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(len(spec['launcher_identity']['links']), 40)
+
+        alias = self.root / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        environ = self.proc / '100' / 'environ'
+        environ.write_bytes(environ.read_bytes().replace(os.fsencode(f'PATH={self.root}\0'),
+                                                         os.fsencode(f'PATH={alias}\0')))
+        with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            self.host.inspect('term_source', 'fixture-target')
+        self.executable.unlink()
+        self.executable.symlink_to(names[2].name)
+        spec = self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(len(spec['launcher_identity']['links']), 40)
+        self.assertEqual(spec['launcher_identity']['links'][0]['path'], str(alias))
+
+        names[-1].unlink()
+        names[-1].symlink_to(self.executable.name)
         with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
             self.host.inspect('term_source', 'fixture-target')
 
@@ -361,12 +467,59 @@ class NativeRelocationTests(unittest.TestCase):
         with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
             with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
                 resume(self.store, plan, self.host, pid=200)
+            self.store.save(dict(saved, spec=dict(spec, launcher_identity=[1, 2, 3, 4])))
+            with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+                resume(self.store, plan, self.host, pid=200)
             self.store.save(saved)
             self.executable.rename(self.root / 'launcher')
             self.executable.symlink_to(self.root / 'launcher')
-            with self.assertRaisesRegex(RelocateError, 'launcher_unverified'):
+            with self.assertRaisesRegex(RelocateError, 'launcher_changed'):
                 resume(self.store, plan, self.host, pid=200)
         launch.assert_not_called()
+
+    def test_resume_rechecks_the_approved_link_chain_and_target_metadata(self):
+        self.wrapped_claude('source', self.source, 100)
+        target = self.linked_launcher()
+        self.runtime.registry = self.runtime.run_state = None
+        plan, _ = self.plan()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'operator_exit_required')
+        (self.proc / '120' / 'stat').unlink()
+        self.exit_source()
+        self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+        with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
+            resume(self.store, plan, self.host, pid=200)
+            self.assertEqual(launch.call_args.args[0], str(self.executable))
+            launch.reset_mock()
+
+            original = target.stat()
+            os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns + 1000000))
+            with self.assertRaisesRegex(RelocateError, 'launcher_changed'):
+                resume(self.store, plan, self.host, pid=200)
+            os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+            target.chmod(0o755)
+            with self.assertRaisesRegex(RelocateError, 'launcher_changed'):
+                resume(self.store, plan, self.host, pid=200)
+            target.chmod(0o700)
+
+            alternative = target.with_name('alternate-launcher')
+            alternative.hardlink_to(target)
+            self.executable.unlink()
+            self.executable.symlink_to(alternative)
+            with self.assertRaisesRegex(RelocateError, 'launcher_changed'):
+                resume(self.store, plan, self.host, pid=200)
+        launch.assert_not_called()
+        self.assertEqual(rollback(self.store, plan, self.host, pid=301), 'rolled_back')
+
+    def test_apply_rejects_a_launcher_with_a_new_inode_before_exit(self):
+        plan, _ = self.plan()
+        original = self.executable.stat()
+        self.executable.rename(self.root / 'old-launcher')
+        self.executable.touch(mode=0o700)
+        os.utime(self.executable, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with self.assertRaisesRegex(RelocateError, 'launcher_changed'):
+            execute(self.store, plan, self.host, pid=301)
+        self.assertEqual(self.runtime.writes, [])
 
     def test_idle_stdio_child_is_allowed_but_active_turns_and_tasks_are_busy(self):
         row = self.runtime.terminal_rows['term_source']

@@ -15,7 +15,9 @@
    - `orca terminal read --environment <env> --terminal <old> --screen --json`：屏幕停在空闲提示符，没有正在运行的工具调用；
    - `~/.claude/sessions/<pid>.json` 里 `status` 为 `idle`；
    - 会话没有挂着后台任务。有的话等它结束，否则不搬。
-3. **核验原 shell 的入口并记下启动参数。** 按 D45 从原 Orca shell 的 PATH 查找 `claude`，确认它是当前用户所有的普通可执行文件，文件和所在目录都不允许组或其他用户写入。入口是符号链接或无法核验时停止。记录模型、effort、权限参数与 tab 标题，恢复时使用已核验入口和原参数。
+3. **核验原 shell 的入口并记下启动参数。** 按 D46 取原 Orca shell 的 PATH 中首个 `claude`，解析至最终目标。链接链最多 40 级，遇到环或无法核验的入口时停止。链接、目标及经过的目录应归当前用户或 root 所有。目标应为当前用户可执行的普通文件。目录和目标不得有 other 写权限，sticky 目录可例外。包装入口必须与内层 Claude 可执行文件不同。
+   - 组或 ACL 的有效写权限可以通过。以 `launcher_shared_write: true` 提醒批准人，省略路径和用户名。
+   - 在私有计划中记录每个链接的 `lstat` 设备、inode、修改时间、大小和链接目标原文，以及最终文件的设备、inode、修改时间、大小和权限位。记录模型、effort、权限参数与 tab 标题。
 4. **核对旧 tab 只有一个 pane**：`orca terminal list --environment <env> --worktree id:<old_wt> --include-visual-layouts --json`。有分屏的话，第 6 步不能按 tab 关。
 5. **核对身份与编排绑定**：
    - 查 A-O Registry 有没有登记这个终端，登记了的话搬完要重新绑定；
@@ -38,6 +40,8 @@
    - 不用改 JSONL 里旧的 `cwd` 字段，恢复后会自动用新进程的目录。
 4. **合并项目记忆**：把 `<old_slug>/memory/` 里目标没有的文件复制过去，同名文件不覆盖、列出来交给 rootorc 处理；`MEMORY.md` 的索引行按需合并。如果搬迁前写过"新会话接手"之类的记忆，改成"同一会话搬迁"。
 5. **新建 tab 并恢复**：
+
+   启动前按同一规则核验目标 shell 的 PATH 入口，逐项比对已批准的链接链和目标文件记录。有变化时停止启动并按失败流程处理。自动恢复遇到这种情况时报告 `launcher_changed`。
 
    ```sh
    orca terminal create --environment <env> --worktree id:<new_wt> \
@@ -67,7 +71,7 @@
 
 1. 关闭新 tab，确认没有新的 Claude 进程占用 `<sid>`；
 2. 把 JSONL 原样移回 `~/.claude/projects/<old_slug>/`（或用备份恢复）；
-3. 在仍然保留的旧 tab 里，重新核验原 shell PATH 中的 Claude 入口，再用这个入口、原参数和 `--resume <sid>` 恢复原会话；
+3. 在仍然保留的旧 tab 里，按 D46 重新核验原 shell PATH 中的 Claude 入口，并与已批准记录逐项比对。入口变化时先核验当前入口并重新取得启动批准。用核验通过的入口、原参数和 `--resume <sid>` 恢复原会话。
 4. 把失败的步骤和屏幕内容报给 rootorc，不猜着重试。
 
 ## 5. 顺带的发现

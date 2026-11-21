@@ -18,10 +18,14 @@ class RelocatePlanTests(unittest.TestCase):
         with (TemporaryDirectory() as tmp, StringIO() as output, redirect_stdout(output),
               patch.dict('os.environ', {'OPENA2A_DATA_DIR': tmp}),
               patch('opena2a.cli_session.RelocationHost') as host):
-            host.return_value.inspect.return_value = {'runtime': 'fixture-runtime', 'launcher': 'direct'}
+            host.return_value.inspect.return_value = dict(runtime='fixture-runtime', launcher='wrapped',
+                                                         launcher_shared_write=True)
             args = ['session', 'relocate', '--terminal', 'term_fixture', '--to', 'fixture-target']
             self.assertEqual(main([*args, '--dry-run']), 0)
-            self.assertEqual(json.loads(output.getvalue())['code'], 'preview')
+            view = json.loads(output.getvalue())
+            self.assertEqual(view['code'], 'preview')
+            self.assertEqual(view['launcher'], 'wrapped')
+            self.assertIs(view['launcher_shared_write'], True)
             self.assertFalse((Path(tmp) / 'session-relocate').exists())
             host.return_value.inspect.side_effect = RelocateError('session_busy')
             self.assertEqual(main(args), 2)
@@ -71,7 +75,9 @@ class RelocateExecutionTests(unittest.TestCase):
         self.plan = {'runtime': 'fixture-runtime', 'handle': 'term_old', 'files': str(self.source),
                      'destination': str(self.destination), 'registry': ['fixture', 'fixture', 'agent'],
                      'run': None, 'session': 'fixture-session', 'target': 'fixture-target',
-                     'launcher': 'direct', 'launcher_identity': [1, 2, 3, 4],
+                     'launcher': 'direct', 'launcher_shared_write': False,
+                     'launcher_identity': {'links': [], 'target': dict(path='fixture-launcher', device=1, inode=2,
+                                                                      mtime_ns=3, size=4, mode=0o755)},
                      'memory': {'files': ['collision.md', 'unique.md'], 'conflicts': ['collision.md']}}
         self.plan_id = self.store.create(self.plan)
         from unittest.mock import Mock
