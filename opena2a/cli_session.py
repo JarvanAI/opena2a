@@ -55,6 +55,7 @@ def main(argv=None):
             spec = RelocationHost().inspect(args.terminal, args.to)
             memory = spec.get('memory', {})
             view = dict(code='preview', files=['session_jsonl', 'project_memory'],
+                        launcher=spec['launcher'],
                         retained=['file_history', 'session_env', 'history_index'],
                         memory={key: len(memory.get(key, ())) for key in ('files', 'conflicts')},
                         steps=['backup', 'exit', 'move', 'resume', 'verify', 'rebind', 'close'],

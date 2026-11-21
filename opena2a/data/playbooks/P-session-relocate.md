@@ -2,8 +2,13 @@
 
 Use the verified Claude Code and Orca versions in the playbook index. Start
 with `opena2a session relocate --terminal <handle> --to <worktree> --dry-run`.
-The preview finds the exact Claude process, document and destination. A busy,
-ambiguous or unsupported session requires operator review.
+The preview finds the exact Claude process, document and destination. The
+`launcher` field reports `wrapped` or `direct` without exposing the path. Both
+modes require a regular executable `claude` owned by the current user on the
+source shell's PATH. The file and its directory must deny group and other
+users write access. A symlink or unverifiable entry returns
+`launcher_unverified`. A busy, ambiguous or unsupported session requires
+operator review.
 
 Run the same command without `--dry-run` to create the scoped approval plan.
 Any verified Registry rootorc may run `opena2a session relocate --confirm
@@ -28,6 +33,7 @@ old tab. Check `opena2a session relocate --status <plan-id>` for the receipt.
 On failure use `opena2a session relocate --rollback <plan-id>`. If a binding
 has already moved, restore its approved old destination using the live
 coordinator and the existing Registry operator workflow before rolling files
-back. Restore Claude from the original shell following the manual playbook.
+back. Restore Claude from the original shell using its verified PATH launcher
+and the original session ID.
 A lost create receipt needs operator reconciliation before repeating the
 launch or moving the underlying files.

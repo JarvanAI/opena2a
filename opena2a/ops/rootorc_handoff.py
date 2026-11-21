@@ -192,7 +192,8 @@ class RootorcHost(RelocationHost):
     def prepare_backup(self, handle, account, routes):
         reader = self.reader()
         row, endpoint = self.endpoint(reader, handle)
-        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False, check_restart=False)
+        observed = self.claude(row, endpoint, require_idle=False, check_restart=False)
+        process, config, sid = observed.process, observed.config, observed.session
         if not self.system_claude(process, config):
             raise PlanError('claude_account_unverified')
         run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
@@ -211,7 +212,8 @@ class RootorcHost(RelocationHost):
     def verify_claude(self, spec, accounts, now, max_age):
         reader = self.reader(spec['runtime'])
         row, endpoint = self.endpoint(reader, spec['handle'])
-        process, _, config, sid, _, _ = self.claude(row, endpoint, require_idle=False, check_restart=False)
+        observed = self.claude(row, endpoint, require_idle=False, check_restart=False)
+        process, config, sid = observed.process, observed.config, observed.session
         if (endpoint.incarnation != spec['incarnation'] or list(process.key) != spec['process']
                 or sid != spec['session'] or str(config) != spec['config'] or not self.system_claude(process, config)
                 or endpoint.workspace != spec['workspace'] or Path(endpoint.path).resolve(strict=True) != Path(spec['worktree'])
@@ -380,7 +382,7 @@ class RootorcHost(RelocationHost):
                 or endpoint.incarnation != record.get('backup_incarnation')):
             raise PlanError('replacement_unverified')
         self._backup_process(row, record['route'], caller=caller)
-        if not self._caller_unchanged(caller):
+        if not self._pane_binding_unchanged(caller):
             raise PlanError('backup_start_unverified')
         return endpoint
 

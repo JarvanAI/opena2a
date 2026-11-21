@@ -15,7 +15,7 @@
    - `orca terminal read --environment <env> --terminal <old> --screen --json`：屏幕停在空闲提示符，没有正在运行的工具调用；
    - `~/.claude/sessions/<pid>.json` 里 `status` 为 `idle`；
    - 会话没有挂着后台任务。有的话等它结束，否则不搬。
-3. **记下原来的启动参数**：模型和 effort（看状态栏）、权限参数（看 `ps -ef`，如 `--dangerously-skip-permissions`）、tab 标题。新 tab 要原样带上。
+3. **核验原 shell 的入口并记下启动参数。** 按 D45 从原 Orca shell 的 PATH 查找 `claude`，确认它是当前用户所有的普通可执行文件，文件和所在目录都不允许组或其他用户写入。入口是符号链接或无法核验时停止。记录模型、effort、权限参数与 tab 标题，恢复时使用已核验入口和原参数。
 4. **核对旧 tab 只有一个 pane**：`orca terminal list --environment <env> --worktree id:<old_wt> --include-visual-layouts --json`。有分屏的话，第 6 步不能按 tab 关。
 5. **核对身份与编排绑定**：
    - 查 A-O Registry 有没有登记这个终端，登记了的话搬完要重新绑定；
@@ -30,7 +30,7 @@
 
 1. **备份**：把 `<sid>.jsonl` 复制到 `~/.local/share/opena2a/backups/<日期>/`（目录 0700，文件 0600）。
 2. **优雅退出**：`orca terminal send --environment <env> --terminal <old> --text "/exit" --enter --json`。
-   - 验证旧进程已经不在（`ps -p <old_pid>`）；
+   - 验证原 Claude 进程已经退出，Orca shell 重新在前台；
    - 旧屏幕出现 `Resume this session with: claude --resume <sid>`。
    - 旧进程没退出就停，绝不在它还活着时移动文件。
 3. **再备份一次，然后移动**：退出时会再写入最后几行，所以要重新复制备份。然后执行 `mv ~/.claude/projects/<old_slug>/<sid>.jsonl ~/.claude/projects/<new_slug>/`（目录不存在就按 0700 建）。
@@ -42,7 +42,7 @@
    ```sh
    orca terminal create --environment <env> --worktree id:<new_wt> \
      --title "<原 tab 标题>" \
-     --command "claude <原权限参数> --effort <原 effort> --resume <sid>" --json
+     --command "<已核验的 Claude 入口> <原权限参数> --effort <原 effort> --resume <sid>" --json
    ```
 
    Orca 会自动注入 agent-view 插件参数，不用手动拼。
@@ -67,7 +67,7 @@
 
 1. 关闭新 tab，确认没有新的 Claude 进程占用 `<sid>`；
 2. 把 JSONL 原样移回 `~/.claude/projects/<old_slug>/`（或用备份恢复）；
-3. 在仍然保留的旧 tab 里执行 `claude <原权限参数> --effort <原 effort> --resume <sid>`，恢复原位；
+3. 在仍然保留的旧 tab 里，重新核验原 shell PATH 中的 Claude 入口，再用这个入口、原参数和 `--resume <sid>` 恢复原会话；
 4. 把失败的步骤和屏幕内容报给 rootorc，不猜着重试。
 
 ## 5. 顺带的发现
