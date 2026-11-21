@@ -19,13 +19,15 @@ class RelocatePlanTests(unittest.TestCase):
               patch.dict('os.environ', {'OPENA2A_DATA_DIR': tmp}),
               patch('opena2a.cli_session.RelocationHost') as host):
             host.return_value.inspect.return_value = dict(runtime='fixture-runtime', launcher='wrapped',
-                                                         launcher_shared_write=True)
+                                                         launcher_shared_write=True, source_env={'HOME': tmp})
             args = ['session', 'relocate', '--terminal', 'term_fixture', '--to', 'fixture-target']
             self.assertEqual(main([*args, '--dry-run']), 0)
             view = json.loads(output.getvalue())
             self.assertEqual(view['code'], 'preview')
             self.assertEqual(view['launcher'], 'wrapped')
             self.assertIs(view['launcher_shared_write'], True)
+            self.assertEqual(view['config_env'], 'inherited')
+            self.assertNotIn(tmp, output.getvalue())
             self.assertFalse((Path(tmp) / 'session-relocate').exists())
             host.return_value.inspect.side_effect = RelocateError('session_busy')
             self.assertEqual(main(args), 2)
@@ -67,6 +69,8 @@ class RelocateExecutionTests(unittest.TestCase):
         self.source.write_text('synthetic initial\n')
         self.destination = self.root / 'destination' / 'fixture.jsonl'
         self.destination.parent.mkdir()
+        config = self.root / 'fixture-config'
+        config.mkdir(mode=0o700)
         (self.source.parent / 'memory').mkdir()
         (self.destination.parent / 'memory').mkdir()
         (self.source.parent / 'memory' / 'unique.md').write_text('synthetic memory')
@@ -75,6 +79,7 @@ class RelocateExecutionTests(unittest.TestCase):
         self.plan = {'runtime': 'fixture-runtime', 'handle': 'term_old', 'files': str(self.source),
                      'destination': str(self.destination), 'registry': ['fixture', 'fixture', 'agent'],
                      'run': None, 'session': 'fixture-session', 'target': 'fixture-target',
+                     'config': str(config), 'source_env': {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(config)},
                      'launcher': 'direct', 'launcher_shared_write': False,
                      'launcher_identity': {'links': [], 'target': dict(path='fixture-launcher', device=1, inode=2,
                                                                       mtime_ns=3, size=4, mode=0o755)},

@@ -15,6 +15,10 @@ from .runner import CommandError
 from .sessions.relocation import RelocationError
 
 
+def _config_env_mode(spec):
+    return 'explicit' if 'CLAUDE_CONFIG_DIR' in spec['source_env'] else 'inherited'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='opena2a session')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -46,9 +50,12 @@ def main(argv=None):
                 record = store.read(plan_id)
                 view = dict(code=record['phase'], plan_id=plan_id, revoked=record['revoked'],
                             conflicts=len(record.get('memory_conflicts', ())))
-                shared = record['spec'].get('launcher_shared_write')
+                spec = record['spec']
+                shared = spec.get('launcher_shared_write')
                 if isinstance(shared, bool):
                     view['launcher_shared_write'] = shared
+                if 'source_env' in spec:
+                    view['config_env'] = _config_env_mode(spec)
             else:
                 operation = execute if args.apply else rollback
                 view = dict(code=operation(store, plan_id, RelocationHost(), pid=os.getpid()), plan_id=plan_id)
@@ -59,6 +66,7 @@ def main(argv=None):
             memory = spec.get('memory', {})
             view = dict(code='preview', files=['session_jsonl', 'project_memory'],
                         launcher=spec['launcher'], launcher_shared_write=spec['launcher_shared_write'],
+                        config_env=_config_env_mode(spec),
                         retained=['file_history', 'session_env', 'history_index'],
                         memory={key: len(memory.get(key, ())) for key in ('files', 'conflicts')},
                         steps=['backup', 'exit', 'move', 'resume', 'verify', 'rebind', 'close'],
