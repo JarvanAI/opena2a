@@ -315,24 +315,20 @@ class RootorcHost(RelocationHost):
             raise PlanError('replacement_not_independent')
         return row, endpoint
 
-    def _backup_process(self, row, route, *, caller_pid=None):
-        processes = self.processes()
+    def _backup_process(self, row, route, *, caller=None):
         name = 'agy' if route['agent'] == 'antigravity' else 'codex'
-        caller = processes.get(caller_pid)
-        ancestors = process_chain(caller, processes) if caller else ()
-        matches = []
-        for process in processes.values():
-            if process.name != name:
-                continue
-            chain = process_chain(process, processes)
-            if not chain or not self._shell_matches(chain[-1], row):
-                continue
-            if caller_pid is not None:
-                if process not in ancestors[1:]:
+        if caller is not None:
+            root_index = caller.lineage.index(caller.root)
+            matches = [process for process in caller.lineage[1:root_index + 1] if process.name == name]
+        else:
+            processes = self.processes()
+            matches = []
+            for process in processes.values():
+                if process.name != name or process.group != process.foreground:
                     continue
-            elif process.group != process.foreground or chain[-1].foreground != process.group:
-                continue
-            matches.append(process)
+                chain = process_chain(process, processes)
+                if chain and chain[-1].foreground == process.group and self._shell_matches(chain[-1], row):
+                    matches.append(process)
         if len(matches) != 1:
             raise PlanError('backup_start_unverified')
         process = matches[0]
@@ -372,14 +368,20 @@ class RootorcHost(RelocationHost):
 
     def backup_caller(self, record, pid):
         spec = record['spec']
-        caller = self.terminal(pid, spec['runtime'])
-        if not caller or caller[0] != record.get('replacement'):
+        try:
+            binding = self._caller(pid, spec['runtime'])
+        except (OSError, ValueError, CommandError):
+            binding = None
+        if binding is None or binding[1].handle != record.get('replacement'):
             raise PlanError('replacement_required')
-        reader = self.reader(spec['runtime'])
+        reader, caller_endpoint, caller = binding
         row, endpoint = self._backup_endpoint(reader, record)
-        if (endpoint.incarnation != caller[1] or endpoint.incarnation != record.get('backup_incarnation')):
+        if (not _same_endpoint(endpoint, caller_endpoint)
+                or endpoint.incarnation != record.get('backup_incarnation')):
             raise PlanError('replacement_unverified')
-        self._backup_process(row, record['route'], caller_pid=pid)
+        self._backup_process(row, record['route'], caller=caller)
+        if not self._caller_unchanged(caller):
+            raise PlanError('backup_start_unverified')
         return endpoint
 
     def wake_backup(self, record, *, approve):

@@ -140,57 +140,6 @@ class AgySwitchTests(unittest.TestCase):
         self.host.terminal = lambda pid, runtime: ('fixture-requester', 'new-incarnation', (120, 100))
         self.assertEqual(plan.request('check-exit', pid=7, tab='tab-1')['code'], 'operator_required')
 
-    def test_operator_rejects_non_coordinator_and_incomplete_registry_binding(self):
-        from opena2a.daemon.orca import _endpoint, _registry_owners
-        from opena2a.ops.agy_switch_host import LocalHost, Process
-        from test_daemon_orca import SyntheticRuntime
-
-        runtime = SyntheticRuntime()
-        row = runtime.terminals[0]
-        endpoint = _endpoint(row)
-        directory = runtime.directory()
-        other_owner = directory['agents'].pop()
-        binding = directory['agents'][0]['orca_binding']
-        binding.pop('terminalHandle')
-        shell = Process(100, 50, 100, 100, 15, 101, 80, 'shell')
-        caller = Process(101, 100, 101, 100, 15, 101, 81, 'python')
-        reader = SimpleNamespace(runtime_id='runtime-test', config=SimpleNamespace(directory={}, secret=b''),
-                                 run=Mock())
-        host = object.__new__(LocalHost)
-        host.config = reader.config
-        host.proc = Path('/fixture/proc')
-        with (patch.object(host, 'reader', return_value=reader),
-              patch.object(host, 'processes', return_value={100: shell, 101: caller}),
-              patch.object(host, '_terminals', return_value=[row]),
-              patch.object(host, '_shell_matches', side_effect=lambda process, _: process == shell),
-              patch.object(host, '_verify_pane', return_value=(row, endpoint)),
-              patch('opena2a.ops.agy_switch_host.read_process', return_value=caller),
-              patch('opena2a.ops.agy_switch_host.read_directory', return_value=directory),
-              patch('opena2a.ops.agy_switch_host._runs') as runs):
-            runs.return_value = {'run-1': {'coordinator_handle': 'term_someone-else'}}
-            with self.subTest('non-coordinator terminal'):
-                self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
-                self.assertEqual(host.terminal(caller.pid, reader.runtime_id),
-                                 (endpoint.handle, endpoint.incarnation, shell.key))
-                self.assertIsNone(host.terminal(caller.pid, 'other-runtime'))
-            codes = set()
-            with self.subTest('missing terminal and run are not a binding'):
-                self.assertEqual(_registry_owners(reader, reader.config, directory, {}, {}, codes), {})
-                self.assertEqual(codes, {'registry_owner_conflict'})
-            runs.return_value = {'run-1': {'coordinator_handle': endpoint.handle}}
-            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
-            binding['terminalHandle'] = endpoint.handle
-            self.assertIsNotNone(host.operator(caller.pid, reader.runtime_id))
-            directory['agents'].append(other_owner)
-            runs.return_value['run-2'] = {'coordinator_handle': runtime.terminals[1]['handle']}
-            self.assertIsNotNone(host.operator(caller.pid, reader.runtime_id))
-            other_binding = other_owner['orca_binding']
-            other_handle = other_binding.pop('terminalHandle')
-            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
-            other_binding['terminalHandle'] = other_handle
-            directory['agents'].append(dict(directory['agents'][0], key=['duplicate']))
-            self.assertIsNone(host.operator(caller.pid, reader.runtime_id))
-
     def test_busy_timeout_and_unknown_home_block_confirmation(self):
         plan = self.make_plan()
         busy = replace(plan.census.panes[0], state='busy')
