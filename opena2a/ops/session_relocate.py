@@ -1,5 +1,6 @@
 """Preflight and execution evidence for Claude Code session relocation."""
 
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from struct import iter_unpack
 
 from ..daemon.orca import _identifier, _object, _rows, _runs, match_screen
 from ..ops.playbooks import load_playbooks
@@ -32,7 +34,8 @@ class ClaudeSession:
     session: str
     executable: Path | None
     launcher: str
-    launcher_identity: tuple[int, ...] | None
+    launcher_identity: dict | None
+    launcher_shared_write: bool
     argv: tuple[str, ...] | None
     plugin: str | None
 
@@ -86,30 +89,101 @@ def _claude_executable(proc, argv0, *, check_restart):
         raise RelocateError('claude_executable_unverified') from None
 
 
+def _launcher_stat(info):
+    return dict(device=info.st_dev, inode=info.st_ino, mtime_ns=info.st_mtime_ns, size=info.st_size)
+
+
+def _shared_write(path, info):
+    # On Linux the group bits are the ACL mask when an access ACL is present.
+    if not info.st_mode & stat.S_IWGRP:
+        return False
+    try:
+        acl = os.getxattr(path, 'system.posix_acl_access', follow_symlinks=False)
+    except OSError:
+        return True
+    # The mask permits write. Check whether an owning group, named group or
+    # named user actually has it. The owner has a separate, unmasked entry.
+    user, group_obj, group = 0x02, 0x04, 0x08
+    return any(perm & 2 and (tag in (group_obj, group) or tag == user and who != info.st_uid)
+               for tag, perm, who in iter_unpack('<HHI', acl[4:]))
+
+
+def _launcher_identity(entry):
+    """Resolve the entry while keeping the lstat evidence realpath discards."""
+    allowed_owners = (0, os.getuid())
+    pending = deque(('/', *entry.parts[1:]))
+    directory = Path('/')
+    links = []
+    shared = False
+    while pending:
+        component = pending.popleft()
+        if component == '..':
+            directory = directory.parent
+            continue
+        path = directory / component
+        info = path.lstat()
+        if info.st_uid not in allowed_owners:
+            break
+        mode = info.st_mode
+        if stat.S_ISLNK(mode):
+            # Linux ignores permission bits on a symlink. Its containing
+            # directories control whether the link can be replaced.
+            if len(links) == 40:
+                break
+            value = os.readlink(path)
+            links.append(dict(_launcher_stat(info), path=str(path), destination=value))
+            destination = Path(value)
+            if destination.is_absolute():
+                pending.extendleft(reversed(('/', *destination.parts[1:])))
+            else:
+                pending.extendleft(reversed(destination.parts))
+            continue
+        if stat.S_ISDIR(mode):
+            if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
+                break
+            shared = shared or _shared_write(path, info)
+            directory = path
+            continue
+        if (pending or not stat.S_ISREG(mode) or mode & stat.S_IWOTH
+                or not os.access(entry, os.X_OK) or Path(os.path.realpath(entry, strict=True)) != path):
+            break
+        current = entry.stat()
+        target = _launcher_stat(info)
+        if _launcher_stat(current) != target or current.st_uid != info.st_uid or current.st_mode != mode:
+            break
+        target.update(path=str(path), mode=stat.S_IMODE(mode))
+        return {'links': links, 'target': target}, shared or _shared_write(path, info)
+    raise RelocateError('launcher_unverified')
+
+
 def _claude_launcher(shell_proc):
     try:
         raw = (shell_proc / 'environ').read_bytes().split(b'\0')
-        path = next((os.fsdecode(item[5:]) for item in raw if item.startswith(b'PATH=')), '')
-        uid = os.getuid()
+        path = next((os.fsdecode(item[5:]) for item in raw if item.startswith(b'PATH=')), None)
+        if path is None:
+            raise RelocateError('launcher_unverified')
         for component in path.split(os.pathsep):
             directory = Path(component)
             if not directory.is_absolute():
-                break
+                directory = (shell_proc / 'cwd').resolve(strict=True) / directory
+            entry = directory / 'claude'
             try:
-                directory = directory.resolve(strict=True)
-                entry = directory / 'claude'
-                info = entry.lstat()
+                entry.lstat()
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            parent = directory.stat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022
-                    or parent.st_uid not in (0, uid) or parent.st_mode & 0o022
-                    or not str(entry).isprintable() or not os.access(entry, os.X_OK)):
+            if not str(entry).isprintable():
                 break
-            return entry, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            identity, shared = _launcher_identity(entry)
+            return entry, identity, shared
     except (OSError, RuntimeError):
         pass
     raise RelocateError('launcher_unverified')
+
+
+def _require_launcher_pin(spec):
+    if (spec.get('launcher') not in ('wrapped', 'direct') or not isinstance(spec.get('launcher_identity'), dict)
+            or not isinstance(spec.get('launcher_shared_write'), bool)):
+        raise RelocateError('launcher_unverified')
 
 
 class RelocationHost(LocalHost):
@@ -203,11 +277,14 @@ class RelocationHost(LocalHost):
         launcher_kind = 'wrapped' if wrapped else 'direct'
         executable = _claude_executable(proc, argv0, check_restart=check_restart)
         command = used_plugin = launcher_identity = None
+        launcher_shared_write = False
         if check_restart:
-            launcher, launcher_identity = _claude_launcher(self.proc / str(shell.pid))
+            launcher, launcher_identity, launcher_shared_write = _claude_launcher(self.proc / str(shell.pid))
             if wrapped:
                 try:
-                    if launcher.samefile(executable):
+                    inner = executable.stat()
+                    target = launcher_identity['target']
+                    if (target['device'], target['inode']) == (inner.st_dev, inner.st_ino):
                         raise RelocateError('launcher_unverified')
                 except OSError:
                     raise RelocateError('launcher_unverified') from None
@@ -220,7 +297,7 @@ class RelocationHost(LocalHost):
         if not self._pane_binding_unchanged(binding) or self.processes().get(process.pid) != process:
             raise RelocateError('claude_process_unverified')
         return ClaudeSession(process, shell, config, session_id, executable, launcher_kind,
-                             launcher_identity, command, used_plugin)
+                             launcher_identity, launcher_shared_write, command, used_plugin)
 
     def idle(self, reader, endpoint):
         if not endpoint.writable or endpoint.waiting is not False:
@@ -269,7 +346,8 @@ class RelocationHost(LocalHost):
                 'process': list(observed.process.key), 'shell': list(observed.shell.key),
                 'config': str(observed.config), 'session': observed.session,
                 'argv': list(files.argv), 'base_argv': list(files.base_argv),
-                'launcher': observed.launcher, 'launcher_identity': list(observed.launcher_identity),
+                'launcher': observed.launcher, 'launcher_identity': observed.launcher_identity,
+                'launcher_shared_write': observed.launcher_shared_write,
                 'plugin_dir': observed.plugin, 'files': str(files.source),
                 'destination': str(files.destination), 'target': worktree, 'target_path': destination,
                 'memory': memory_inventory(files.source_memory, files.destination_memory),
@@ -391,7 +469,8 @@ class RelocationHost(LocalHost):
             raise
         if (observed.session != spec['session'] or str(observed.config) != spec['config']
                 or tuple(spec['base_argv']) != observed.argv or list(observed.shell.key) != replacement['shell']
-                or observed.launcher != spec['launcher'] or list(observed.launcher_identity) != spec['launcher_identity']
+                or observed.launcher != spec['launcher'] or observed.launcher_identity != spec['launcher_identity']
+                or observed.launcher_shared_write != spec['launcher_shared_write']
                 or spec['plugin_dir'] is not None and spec['plugin_dir'] != observed.plugin):
             raise RelocateError('resume_identity_changed')
         return True
@@ -657,8 +736,7 @@ def execute(store, plan_id, host, *, pid):
         store.require(record)
         _checked_actor(record, host, pid, applying=True)
         spec = record['spec']
-        if spec.get('launcher') not in ('wrapped', 'direct') or not spec.get('launcher_identity'):
-            raise RelocateError('launcher_unverified')
+        _require_launcher_pin(spec)
         source, target = Path(spec['files']), Path(spec['destination'])
 
         def phase(value):
@@ -669,7 +747,15 @@ def execute(store, plan_id, host, *, pid):
             return str(uuid5(NAMESPACE_OID, f'{plan_id}:{step}'))
 
         if record['phase'] == 'planned':
-            if host.inspect(spec['handle'], 'id:' + spec['target']) != spec:
+            try:
+                current = host.inspect(spec['handle'], 'id:' + spec['target'])
+            except RelocateError as error:
+                if str(error) == 'launcher_unverified':
+                    raise RelocateError('launcher_changed') from None
+                raise
+            if current['launcher_identity'] != spec['launcher_identity']:
+                raise RelocateError('launcher_changed')
+            if current != spec:
                 raise RelocateError('plan_changed')
             _backup(source, store.root / (plan_id + '.pre-exit'))
             phase('exit_pending')
@@ -767,17 +853,21 @@ def resume(store, plan_id, host, *, pid):
             or list(caller[2]) != replacement['shell']
             or Path.cwd().resolve(strict=True) != Path(spec['target_path'])):
         raise RelocateError('target_unverified')
-    if spec.get('launcher') not in ('wrapped', 'direct'):
-        raise RelocateError('launcher_unverified')
-    launcher, identity = _claude_launcher(host.proc / str(replacement['shell'][0]))
-    if (str(launcher) != spec['argv'][0] or list(identity) != spec.get('launcher_identity')
-            or host.terminal(pid, spec['runtime']) != caller):
-        raise RelocateError('launcher_unverified')
-    # Reopen the current approval immediately before starting Claude.
-    store.require(store.read(plan_id))
+    _require_launcher_pin(spec)
+    if host.terminal(pid, spec['runtime']) != caller:
+        raise RelocateError('target_unverified')
     env = dict(os.environ, CLAUDE_CONFIG_DIR=spec['config'])
     argv = list(spec['argv'])
     if spec['plugin_dir'] is not None:
         env['ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR'] = spec['plugin_dir']
         argv.extend(('--plugin-dir', spec['plugin_dir']))
+    # Reopen the current approval and recheck the target shell's PATH at exec.
+    store.require(store.read(plan_id))
+    try:
+        launcher, identity, shared = _claude_launcher(host.proc / str(replacement['shell'][0]))
+    except RelocateError:
+        raise RelocateError('launcher_changed') from None
+    if (str(launcher) != argv[0] or identity != spec['launcher_identity']
+            or shared != spec['launcher_shared_write']):
+        raise RelocateError('launcher_changed')
     os.execve(argv[0], argv, env)

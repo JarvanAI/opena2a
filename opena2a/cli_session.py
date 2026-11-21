@@ -46,6 +46,9 @@ def main(argv=None):
                 record = store.read(plan_id)
                 view = dict(code=record['phase'], plan_id=plan_id, revoked=record['revoked'],
                             conflicts=len(record.get('memory_conflicts', ())))
+                shared = record['spec'].get('launcher_shared_write')
+                if isinstance(shared, bool):
+                    view['launcher_shared_write'] = shared
             else:
                 operation = execute if args.apply else rollback
                 view = dict(code=operation(store, plan_id, RelocationHost(), pid=os.getpid()), plan_id=plan_id)
@@ -55,7 +58,7 @@ def main(argv=None):
             spec = RelocationHost().inspect(args.terminal, args.to)
             memory = spec.get('memory', {})
             view = dict(code='preview', files=['session_jsonl', 'project_memory'],
-                        launcher=spec['launcher'],
+                        launcher=spec['launcher'], launcher_shared_write=spec['launcher_shared_write'],
                         retained=['file_history', 'session_env', 'history_index'],
                         memory={key: len(memory.get(key, ())) for key in ('files', 'conflicts')},
                         steps=['backup', 'exit', 'move', 'resume', 'verify', 'rebind', 'close'],
