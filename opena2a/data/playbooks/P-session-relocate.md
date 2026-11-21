@@ -2,13 +2,19 @@
 
 Use the verified Claude Code and Orca versions in the playbook index. Start
 with `opena2a session relocate --terminal <handle> --to <worktree> --dry-run`.
-The preview finds the exact Claude process, document and destination. The
-`launcher` field reports `wrapped` or `direct` without exposing the path. Both
-modes require a regular executable `claude` owned by the current user on the
-source shell's PATH. The file and its directory must deny group and other
-users write access. A symlink or unverifiable entry returns
-`launcher_unverified`. A busy, ambiguous or unsupported session requires
-operator review.
+The preview finds the exact Claude process, document and destination. Both
+launcher modes, `wrapped` and `direct`, use the first `claude` entry on the
+source shell's PATH. The entry can resolve through up to 40 symlinks, and the
+final target must be a regular file executable by the current user. Links,
+their target and the directories traversed must be owned by the current user
+or root. The directories and final file must deny write access to other users
+via the other permission bit, with an exception for sticky directories.
+A wrapped launcher must resolve to a different file from the inner Claude
+binary. An unverifiable entry returns `launcher_unverified`.
+
+Preview and plan status show `launcher_shared_write: true` for effective
+group or ACL write access. The warning contains no paths or usernames. A busy,
+ambiguous or unsupported session requires operator review.
 
 Run the same command without `--dry-run` to create the scoped approval plan.
 Any verified Registry rootorc may run `opena2a session relocate --confirm
@@ -17,6 +23,10 @@ After explicit consent, use the same terminal to confirm with
 `--approved-by human --asked-at <UTC-time>`.
 
 The plan covers backup, movement, native resume, verification, and recovery.
+It pins the symlink chain and target file metadata. The resume helper
+rechecks the approved entry against the replacement shell's PATH immediately
+before launch and stops with `launcher_changed` if the check differs. Create
+and approve a fresh plan if an older plan lacks the launcher pin.
 After approval the executor may submit one guarded `/exit` to the identified
 Registry Agent, including a registered rootorc. Run `--apply` from a separate
 terminal. For an unregistered tab, `operator_exit_required` directs its
@@ -33,7 +43,9 @@ old tab. Check `opena2a session relocate --status <plan-id>` for the receipt.
 On failure use `opena2a session relocate --rollback <plan-id>`. If a binding
 has already moved, restore its approved old destination using the live
 coordinator and the existing Registry operator workflow before rolling files
-back. Restore Claude from the original shell using its verified PATH launcher
-and the original session ID.
+back. Before restoring Claude from the original shell, recheck its PATH
+launcher and compare it with the approved identity. If the launcher changed,
+verify the current entry and obtain fresh approval for the manual restart.
+Restore with the original session ID and startup options.
 A lost create receipt needs operator reconciliation before repeating the
 launch or moving the underlying files.
