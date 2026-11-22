@@ -451,3 +451,73 @@ class TakeoverTests(unittest.TestCase):
         tool.write_text(tool.read_text().replace('201 202 202 0 -1', '200 202 202 0 -1'))
         with self.assertRaisesRegex(PlanError, 'backup_start_unverified'):
             self.host.backup_caller(record, 202)
+
+
+class RootorcHomeTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.isolated = self.home / '.agyw' / 'homes' / 'fixture-agy'
+        self.enterContext(patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(self.home))))
+        self.enterContext(patch.dict(os.environ, OPENA2A_DATA_DIR='', OPENA2A_CONFIG_DIR=''))
+        self.data = self.home / '.local' / 'share' / 'opena2a'
+        self.data.mkdir(mode=0o700, parents=True)
+        self.config = self.home / '.config' / 'opena2a'
+        self.store = OperationPlans(self.data / 'rootorc-backup')
+        self.plan = self.store.create(dict(runtime=RUNTIME, handle='term_source', incarnation='inc-source'))
+
+    def invoke(self, home, *args):
+        from opena2a.cli_rootorc import main
+
+        home.mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, HOME=str(home)), redirect_stdout(StringIO()) as output:
+            result = main(args)
+        return result, json.loads(output.getvalue())
+
+    def prepare(self, home):
+        return self.invoke(home, 'takeover', '--plan-id', self.plan, '--prepare')
+
+    def test_agyw_takeover_uses_passwd_home_and_store(self):
+        from opena2a.daemon.delivery import atomic_private_text
+
+        atomic_private_text(self.config / 'daemon.toml', f'runtime_id = "{RUNTIME}"\n')
+        packet = dict(digest='fixture-digest', characters=0, coverage='history_unavailable', handoff_missing=True)
+        with self.store.locked(self.plan) as record:
+            record.update(phase='handoff_ready', approval={}, packet=packet)
+            self.store.save(record)
+        with patch.object(RootorcHost, 'backup_caller', autospec=True) as caller:
+            self.assertEqual(self.prepare(self.isolated), (0, dict(packet, code='handoff_prepared')))
+        host, record, _ = caller.call_args.args
+        self.assertEqual(host.home, self.home)
+        self.assertEqual(host.runtime, RUNTIME)
+        self.assertEqual(host.account_path, self.config / 'accounts.toml')
+        self.assertEqual(host.root, self.data / 'session-relocate')
+        self.assertEqual(record['id'], self.plan)
+        self.assertEqual(list(self.isolated.iterdir()), [])
+
+    def test_agyw_backup_status_reads_the_real_daemon_key_and_database(self):
+        from opena2a.daemon.events import _open
+        from opena2a.daemon.service import _service_secret
+        from opena2a.ops.rootorc_handoff import READY, _source_key
+        from opena2a.store import open_db
+
+        key = _service_secret(self.data)
+        source = _source_key(key, self.store.read(self.plan)['spec'])
+        with closing(open_db(self.data / 'opena2a.sqlite')) as conn, conn:
+            _open(conn, READY, 'session', source, '{}', NOW)
+        status, view = self.invoke(self.isolated, 'backup', '--status', self.plan)
+        self.assertEqual(status, 0, view)
+        self.assertEqual(view['open_events'], [READY])
+
+    def test_takeover_rejects_unrelated_home(self):
+        self.assertEqual(self.prepare(self.home / 'unrelated'), (2, {'code': 'default_home_required'}))
+
+    def test_takeover_rejects_invalid_agyw_profile(self):
+        self.assertEqual(self.prepare(self.isolated.with_name('invalid.profile')),
+                         (2, {'code': 'default_home_required'}))
+
+    def test_takeover_rejects_agyw_home_resolving_outside_profiles(self):
+        other = self.home / 'unrelated'
+        other.mkdir()
+        self.isolated.parent.mkdir(parents=True)
+        self.isolated.symlink_to(other, target_is_directory=True)
+        self.assertEqual(self.prepare(self.isolated), (2, {'code': 'default_home_required'}))

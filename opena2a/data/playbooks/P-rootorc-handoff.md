@@ -200,6 +200,7 @@ When Claude is confirmed exhausted, run `opena2a rootorc takeover --plan-id
 cover the advertised character count. If the envelope or checkpoint is
 missing, read the available public dialogue. The daemon sends a Human alert
 for that case, and the existing approval covers the takeover.
+An agy backup runs takeover from its own tab, and the CLI resolves the real user’s OpenA2A paths from its agyw HOME.
 
 From the backup run `opena2a rootorc takeover --plan-id <plan-id> --commit`.
 The CLI checks the Run, moves its coordinator, updates the canonical Registry
