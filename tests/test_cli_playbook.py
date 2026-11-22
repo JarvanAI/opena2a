@@ -7,9 +7,17 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.__main__ import main
+from opena2a.ops.playbooks import load_playbooks
 
 
 class PackagedPlaybookTests(unittest.TestCase):
+    def test_agyw_launch_supports_agy_through_1_5_14(self):
+        playbook = load_playbooks()['P-agyw-launch']
+        installed = {'agyw': '0.3.0', 'agy': '1.5.14', 'orca': '1.4.263'}
+
+        self.assertTrue(playbook.supports(installed))
+        self.assertFalse(playbook.supports({**installed, 'agy': '1.5.15'}))
+
     def test_list_works_without_user_configuration(self):
         out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as empty:
@@ -102,8 +110,6 @@ class PlaybookTests(unittest.TestCase):
                 self.assertEqual(self.cli(), (2, '', 'playbook_index_invalid\n'))
 
     def test_version_range_is_closed_and_known(self):
-        from opena2a.ops.playbooks import load_playbooks
-
         playbook = load_playbooks(self.root)['P-codex-switch']
         for version in ('1.2.9', '1.2.10', '1.2.11'):
             self.assertTrue(playbook.supports({'codex': version}))
