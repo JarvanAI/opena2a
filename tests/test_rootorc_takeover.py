@@ -425,7 +425,7 @@ class TakeoverTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 2)
         self.assertEqual(runner.call_args.args[0][-4:], ['--cursor', '0', '--chars', '12000'])
 
-    def test_agy_caller_requires_the_approved_isolated_home(self):
+    def test_nested_agy_caller_requires_the_approved_isolated_home(self):
         self.rows['term_backup']['agentIdentity'] = 'antigravity'
         process = self.proc / '201'
         (process / 'stat').write_text((process / 'stat').read_text().replace('(codex)', '(agy)'))
@@ -435,13 +435,19 @@ class TakeoverTests(unittest.TestCase):
             self.store.save(record)
         record = self.store.read(self.plan)
         evidence = (process / 'environ').read_bytes()
+        for pid, parent, name in ((203, 201, 'bash'), (204, 203, 'timeout'), (205, 204, 'python3')):
+            folder = self.proc / str(pid)
+            folder.mkdir()
+            fields = ['S', str(parent), str(pid), '203', '206', '205', *(['0'] * 13), str(pid)]
+            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+            (folder / 'environ').write_bytes(evidence)
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(self.root).encode())
         with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
-            self.host.backup_caller(record, 202)
+            self.host.backup_caller(record, 205)
         expected = self.root / '.agyw' / 'homes' / 'fixture-agy'
         expected.mkdir(parents=True)
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(expected).encode())
-        self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
+        self.assertEqual(self.host.backup_caller(record, 205).handle, 'term_backup')
 
     def test_codex_takeover_caller_can_run_without_a_tty(self):
         tool = self.proc / '202' / 'stat'

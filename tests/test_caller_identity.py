@@ -67,6 +67,13 @@ class CallerIdentityTests(unittest.TestCase):
         self.process(102, 101, 'python3', 102, 0)
         self.assert_caller(102, 100)
 
+    def test_nested_agy_tool_uses_orca_shell_session(self):
+        self.row['rootProcessId'] = 100
+        self.process(101, 100, 'agy', 100, 15)
+        self.process(102, 101, 'bash', 102, 16)
+        self.process(103, 102, 'python3', 102, 16)
+        self.assert_caller(103, 100)
+
     def test_direct_shell_command_still_uses_its_session_leader(self):
         self.process(101, 100, 'opena2a', 100, 15)
         self.assert_caller(101, 100)
@@ -83,9 +90,11 @@ class CallerIdentityTests(unittest.TestCase):
 
     def test_foreign_handle_below_agent_root_is_rejected(self):
         self.process(101, 100, 'claude', 100, 15)
-        self.process(102, 101, 'zsh', 102, 0, row=self.other)
-        self.process(103, 102, 'opena2a', 102, 0)
-        self.assert_denied(103)
+        for tty in (0, 16):
+            with self.subTest(tty=tty):
+                self.process(102, 101, 'zsh', 102, tty, row=self.other)
+                self.process(103, 102, 'opena2a', 102, tty)
+                self.assert_denied(103)
 
     def test_three_matching_session_leaders_are_ambiguous(self):
         self.process(200, 1, 'claude', 200, 16)
@@ -93,12 +102,12 @@ class CallerIdentityTests(unittest.TestCase):
         self.process(201, 200, 'opena2a', 201, 0)
         self.assert_denied(201)
 
-    def test_matching_session_leader_descended_from_orca_shell_is_ambiguous(self):
-        self.process(200, 100, 'zsh', 200, 16)
-        self.process(201, 200, 'opena2a', 201, 0)
-        self.assert_denied(201)
+    def test_matching_session_leader_outside_caller_lineage_is_rejected(self):
         self.process(101, 100, 'opena2a', 100, 15)
-        self.assert_denied(101)
+        for parent in (1, 100):
+            with self.subTest(parent=parent):
+                self.process(200, parent, 'zsh', 200, 16)
+                self.assert_denied(101)
 
     def test_detached_agent_root_must_be_at_least_as_new_as_orca_shell(self):
         self.process(200, 1, 'claude', 200, 16, start=75)
