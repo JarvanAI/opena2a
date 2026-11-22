@@ -39,6 +39,18 @@ class Expectation:
 
 
 @dataclass(frozen=True)
+class LlmReviewSettings:
+    enabled: bool = False
+    provider: str = 'dsh'
+    model: str = 'deepseek-flash'
+    max_daily_calls: int = 3
+    max_input_chars: int = 6000
+    timeout_seconds: int = 45
+    cooldown_minutes: int = 30
+    notify_on: tuple[str, ...] = ('suspect_regression',)
+
+
+@dataclass(frozen=True)
 class ReviewSettings:
     inputs: tuple[str, ...] = INPUTS
     channel: str = 'feishu'
@@ -47,6 +59,7 @@ class ReviewSettings:
     confirm_rules: tuple[str, ...] = ()
     review_triggers: tuple[str, ...] = ('核对策略', '核对AR', '策略核对')
     edit_triggers: tuple[str, ...] = ('改RSI',)
+    llm_review: LlmReviewSettings = LlmReviewSettings()
 
 
 def _private_toml(path: Path, *, optional: bool) -> tuple[dict | None, str | None]:
@@ -82,13 +95,35 @@ def _sequence(value, allowed, code: str, *, empty: bool = True) -> tuple[str, ..
     return tuple(value)
 
 
+def _llm_review(data, code: str) -> LlmReviewSettings:
+    defaults = LlmReviewSettings()
+    limits = {
+        'max_daily_calls': (1, 20), 'max_input_chars': (1000, 12000),
+        'timeout_seconds': (10, 120), 'cooldown_minutes': (0, 1440),
+    }
+    if not isinstance(data, dict) or data.keys() - {*limits, 'enabled', 'provider', 'model', 'notify_on'}:
+        raise RouteRulesError(code)
+    enabled = data.get('enabled', defaults.enabled)
+    provider = data.get('provider', defaults.provider)
+    model = data.get('model', defaults.model)
+    if type(enabled) is not bool or provider != 'dsh' or model not in ('deepseek-flash', 'deepseek-v4-pro'):
+        raise RouteRulesError(code)
+    counts = {key: data.get(key, getattr(defaults, key)) for key in limits}
+    for key, (low, high) in limits.items():
+        if type(counts[key]) is not int or not low <= counts[key] <= high:
+            raise RouteRulesError(code)
+    notify_on = _sequence(data.get('notify_on', list(defaults.notify_on)),
+                          ('suspect_regression', 'needs_human').__contains__, code)
+    return LlmReviewSettings(enabled=enabled, provider=provider, model=model, notify_on=notify_on, **counts)
+
+
 def load_settings() -> ReviewSettings:
     data, _ = _private_toml(config_dir() / RSI_FILE, optional=True)
     if data is None:
         return ReviewSettings()
     code = 'strategy_rsi_invalid'
     _schema(data, {
-        'inputs', 'channel', 'throttle_days', 'baseline', 'confirm_rules', 'review_triggers', 'edit_triggers',
+        'inputs', 'channel', 'throttle_days', 'baseline', 'confirm_rules', 'review_triggers', 'edit_triggers', 'llm_review',
     }, code)
     defaults = ReviewSettings()
     channel = data.get('channel', defaults.channel)
@@ -104,6 +139,7 @@ def load_settings() -> ReviewSettings:
         confirm_rules=_sequence(data.get('confirm_rules', []), lambda text: _matches(text, _RULE_ID), code),
         review_triggers=_sequence(data.get('review_triggers', list(defaults.review_triggers)), trigger, code, empty=False),
         edit_triggers=_sequence(data.get('edit_triggers', list(defaults.edit_triggers)), trigger, code, empty=False),
+        llm_review=_llm_review(data.get('llm_review', {}), code),
     )
 
 

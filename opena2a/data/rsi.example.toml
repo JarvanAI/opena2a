@@ -9,3 +9,13 @@ baseline = "confirmed"
 confirm_rules = []
 review_triggers = ["核对策略", "核对AR", "策略核对"]
 edit_triggers = ["改RSI"]
+
+[llm_review]
+enabled = false
+provider = "dsh"
+model = "deepseek-flash"
+max_daily_calls = 3
+max_input_chars = 6000
+timeout_seconds = 45
+cooldown_minutes = 30
+notify_on = ["suspect_regression"]

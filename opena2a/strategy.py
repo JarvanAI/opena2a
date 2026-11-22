@@ -335,7 +335,11 @@ def _rule_ids(row: dict | None) -> set[str]:
 
 
 def compare(before: Path, after: Path, source: str = 'explicit') -> dict:
-    old_snapshot, new_snapshot = read_snapshot(before), read_snapshot(after)
+    return {'from': before.name, 'to': after.name,
+            **compare_snapshots(read_snapshot(before), read_snapshot(after), source)}
+
+
+def compare_snapshots(old_snapshot: dict, new_snapshot: dict, source: str) -> dict:
     old, new = _keyed_routes(old_snapshot), _keyed_routes(new_snapshot)
     protected = set(load_settings().confirm_rules)
     for snapshot_data in (old_snapshot, new_snapshot):
@@ -370,7 +374,7 @@ def compare(before: Path, after: Path, source: str = 'explicit') -> dict:
         })
     total = len(comparisons)
     return {
-        'from': before.name, 'to': after.name, 'comparisons': comparisons,
+        'comparisons': comparisons,
         'baseline': source, 'human_review_count': sum(bool(row['confirm_rules']) for row in comparisons),
         'expectations': {'before': old_snapshot.get('expectations'), 'after': new_snapshot.get('expectations')},
         'summary': {'total': total, 'changed_combinations': total - summary['unchanged'], **summary},
