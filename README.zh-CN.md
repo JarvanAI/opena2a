@@ -162,6 +162,12 @@ opena2a daemon --health --json
 
 ---
 
+## 额度面板
+
+`opena2a quota show --compact` 以账号、额度池和窗口为单位显示剩余量、重置时间与采集时间。Agent 可用 `opena2a quota show --cached --json` 读取同一份数据。
+
+`opena2a quota serve` 在 `127.0.0.1:53430` 启动网页和 `GET /api/quota`。可以用 `--port` 替换端口。面板使用 daemon 已采集的 SQLite 数据，标记陈旧或不可用的读数。Linux 可用包内的 [opena2a-quota.service](opena2a/data/systemd/opena2a-quota.service) 挂到用户级 systemd。
+
 ## 平台支持与验证范围
 
 - **Linux**：Python 3.10/3.13 的单元测试、HTTP、图模型及隔离 wheel 检查均通过 CI。

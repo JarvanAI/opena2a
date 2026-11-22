@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>額度 · OpenA2A</title>
+  <link rel="stylesheet" href="/quota.css">
+  <script defer src="/quota.js"></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div>
+        <p class="brand">OpenA2A</p>
+        <h1>額度</h1>
+        <p id="summary" class="muted" aria-live="polite">讀取額度中…</p>
+      </div>
+      <div class="controls">
+        <label for="provider" class="sr-only">服務商</label>
+        <select id="provider"><option value="">所有服務商</option></select>
+        <button id="reload" type="button">重新讀取</button>
+      </div>
+    </header>
+    <section id="accounts" class="cards" aria-label="帳號額度"></section>
+    <details id="sources" hidden>
+      <summary>資料來源</summary>
+      <ul id="source-list" class="source-list"></ul>
+    </details>
+  </main>
+</body>
+</html>

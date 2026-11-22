@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenA2A read-only quota dashboard
+
+[Service]
+ExecStart=%h/.local/bin/opena2a quota serve --port 53430
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
