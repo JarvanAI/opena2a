@@ -71,6 +71,10 @@ RESTORE_IDLE_TIMEOUT = 30
 PROXY_INPUT_BLOCKERS = ('menu_open', 'folded_paste', 'draft_unreadable', 'draft_input_unavailable')
 
 
+def agyw_home(home: Path, profile: str) -> Path:
+    return home / '.agyw' / 'homes' / profile
+
+
 def conversation_arg(argv):
     values = []
     for i, arg in enumerate(argv[1:], 1):

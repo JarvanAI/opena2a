@@ -15,7 +15,7 @@ from ..quota.model import AGY_GROUP_POOLS, valid_percent
 from ..router.rules import load_route_rules
 from ..runner import CommandError
 from ..timeutil import utc_now
-from .agy_switch import SwitchError
+from .agy_switch import SwitchError, agyw_home
 from .playbooks import load_playbooks
 
 _BOOK = 'P-agy-global-switch'
@@ -219,7 +219,7 @@ class AgyAccounts:
     def _credential_path(self, account):
         if account.agyw_profile is None:
             raise SwitchError('isolated_account_required')
-        home = self.home / '.agyw' / 'homes' / account.agyw_profile
+        home = agyw_home(self.home, account.agyw_profile)
         path = home / _TOKEN
         metadata = path.lstat()
         if (path.resolve() != path or not stat.S_ISREG(metadata.st_mode)

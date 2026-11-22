@@ -2,8 +2,11 @@ from dataclasses import replace
 from contextlib import redirect_stderr
 from datetime import date
 import io
+import json
+import os
 from pathlib import Path
 import shlex
+import stat
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -20,8 +23,10 @@ AGY = Account('<agy-a>', 'antigravity', 'ultra', 'fixture-account-source', None,
 
 class LaunchTests(unittest.TestCase):
     def setUp(self):
-        home = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=home))
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=self.home))
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.home)}))
+        self.enterContext(patch('sys.platform', 'linux'))
         self.candidate = SimpleNamespace(
             agent='antigravity', account=AGY.id, cli_model_id='fixture model-high', effort='high',
             covers=('suborc',),
@@ -54,11 +59,101 @@ class LaunchTests(unittest.TestCase):
             self.assertNotIn('fixture', str(caught.exception))
 
     def test_private_profile_is_resolved_only_by_local_entrypoint(self):
-        with patch('opena2a.router.launch.load_accounts', return_value=[AGY]), patch('os.execvp') as execute:
+        with (patch('opena2a.router.launch.load_accounts', return_value=[AGY]),
+              patch('os.execvp') as execute, redirect_stderr(io.StringIO())):
             self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'fixture model-high',
                                    '--effort', 'high']), 0)
         execute.assert_called_once_with('agyw', ['agyw', 'exec', AGY.agyw_profile,
             '--dangerously-skip-permissions', '--model', 'fixture model-high', '--effort', 'high'])
+
+    def _status_settings(self, *, agyw_home=None):
+        relative = Path('.gemini/antigravity-cli/settings.json')
+        source = self.home / relative
+        target = (agyw_home or self.home) / '.agyw' / 'homes' / AGY.agyw_profile / relative
+        command = self.home / 'fixture-status'
+        command.write_text('#!/bin/sh\n', encoding='utf-8')
+        command.chmod(0o700)
+        shared = {
+            'statusLine': {'command': str(command), 'padding': 0},
+            'title': {'command': str(command)},
+        }
+        source.parent.mkdir(parents=True)
+        source.write_text(json.dumps({**shared, 'theme': 'default'}), encoding='utf-8')
+        target.parent.mkdir(parents=True)
+        return target, shared, command
+
+    def _launch_with_settings(self, *, before_exec=None):
+        err = io.StringIO()
+        with (patch('opena2a.router.launch.load_accounts', return_value=[AGY]),
+              patch('os.execvp', side_effect=before_exec) as execute, redirect_stderr(err)):
+            self.assertEqual(main(['agy-launch', '--account', AGY.id, '--model', 'gemini-4-neon']), 0)
+        execute.assert_called_once()
+        return err.getvalue()
+
+    def test_agy_launch_copies_display_settings_before_exec(self):
+        agyw_home = self.home / 'fixture-launch-home'
+        target, shared, _ = self._status_settings(agyw_home=agyw_home)
+        original = {'trustedWorkspaces': {'/fixture dir': True}, 'theme': 'isolated', 'options': [1, None, '工作']}
+        target.write_text(json.dumps(original, ensure_ascii=False), encoding='utf-8')
+        target.chmod(0o600)
+        os.utime(target, ns=(1, target.stat().st_mtime_ns))
+
+        def check_settings(*_):
+            self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {**original, **shared})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+        with patch.dict(os.environ, {'HOME': str(agyw_home)}):
+            self.assertEqual(self._launch_with_settings(before_exec=check_settings), '')
+
+    def test_agy_launch_creates_private_settings_when_absent(self):
+        target, shared, _ = self._status_settings()
+        self.assertEqual(self._launch_with_settings(), '')
+        self.assertTrue(target.is_file())
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), shared)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_agy_launch_keeps_existing_display_settings(self):
+        target, shared, _ = self._status_settings()
+        target.write_text('{"statusLine": null}', encoding='utf-8')
+        self.assertEqual(self._launch_with_settings(), '')
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'statusLine': None, 'title': shared['title']})
+
+        original = b'{ "title": false, "statusLine": null }\n'
+        target.write_bytes(original)
+        self.assertEqual(self._launch_with_settings(), '')
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_agy_launch_skips_unsafe_source_commands(self):
+        target, _, command = self._status_settings()
+        original = b'{"trustedWorkspaces": {}}\n'
+        target.write_bytes(original)
+        for mode in (0o600, 0o720, 0o702):
+            with self.subTest(mode=oct(mode)):
+                command.chmod(mode)
+                self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
+                self.assertEqual(target.read_bytes(), original)
+
+    def test_agy_launch_copies_safe_key_when_other_command_is_relative(self):
+        target, shared, command = self._status_settings()
+        source = self.home / '.gemini/antigravity-cli/settings.json'
+        defaults = {**shared, 'title': {'command': command.name}}
+        source.write_text(json.dumps(defaults), encoding='utf-8')
+        self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'statusLine': shared['statusLine']})
+
+    def test_agy_launch_refuses_symlink_and_nonregular_settings(self):
+        target, _, _ = self._status_settings()
+        other = self.home / 'fixture-other-settings'
+        other.write_bytes(b'{}')
+        target.symlink_to(other)
+        self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(other.read_bytes(), b'{}')
+
+        target.unlink()
+        os.mkfifo(target)
+        self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
+        self.assertTrue(stat.S_ISFIFO(target.lstat().st_mode))
 
     def test_local_entrypoint_rejects_missing_or_unready_account(self):
         for account in (replace(AGY, id='<other>'), replace(AGY, agyw_profile=None), replace(AGY, agent='codex')):

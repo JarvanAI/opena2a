@@ -25,6 +25,8 @@ Let Human complete login and choose the theme, service terms and data-use
 settings. Data collection is initially selected. Have Human confirm it.
 Confirm directory trust in the target directory. A different directory
 requires its own trust decision. Close the temporary terminal after setup.
+The launch copies `statusLine` and `title` from the default HOME when they
+are missing so Orca and Human see the same status line.
 
 ### Start and dispatch the worker
 
