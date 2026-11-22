@@ -305,6 +305,7 @@ class ServiceTests(unittest.TestCase):
             strategy.assert_not_called()
             result = serve(**options)
             strategy.assert_called_once()
+            self.assertIsNone(strategy.call_args.kwargs.get("schedule_review"))
         self.assertEqual(observed, ['alert', 'summary'])
         self.assertEqual(result['delivery'], ['recorded'])
         self.assertNotIn('human_channel_feishu_failed', result['degraded'])
@@ -506,3 +507,41 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('daemon_code_stale', stale['degraded'])
         self.assertEqual(stale['code_loaded_at'], NOW)
         self.assertEqual(stale['code_changed_at'], snapshots[1]['last_iteration_at'])
+
+    def test_strategy_review_executor_leaves_heartbeat_running(self):
+        from threading import current_thread
+
+        from opena2a.daemon.service import DaemonConfig, DaemonRules, serve
+
+        stop, entered, release = Event(), Event(), Event()
+        seen = []
+
+        def review():
+            seen.append(current_thread().name)
+            entered.set()
+            release.wait(5)
+
+        def watch(*args, schedule_review=None, **kwargs):
+            if schedule_review is None:
+                stop.set()
+                return ()
+            if not seen:
+                future = schedule_review(review)
+                self.assertTrue(entered.wait(3))
+                self.assertFalse(future.done())
+            else:
+                heartbeat = json.loads((self.root / 'daemon-health.json').read_text())
+                self.assertEqual(heartbeat['mode'], 'continuous')
+                stop.set()
+                release.set()
+            return ()
+
+        config = DaemonConfig(None, 'local', None, (), 'file')
+        with (patch('opena2a.daemon.service.observe_runtime', return_value=self.snapshot),
+              patch('opena2a.daemon.service.maintain', return_value=()),
+              patch('opena2a.daemon.strategy.watch_strategy', side_effect=watch) as strategy):
+            serve(root=self.root, config=config, rules=DaemonRules(poll_seconds=0), quota_rules=self.quota,
+                  accounts=[], stop=stop, clock=lambda: NOW)
+        self.assertEqual(strategy.call_count, 2)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].startswith('opena2a-strategy-review'))

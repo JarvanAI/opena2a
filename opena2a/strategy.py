@@ -232,7 +232,7 @@ def latest_snapshots(root: Path, *, effective_only: bool = False):
 
 
 def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
-                     effective_only: bool = False) -> tuple[Path, Path, str]:
+                     effective_only: bool = False, allow_first: bool = False) -> tuple[Path | None, Path, str]:
     def resolve(path: Path) -> Path:
         return path if path.is_file() else root / path
 
@@ -246,7 +246,8 @@ def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
         source = 'confirmed' if start is not None else 'previous'
         if start is None:
             start = next((path for path in recent if end is not None and path.name < end.name), None)
-    if start is None or end is None or not start.is_file() or not end.is_file():
+    if (end is None or not end.is_file()
+            or (start is None and not allow_first) or (start is not None and not start.is_file())):
         raise RouteRulesError('strategy_snapshots_missing')
     return start, end, source
 

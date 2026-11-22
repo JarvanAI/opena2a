@@ -58,10 +58,10 @@ origin = "Human 2030-01-01"
 summary = "Fixture private policy"
 """)
 
-    def watch(self, at=NOW):
+    def watch(self, at=NOW, **options):
         from opena2a.daemon.strategy import watch_strategy
 
-        return watch_strategy(self.conn, root=self.root, channel=self.channel, now=at, rules_path=self.rules_path)
+        return watch_strategy(self.conn, root=self.root, channel=self.channel, now=at, rules_path=self.rules_path, **options)
 
     def snapshots(self):
         return sorted((self.root / 'strategy').glob('*-auto.json'))
@@ -123,3 +123,129 @@ summary = "Fixture private policy"
                 self.assertNotIn(private, body)
         stored = json.loads(self.snapshots()[-1].read_text())
         self.assertFalse(stored['preview'])
+
+    def enable_reviews(self, extra=''):
+        self.write_config('rsi.toml', 'version = 1\nchannel = "feishu"\n[llm_review]\nenabled = true\n' + extra)
+
+    def pending_notice(self):
+        path = self.root / 'strategy' / 'rsi-watch.json'
+        return json.loads(path.read_text()).get('pending_notice')
+
+    def test_first_violation_defers_and_then_merges_only_fixed_review_details(self):
+        from concurrent.futures import Future
+
+        self.enable_reviews()
+        self.expect('claude/opus')
+        jobs = {}
+        future = Future()
+        with patch('opena2a.daemon.strategy.DshStrategyReviewer') as provider:
+            self.assertEqual(self.watch(schedule_review=lambda *args: future, review_jobs=jobs), ())
+        provider.return_value.review.assert_not_called()
+        self.sender.assert_not_called()
+        notice = self.pending_notice()
+        self.assertEqual(notice['counts'], {'expectations': 1})
+        self.assertEqual(len(notice['cache_key']), 64)
+        future.set_result({'status': 'ok', 'result': {
+            'verdict': 'suspect_regression', 'summary': 'Fixture deepseek-flash <fixture> 22%',
+            'findings': [{'message': 'Fixture free text'}] * 2,
+        }})
+        self.assertEqual(self.watch('2030-01-01T12:00:50Z', review_jobs=jobs), ())
+        self.assertIsNone(self.pending_notice())
+        self.sender.assert_called_once()
+        message = self.sender.call_args.args[0]
+        self.assertIn('1 条期望违反（LLM 审查：疑似回归，2 项发现）', message)
+        for private in ('Fixture', 'deepseek', '<fixture>', '%', '2030'):
+            self.assertNotIn(private, message)
+
+    def test_running_review_and_daemon_restart_both_fall_back_next_cycle(self):
+        from concurrent.futures import Future
+
+        self.enable_reviews()
+        self.expect('claude/opus')
+        jobs = {}
+        future = Future()
+        self.watch(schedule_review=lambda *args: future, review_jobs=jobs)
+        self.assertIsNotNone(self.pending_notice())
+        self.watch('2030-01-01T12:00:50Z', review_jobs=jobs)
+        self.sender.assert_called_once()
+        self.assertNotIn('LLM', self.sender.call_args.args[0])
+        self.assertIsNone(self.pending_notice())
+        future.set_result({'status': 'failed', 'error_code': 'review_timeout'})
+        self.assertEqual(self.watch('2030-01-01T12:01:40Z', review_jobs=jobs), ('strategy_review_timeout',))
+        self.sender.assert_called_once()
+
+        self.accounts('fixture-next-day')
+        self.watch(LATER, schedule_review=lambda *args: Future(), review_jobs={})
+        self.assertIsNotNone(self.pending_notice())
+        self.watch('2030-01-02T12:00:05Z', review_jobs={})
+        self.assertEqual(self.sender.call_count, 2)
+        self.assertNotIn('LLM', self.sender.call_args.args[0])
+        self.assertIsNone(self.pending_notice())
+
+    def test_failed_review_and_failed_delivery_preserve_deterministic_notice(self):
+        from concurrent.futures import Future
+        from opena2a.daemon.delivery import FEISHU_FAILED
+
+        self.enable_reviews()
+        self.expect('claude/opus')
+        future, jobs = Future(), {}
+        self.watch(schedule_review=lambda *args: future, review_jobs=jobs)
+        future.set_result({'status': 'failed', 'error_code': 'review_credential_missing'})
+        self.sender.side_effect = [False, True]
+        self.assertCountEqual(self.watch('2030-01-01T12:00:50Z', review_jobs=jobs),
+                              ('strategy_review_unavailable', FEISHU_FAILED))
+        self.assertIsNotNone(self.pending_notice())
+        self.assertEqual(self.watch('2030-01-01T12:01:40Z', review_jobs=jobs), ())
+        self.assertIsNone(self.pending_notice())
+        self.assertEqual(self.sender.call_count, 2)
+        self.assertEqual(self.sender.call_args_list[0], self.sender.call_args_list[1])
+
+    def test_disabled_unchanged_and_comment_only_diffs_never_schedule(self):
+        from unittest.mock import Mock
+
+        schedule = Mock(side_effect=AssertionError('unexpected review submission'))
+        jobs = {}
+        self.watch(schedule_review=schedule, review_jobs=jobs)
+        self.enable_reviews()
+        self.watch(schedule_review=schedule, review_jobs=jobs)
+        self.rules_path.write_bytes(self.rules_path.read_bytes() + b'\n# Comment only\n')
+        self.watch(schedule_review=schedule, review_jobs=jobs)
+        schedule.assert_not_called()
+
+    def test_independent_notice_is_only_for_suspect_regression_and_throttles_daily(self):
+        from concurrent.futures import Future
+
+        self.enable_reviews('notify_on = ["needs_human", "suspect_regression"]\n')
+        self.watch()
+        jobs = {}
+        for index, (verdict, time) in enumerate((
+            ('needs_human', '2030-01-01T12:00:10Z'),
+            ('suspect_regression', '2030-01-01T12:01:00Z'),
+            ('suspect_regression', '2030-01-01T12:02:00Z'),
+        )):
+            future = Future()
+            self.write_config('strategy-expectations.toml', f'# Fixture {index}\n' +
+                              (self.config / 'strategy-expectations.toml').read_text())
+            with patch('opena2a.daemon.strategy.build_diff') as build:
+                build.return_value.has_substantive_changes = True
+                build.return_value.cache_key.return_value = 'f' * 64
+                self.watch(time, schedule_review=lambda *args: future, review_jobs=jobs)
+            future.set_result({'status': 'ok', 'result': {'verdict': verdict, 'findings': []}})
+            self.watch(time, review_jobs=jobs)
+        self.sender.assert_called_once()
+        self.assertIn('策略有 LLM 审查发现疑似回归（0 项发现）', self.sender.call_args.args[0])
+
+    def test_throttled_deterministic_risk_does_not_trigger_independent_notice(self):
+        from concurrent.futures import Future
+
+        self.enable_reviews()
+        self.expect('claude/opus')
+        self.watch()
+        self.sender.assert_called_once()
+        expectations = self.config / 'strategy-expectations.toml'
+        self.write_config(expectations.name, '# Fixture comment\n' + expectations.read_text())
+        future, jobs = Future(), {}
+        self.watch('2030-01-01T12:00:50Z', schedule_review=lambda *args: future, review_jobs=jobs)
+        future.set_result({'status': 'ok', 'result': {'verdict': 'suspect_regression', 'findings': []}})
+        self.watch('2030-01-01T12:01:40Z', review_jobs=jobs)
+        self.sender.assert_called_once()

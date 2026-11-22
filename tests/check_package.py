@@ -518,7 +518,7 @@ def check_package():
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
         for command in (('session', 'relocate'), ('rootorc', 'backup'), ('rootorc', 'takeover'),
-                        ('strategy', 'version'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
+                        ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report', 'dispatch'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)

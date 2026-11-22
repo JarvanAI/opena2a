@@ -228,4 +228,5 @@ def build_diff(before: dict | None, after: dict, baseline: str, *, max_input_cha
         guard_private_text(text)
     except (KeyError, TypeError, AttributeError, UnicodeError) as error:
         raise RouteRulesError('review_payload_rejected') from error
-    return ReviewDiff(payload, text, bool(counts['changed_combinations'] or new_failed or coverage or removed))
+    substantive = before is not after and bool(counts['changed_combinations'] or new_failed or coverage or removed)
+    return ReviewDiff(payload, text, substantive)
