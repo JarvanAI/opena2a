@@ -1,0 +1,359 @@
+"""Read cached routing results and store private strategy snapshots."""
+
+from contextlib import closing
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+from .cli_recommend import _clock, build_routing_catalog
+from .daemon.delivery import atomic_private_text
+from .quota.accounts import load_accounts
+from .quota.forecast import load_quota_rules
+from .router.recommend import Candidate, RouteRequest, recommend
+from .router.rules import ROLES, RULES_PATH, RouteRulesError, load_route_rules
+from .store import open_db, open_db_readonly
+from .strategy_config import load_expectations, load_settings
+from .timeutil import format_utc, utc_now
+
+_LABEL = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}')
+_SNAPSHOT_ID = re.compile(r'[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\.json')
+_CONFIRMED = 'confirmed.json'
+_DIGEST = re.compile(r'[0-9a-f]{64}')
+CHOICE_FIELDS = ('agent', 'account', 'model', 'effort')
+_SNAPSHOT_VERSION = 2
+
+
+def _choice(candidate: Candidate | None) -> dict | None:
+    if candidate is None:
+        return None
+    result = {field: getattr(candidate, field) for field in CHOICE_FIELDS}
+    if candidate.worker:
+        result['worker'] = _choice(candidate.worker)
+    return result
+
+
+def _combo(candidate: Candidate) -> tuple:
+    return candidate.agent, candidate.model, candidate.effort
+
+
+def _public_basis(basis: str) -> str | None:
+    if basis == 'Explicit account configuration' or re.fullmatch(r'Human [0-9]{4}-[0-9]{2}-[0-9]{2}', basis):
+        return basis
+    terms = {'Decision', 'Decisions', 'decision', 'section', 'sections', 'tasks', 'task', 'and'}
+    parts = basis.replace(',', '').split()
+    if len(basis) <= 120 and basis.isprintable() and parts and all(
+        term in terms or re.fullmatch(r'D?[0-9]+(?:\.[0-9]+)?', term) for term in parts
+    ):
+        return basis
+    return None
+
+
+def _route_rules(request, rules, reasons, exclusions) -> list[str]:
+    governing = (
+        rules.rootorc_rule if request.role == 'rootorc' else
+        'R-worker-order' if request.role == 'worker' else
+        'R-super-pool' if request.task_kind in rules.super_tasks else 'R-daily-medium'
+    )
+    return sorted({governing, *(item.rule for item in reasons),
+                   *(item.rule for item in exclusions if item.rule == 'R-plan-exclusions')})
+
+
+def _backup_coverage(rules, catalog, accounts, today, ranked_routes) -> list[dict]:
+    from .ops.rootorc_handoff import backup_routes
+
+    configured = backup_routes(catalog.rows, accounts, today, rules=rules)
+    rootorc = next((ranked for request, ranked in ranked_routes if request.role == 'rootorc'), [])
+    rows = []
+    for choice in rules.rootorc_chain:
+        selector = choice.selector
+        primary = selector.agent == 'claude'
+        matches = [item for item in rootorc if choice.matches(_combo(item), item.quota.pool)]
+        backups = [item for item in configured if choice.matches(
+            (item['agent'], item['model'], item['effort']), item['pool'],
+        )]
+        actual_effort = next((item.effort for item in matches), None)
+        if actual_effort is None and backups:
+            actual_effort = backups[0]['effort']
+        rows.append({
+            'agent': selector.agent, 'model': selector.model, 'effort': selector.effort or actual_effort,
+            'pool': choice.pool, 'plan': choice.plan, 'primary': primary, 'available': bool(matches),
+            'backup_configured': bool(backups),
+        })
+    return rows
+
+
+def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
+    results = []
+    plans = {account.id: (account.plan or '').lower() for account in accounts}
+    for entry in expectations:
+        failed = []
+        applicable = False
+        for request, ranked in ranked_routes:
+            if (request.role != entry.role or request.specialty != entry.specialty
+                    or entry.task is not None and request.task_kind != entry.task):
+                continue
+            matching = [
+                candidate for candidate in ranked
+                if (entry.plan is None or plans[candidate.account] == entry.plan)
+                and any(model.matches(_combo(candidate)) for model in entry.models)
+            ]
+            if entry.kind == 'prefer_when_present':
+                # Quota-limited alternatives can remain in the shortlist in save posture.
+                defaults = rules.preferred_combos(request.role, request.task_kind)
+                if entry.require_default and (not defaults or not entry.models[0].matches(defaults[0])):
+                    ok = False
+                elif not any(candidate.posture != 'save' and not any(
+                    reason.fact == 'human_reserved_pool' for reason in candidate.reasons
+                ) for candidate in matching):
+                    continue
+                else:
+                    ok = ranked[0] in matching
+            elif entry.kind == 'exclude':
+                ok = not matching
+            elif entry.kind == 'allow_only':
+                ok = len(matching) == len(ranked)
+            else:
+                chain = [item.selector for item in rules.rootorc_chain]
+                order = [next((index for index, model in enumerate(entry.models)
+                               if model.matches(_combo(candidate))), -1) for candidate in ranked]
+                ok = (len(chain) == len(entry.models)
+                      and all(expected.matches(actual) for expected, actual in zip(entry.models, chain))
+                      and -1 not in order and order == sorted(order))
+                if ok and entry.chain_plans is not None:
+                    ok = (entry.chain_plans == tuple(item.plan for item in rules.rootorc_chain)
+                          and all(entry.chain_plans[index] in (None, plans[candidate.account])
+                                  for index, candidate in zip(order, ranked)))
+            applicable = True
+            if not ok:
+                failed.append({'role': request.role, 'task_kind': request.task_kind, 'specialty': request.specialty})
+        results.append({
+            'id': entry.id, 'origin': entry.origin,
+            'status': 'fail' if failed else 'pass' if applicable else 'not_applicable',
+            'routes': failed,
+        })
+    return {'configured': bool(expectations), 'violations': sum(row['status'] == 'fail' for row in results),
+            'results': results}
+
+
+def audit(*, rules_path: Path | None = None, expectations_path: Path | None = None,
+          database: Path | None = None, initialize: bool = False, at: str | None = None) -> dict:
+    """Evaluate strategies from one SQLite read transaction without recording decisions."""
+    path = RULES_PATH if rules_path is None else rules_path
+    try:
+        rules_digest = sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        raise RouteRulesError('missing') from None
+    rules = load_route_rules(path)
+    if sha256(path.read_bytes()).hexdigest() != rules_digest:
+        raise RouteRulesError('strategy_inputs_changed')
+    expectations, expectations_digest = load_expectations(rules, expectations_path)
+    accounts, quota_rules = load_accounts(), load_quota_rules()
+    now, today = _clock() if at is None else (at, utc_now(at).astimezone().date())
+    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
+    requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
+    routes, ranked_routes = [], []
+    connect = open_db if initialize else open_db_readonly
+    with closing(connect(database)) as conn, conn:
+        conn.execute('BEGIN')
+        catalog = build_routing_catalog(conn, today)
+        for request in requests:
+            choice = recommend(
+                conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                catalog=catalog, now=now, today=today,
+            )
+            ranked = [item for item in (choice.primary, *choice.fallbacks) if item is not None]
+            ranked_routes.append((request, ranked))
+            shortlist_reasons = [reason for candidate in ranked[:4] for reason in candidate.reasons]
+            routes.append({
+                'role': request.role, 'task_kind': request.task_kind, 'specialty': request.specialty,
+                'primary': _choice(choice.primary),
+                'fallbacks': [_choice(candidate) for candidate in choice.fallbacks],
+                'primary_reasons': [reason.to_payload() for reason in choice.primary.reasons] if choice.primary else [],
+                'excluded': [exclusion.to_payload() for exclusion in choice.excluded],
+                'rules': _route_rules(request, rules, shortlist_reasons, choice.excluded),
+            })
+
+    return {
+        'version': _SNAPSHOT_VERSION, 'captured_at': now, 'rules_version': rules.version, 'routes': routes,
+        'rules_digest': rules_digest, 'expectations_digest': expectations_digest,
+        'preview': (rules_path is not None and path.resolve() != RULES_PATH.resolve()) or expectations_path is not None,
+        'expectations': _expectation_report(expectations, ranked_routes, rules, accounts),
+        'rule_metadata': {
+            key: {'basis': _public_basis(meta.basis), 'confirm_with_human': meta.confirm_with_human}
+            for key, meta in rules.metadata.items()
+        },
+        'backup_coverage': _backup_coverage(rules, catalog, accounts, today, ranked_routes),
+    }
+
+
+def save_snapshot(root: Path, label: str, data: dict) -> str:
+    if not _LABEL.fullmatch(label):
+        raise RouteRulesError('strategy_label')
+    stamp = utc_now().strftime('%Y%m%dT%H%M%S.%fZ')
+    destination = root / f'{stamp}-{label}.json'
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    atomic_private_text(destination, json.dumps(data, allow_nan=False, indent=2) + '\n')
+    return destination.name
+
+
+def snapshot(root: Path, label: str, *, rules_path: Path | None = None,
+             expectations_path: Path | None = None) -> str:
+    if not _LABEL.fullmatch(label):
+        raise RouteRulesError('strategy_label')
+    data = audit(rules_path=rules_path, expectations_path=expectations_path, initialize=True)
+    return save_snapshot(root, label, data)
+
+
+def latest_snapshots(root: Path, *, effective_only: bool = False):
+    for path in sorted(root.glob('*.json'), reverse=True):
+        if _SNAPSHOT_ID.fullmatch(path.name) and not path.is_symlink() and path.is_file():
+            if not effective_only or not read_snapshot(path).get('preview', False):
+                yield path
+
+
+def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
+                     effective_only: bool = False) -> tuple[Path, Path, str]:
+    def resolve(path: Path) -> Path:
+        return path if path.is_file() else root / path
+
+    recent = latest_snapshots(root, effective_only=effective_only)
+    end = resolve(after) if after is not None else next(recent, None)
+    source = 'explicit'
+    if before is not None:
+        start = resolve(before)
+    else:
+        start = confirmed_snapshot(root) if load_settings().baseline == 'confirmed' else None
+        source = 'confirmed' if start is not None else 'previous'
+        if start is None:
+            start = next((path for path in recent if end is not None and path.name < end.name), None)
+    if start is None or end is None or not start.is_file() or not end.is_file():
+        raise RouteRulesError('strategy_snapshots_missing')
+    return start, end, source
+
+
+def _parse_snapshot(content: bytes) -> dict:
+    try:
+        data = json.loads(content)
+        if data['version'] not in (1, _SNAPSHOT_VERSION):
+            raise ValueError
+        rows = data['routes']
+        by_request = {(row['role'], row['task_kind'], row['specialty'] or ''): row for row in rows}
+        if len(rows) != len(by_request):
+            raise ValueError
+        return data
+    except (KeyError, TypeError, ValueError):
+        raise RouteRulesError('strategy_snapshot_invalid') from None
+
+
+def read_snapshot(path: Path) -> dict:
+    return _parse_snapshot(path.read_bytes())
+
+
+def confirm(root: Path, name: str) -> dict:
+    if not _SNAPSHOT_ID.fullmatch(name):
+        raise RouteRulesError('strategy_snapshot_id')
+    snapshot_path = root / name
+    if snapshot_path.is_symlink() or not snapshot_path.is_file():
+        raise RouteRulesError('strategy_snapshot_id')
+    raw = snapshot_path.read_bytes()
+    data = _parse_snapshot(raw)
+    report = data.get('expectations', {})
+    if report.get('configured') is not True or not report.get('results'):
+        raise RouteRulesError('strategy_expectations_unchecked')
+    if report.get('violations') != 0 or any(
+        row['status'] not in ('pass', 'not_applicable') for row in report['results']
+    ):
+        raise RouteRulesError('strategy_expectations_failed')
+    rules = load_route_rules()
+    expectations, digest = load_expectations(rules)
+    if (data.get('rules_digest') != sha256(RULES_PATH.read_bytes()).hexdigest()
+            or not digest or data.get('expectations_digest') != digest
+            or {item.id for item in expectations} != {row['id'] for row in report['results']}):
+        raise RouteRulesError('strategy_snapshot_outdated')
+    receipt = {'snapshot': name, 'digest': sha256(raw).hexdigest(), 'confirmed_at': format_utc()}
+    atomic_private_text(root / _CONFIRMED, json.dumps(receipt) + '\n')
+    return receipt
+
+
+def confirmed_snapshot(root: Path) -> Path | None:
+    try:
+        raw = (root / _CONFIRMED).read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        record = json.loads(raw)
+        name, digest = record['snapshot'], record['digest']
+        if not _SNAPSHOT_ID.fullmatch(name) or not _DIGEST.fullmatch(digest):
+            raise ValueError
+        path = root / name
+        if path.is_symlink() or sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError
+        return path
+    except (KeyError, TypeError, ValueError, OSError):
+        raise RouteRulesError('strategy_baseline_invalid') from None
+
+
+def _shortlist(route: dict | None) -> dict | None:
+    if route is None:
+        return None
+    return {'primary': route['primary'], 'fallbacks': route['fallbacks'][:3]}
+
+
+def _delta(before: dict, after: dict, key: str) -> dict:
+    old, new = before.get(key, []), after.get(key, [])
+    return {'added': [item for item in new if item not in old], 'removed': [item for item in old if item not in new]}
+
+
+def _keyed_routes(data: dict) -> dict:
+    return {(row['role'], row['task_kind'], row['specialty'] or ''): row for row in data['routes']}
+
+
+def _rule_ids(row: dict | None) -> set[str]:
+    if row is None:
+        return set()
+    return set(row.get('rules', ())) | {item['rule'] for item in row.get('primary_reasons', ())}
+
+
+def compare(before: Path, after: Path, source: str = 'explicit') -> dict:
+    old_snapshot, new_snapshot = read_snapshot(before), read_snapshot(after)
+    old, new = _keyed_routes(old_snapshot), _keyed_routes(new_snapshot)
+    protected = set(load_settings().confirm_rules)
+    for snapshot_data in (old_snapshot, new_snapshot):
+        protected.update(key for key, meta in snapshot_data.get('rule_metadata', {}).items()
+                         if meta.get('confirm_with_human') is True)
+    summary = dict.fromkeys(('added', 'removed', 'changed', 'unchanged'), 0)
+    comparisons = []
+    for role, task, specialty in sorted(old.keys() | new.keys()):
+        key = (role, task, specialty)
+        left, right = old.get(key), new.get(key)
+        old_choices, new_choices = _shortlist(left), _shortlist(right)
+        reasons = _delta(left or {}, right or {}, 'primary_reasons')
+        exclusions = _delta(left or {}, right or {}, 'excluded')
+        if left is None:
+            status = 'added'
+        elif right is None:
+            status = 'removed'
+        elif old_choices != new_choices or any(reasons.values()) or any(exclusions.values()):
+            status = 'changed'
+        else:
+            status = 'unchanged'
+        summary[status] += 1
+        confirm_rules = (_rule_ids(left) | _rule_ids(right)) & protected if old_choices != new_choices else set()
+        confirm_rules.update(
+            item['rule'] for rows in exclusions.values() for item in rows
+            if item['rule'] == 'R-plan-exclusions' and item['rule'] in protected
+        )
+        comparisons.append({
+            'role': role, 'task_kind': task, 'specialty': specialty or None, 'status': status,
+            'before': old_choices, 'after': new_choices, 'primary_reasons': reasons, 'exclusions': exclusions,
+            'confirm_rules': sorted(confirm_rules),
+        })
+    total = len(comparisons)
+    return {
+        'from': before.name, 'to': after.name, 'comparisons': comparisons,
+        'baseline': source, 'human_review_count': sum(bool(row['confirm_rules']) for row in comparisons),
+        'expectations': {'before': old_snapshot.get('expectations'), 'after': new_snapshot.get('expectations')},
+        'summary': {'total': total, 'changed_combinations': total - summary['unchanged'], **summary},
+    }

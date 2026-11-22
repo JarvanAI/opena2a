@@ -23,6 +23,7 @@ def load_demo_snapshot():
 _STATIC = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/quota': ('quota.html', 'text/html; charset=utf-8'),
+    '/strategy': ('strategy.html', 'text/html; charset=utf-8'),
     '/navigation.css': ('navigation.css', 'text/css; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -30,6 +31,8 @@ _STATIC = {
     '/graph-view.js': ('graph-view.js', 'text/javascript; charset=utf-8'),
     '/quota.css': ('quota.css', 'text/css; charset=utf-8'),
     '/quota.js': ('quota.js', 'text/javascript; charset=utf-8'),
+    '/strategy.css': ('strategy.css', 'text/css; charset=utf-8'),
+    '/strategy.js': ('strategy.js', 'text/javascript; charset=utf-8'),
 }
 
 
@@ -85,17 +88,27 @@ def _read_quota():
     return snapshot
 
 
+def _read_strategy():
+    from .paths import data_dir
+    from .strategy_view import strategy_view
+
+    return strategy_view(data_dir() / 'strategy')
+
+
 def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_host=None):
     """Bind the read-only Web UI; a supplied directory snapshot keeps demo mode offline."""
     if snapshot is None:
         directory = _DirectoryCache(config).get
         quota = _read_quota
+        strategy = _read_strategy
     else:
         directory = lambda: snapshot
         quota = lambda: {'demo': True, 'rows': [], 'balances': [], 'sources': {}, 'reset_credits': []}
+        strategy = lambda: {'demo': True, 'snapshot': None, 'routes': []}
     api = {
         '/api/directory': (directory, b'directory_unavailable'),
         '/api/quota': (quota, b'quota_unavailable'),
+        '/api/strategy': (strategy, b'strategy_unavailable'),
     }
     allowed_hosts = {'127.0.0.1', 'localhost'}
     if host != '0.0.0.0':

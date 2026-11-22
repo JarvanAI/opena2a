@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>策略 · OpenA2A</title>
+  <link rel="stylesheet" href="/navigation.css">
+  <link rel="stylesheet" href="/strategy.css">
+  <script defer src="/strategy.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <nav class="app-nav" aria-label="OpenA2A">
+      <a href="/">名册</a>
+      <a href="/quota">额度</a>
+      <a href="/strategy" aria-current="page">策略</a>
+    </nav>
+  </header>
+  <main>
+    <header class="page-header">
+      <div>
+        <h1>策略</h1>
+        <p id="snapshot-status" class="muted" aria-live="polite">读取策略快照中…</p>
+      </div>
+      <button id="reload" type="button">刷新快照</button>
+    </header>
+    <section id="route-section" hidden aria-labelledby="route-heading">
+      <h2 id="route-heading">路由</h2>
+      <p id="baseline-status" class="muted"></p>
+      <div class="table-scroll" tabindex="0" aria-label="路由表">
+        <table>
+          <thead><tr><th scope="col">组合</th><th scope="col">首选与备选</th><th scope="col">规则依据</th><th scope="col">基线差异</th></tr></thead>
+          <tbody id="routes"></tbody>
+        </table>
+      </div>
+    </section>
+    <div id="details" class="details" hidden>
+      <section aria-labelledby="expectations-heading">
+        <h2 id="expectations-heading">期望核对</h2>
+        <p id="expectations-status" class="muted"></p>
+        <ul id="expectations"></ul>
+      </section>
+      <section aria-labelledby="coverage-heading">
+        <h2 id="coverage-heading">规则缺口与接管备选</h2>
+        <ul id="coverage"></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

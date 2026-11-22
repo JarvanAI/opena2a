@@ -404,6 +404,27 @@ class HumanChannel:
             return None
         return next((item for item in _records(reversed(content.splitlines())) if _valid_summary(item)), None)
 
+    def strategy_notice(self, counts, trigger, now, *, mode):
+        descriptions = {
+            'expectations': '{} 条期望违反',
+            'human_review': '{} 个组合需要 Human 核对',
+        }
+        if (not counts or counts.keys() - descriptions.keys()
+                or any(type(count) is not int or count <= 0 for count in counts.values())):
+            return 'write_failed'
+        day = utc_now(now).astimezone().date().isoformat()
+        categories = sorted(counts)
+        record = {'type': 'strategy_notice', 'day': day, 'at': format_utc(now),
+                  'categories': categories, 'counts': counts}
+        status = self._record(record)
+        if status != 'recorded':
+            return 'recorded' if status == 'duplicate' else status
+        if mode != 'feishu':
+            return 'recorded'
+        text = '，'.join(descriptions[key].format(counts[key]) for key in categories)
+        receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:strategy:{day}:{categories}').hex
+        return 'recorded' if self._send_feishu(f'策略有 {text}。回复“{trigger}”开始。', receipt) else FEISHU_FAILED
+
     def _record(self, record):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -450,6 +471,8 @@ def _records(lines):
 def _record_key(record):
     if record.get('type') == 'daily_summary':
         return ('daily_summary', record.get('day'))
+    if record.get('type') == 'strategy_notice':
+        return ('strategy_notice', record.get('day'), record.get('categories'))
     return ('alert', record.get('event_id'), record.get('stage', 'alert'))
 
 

@@ -22,7 +22,7 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 6)
+        self.assertEqual(rules.version, 7)
         self.assertEqual(rules.rootorc_agents, ('claude', 'antigravity', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
         self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
@@ -33,6 +33,7 @@ class RouteRulesTests(unittest.TestCase):
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
         self.assertEqual(rules.super_tasks, {'research', 'frontier', '3d'})
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
+        self.assertEqual(rules.worker_tasks, {'implement'})
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
@@ -88,7 +89,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 6', 'version = "fixture@example.com"', 'field'),
+            ('version = 7', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),

@@ -119,13 +119,19 @@ class CliRecommendTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exit:
             main(['recommend', '--help'])
         self.assertEqual(exit.exception.code, 0)
-        descriptions = load_route_rules().task_descriptions
-        self.assertEqual(set(descriptions), load_route_rules().task_kinds)
+        rules = load_route_rules()
+        descriptions = rules.task_descriptions
+        self.assertEqual(set(descriptions), rules.task_kinds)
+        self.assertEqual(descriptions['implement'], '实现与编码，按已批准的方案改代码和测试')
         for task, description in descriptions.items():
             self.assertIn(f'{task}  {description}', out.getvalue())
-            code, payload, err = self.invoke('recommend', '--role', 'suborc', '--task', task, '--json')
+            role = 'worker' if task == 'implement' else 'suborc'
+            code, payload, err = self.invoke('recommend', '--role', role, '--task', task, '--json')
             self.assertEqual((code, err), (0, ''))
             self.assertEqual(json.loads(payload)['task_description'], description)
+        for role in ('suborc', 'rootorc'):
+            self.assertEqual(self.invoke('recommend', '--role', role, '--task', 'implement'),
+                             (2, '', 'route_input\n'))
 
     def test_recommend_and_report_roundtrip_without_external_calls(self):
         self.prepare()

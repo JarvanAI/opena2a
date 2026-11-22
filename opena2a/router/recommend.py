@@ -367,7 +367,7 @@ def recommend(
     conn, request: RouteRequest, *, accounts: list[Account], rules: RouteRules, quota_rules: QuotaRules,
     catalog: Catalog, now: str, today: date,
 ) -> Recommendation:
-    if request.role not in ROLES or request.task_kind not in rules.task_kinds:
+    if request.role not in ROLES or request.task_kind not in rules.tasks_for_role(request.role):
         raise RouteRulesError('route_input')
     if request.specialty is not None and not valid_model_id(request.specialty):
         raise RouteRulesError('route_input')

@@ -91,6 +91,7 @@ class RouteRules:
     super_discouraged: tuple[ModelSelector, ...]
     specialty_models: tuple[ModelSelector, ...]
     worker_agents: tuple[str, ...]
+    worker_tasks: frozenset[str]
     worker_tiers: tuple[str, ...]
     weak_models: tuple[ModelSelector, ...]
     cursor_models: tuple[ModelSelector, ...]
@@ -115,7 +116,10 @@ class RouteRules:
 
     @property
     def task_kinds(self) -> frozenset[str]:
-        return self.daily_tasks | self.super_tasks
+        return self.daily_tasks | self.super_tasks | self.worker_tasks
+
+    def tasks_for_role(self, role: str) -> frozenset[str]:
+        return self.task_kinds if role == 'worker' else self.daily_tasks | self.super_tasks
 
     def expected_periods(self, account: Account, pool: str) -> tuple[str, ...]:
         plan = (account.plan or '').lower()
@@ -349,13 +353,14 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         rootorc = _section(data, 'rootorc', 'chain')
     daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models', 'task_efforts')
     frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models', 'task_defaults')
-    worker = _section(data, 'worker', 'agents tiers cursor_models', 'weak_models models defaults exclude_models')
+    worker = _section(data, 'worker', 'agents tiers cursor_models', 'tasks weak_models models defaults exclude_models')
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days')
     capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points max_open_outcome_hours')
     posture = _section(data, 'posture', 'save_below push_at_least push_reset_minutes push_min_credits')
     daily_tasks, super_tasks = _tasks(daily['tasks']), _tasks(frontier['tasks'])
-    if daily_tasks & super_tasks:
+    worker_tasks = _tasks(worker['tasks']) if 'tasks' in worker else frozenset()
+    if daily_tasks & super_tasks or worker_tasks & (daily_tasks | super_tasks):
         raise RouteRulesError('task_kind')
     try:
         mapping = load_mapping(_DATA_PATH / 'aa-map.toml')
@@ -405,7 +410,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     }
     if any(not selectors for selectors in task_defaults.values()):
         raise RouteRulesError('combination')
-    all_tasks = daily_tasks | super_tasks
+    all_tasks = daily_tasks | super_tasks | worker_tasks
     descriptions = _task_fields(data.get('tasks', {}), all_tasks)
     if 'tasks' in data and (descriptions.keys() != all_tasks or any(
         not isinstance(text, str) or not text.strip() or not text.isprintable() for text in descriptions.values()
@@ -434,6 +439,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         super_discouraged=_selectors(frontier['allow_discouraged'], super_combos, precise=True),
         specialty_models=specialty_models,
         worker_agents=worker_agents,
+        worker_tasks=worker_tasks,
         worker_tiers=_enum(worker['tiers'], TIERS),
         weak_models=weak_models,
         cursor_models=_selectors(worker['cursor_models'], {combo for combo in combos if combo[0] == 'cursor'}),

@@ -105,12 +105,13 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(self.route(models, unavailable, role='rootorc')['primary']['model'], 'gemini-4-neon')
         self.assertEqual(self.route(models, [CODEX], role='rootorc')['primary']['model'], 'gpt-6.2-astra')
 
-    def test_worker_prefers_sol_medium_and_saves_with_grok_cursor_then_dsh(self):
+    def test_worker_prefers_sol_high_and_saves_with_grok_cursor_then_dsh(self):
         self.active('codex-auth', CODEX)
         self.active('grok-switch', GROK)
         models = [
             combo('codex', 'gpt-6-luna', 'high'),
             combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
             combo('codex', 'gpt-6.2-sol', 'low'),
             combo('grok', 'grok-4.7', 'high'),
             combo('cursor', 'grok-4.7-low', pool='cursor-models'),
@@ -118,8 +119,9 @@ class RecommendTests(unittest.TestCase):
         ]
         accounts = [CODEX, GROK, CURSOR, DSH]
         route = self.route(models, accounts, role='worker')
-        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gpt-6.2-sol', 'medium'))
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gpt-6.2-sol', 'high'))
         self.assertEqual([item['agent'] for item in route['fallbacks']], ['grok', 'cursor', 'dsh'])
+        self.assertEqual(self.route(models, accounts, role='worker', task='implement')['primary']['effort'], 'high')
 
         self.usage(CODEX, 'default', 98)
         route = self.route(models, accounts, role='worker')
@@ -269,7 +271,7 @@ class RecommendTests(unittest.TestCase):
         self.active('codex-auth', CODEX)
         models = [
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
-            combo('codex', 'gpt-6.2-sol', 'medium', tier='medium'),
+            combo('codex', 'gpt-6.2-sol', 'high', tier='medium'),
         ]
         deadline = date(2030, 1, 2)
         route = self.route(models, [AGY, CODEX, replace(ULTRA, paused_until=deadline)])
@@ -448,9 +450,8 @@ class RecommendTests(unittest.TestCase):
         self.usage(CODEX, 'default', 23)
         self.usage(AGY, 'gemini', 39)
         models = [
-            combo('codex', 'gpt-6.2-sol', 'high', 'high', cost=1, default=True),
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium', cost=1, default=True),
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
-            combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
         ]
         routes = []
         for prediction in (Forecast('exhausts_before_reset'), Forecast('lasts_to_reset', unused_at_reset=40)):

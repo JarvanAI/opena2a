@@ -56,6 +56,141 @@ class CliStrategyTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         return self.data / 'strategy' / out.strip()
 
+    def expectation(self, model='claude/fable', *, path=None):
+        path = path or self.data.parent / 'config' / 'strategy-expectations.toml'
+        path.write_text(f"""version = 1
+[[expectation]]
+id = "fixture-pro-model"
+kind = "exclude"
+role = "rootorc"
+task = "design"
+model = "{model}"
+plan = "pro"
+origin = "Human 2030-01-01"
+summary = "Fixture private rule summary"
+""", encoding='utf-8')
+        path.chmod(0o600)
+        return path
+
+    def test_check_is_read_only_and_snapshot_records_failed_expectations(self):
+        self.expectation()
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        self.assertFalse((self.data / 'strategy').exists())
+        proposal = self.expectation('claude/opus/xhigh', path=self.root / 'proposal.toml')
+        code, out, err = self.invoke('check', '--expectations', str(proposal))
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('fixture-pro-model', out)
+        self.assertNotIn('Fixture private rule summary', out)
+        snap = self.snapshot('--expectations', str(proposal))
+        report = json.loads(snap.read_text())['expectations']
+        self.assertEqual(report, {'configured': True, 'violations': 1, 'results': [{
+            'id': 'fixture-pro-model', 'origin': 'Human 2030-01-01', 'status': 'fail',
+            'routes': [{'role': 'rootorc', 'task_kind': 'design', 'specialty': None}],
+        }]})
+        self.assertNotIn('Fixture private rule summary', snap.read_text())
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 0)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM quota_runs').fetchone()[0], 0)
+
+    def test_worker_expectation_detects_a_changed_default_without_full_inventory(self):
+        path = self.expectation()
+        example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
+        path.write_bytes(example.read_bytes())
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        proposed = self.root / 'old-default.toml'
+        proposed.write_text(RULES_PATH.read_text().replace('codex/gpt-6.2-sol/high', 'codex/gpt-6.2-sol/medium'),
+                            encoding='utf-8')
+        code, out, err = self.invoke('check', '--rules', str(proposed), '--json')
+        self.assertEqual((code, err), (1, ''))
+        report = json.loads(out)
+        failure, = (row for row in report['results'] if row['status'] == 'fail')
+        self.assertEqual(failure['id'], 'worker-sol-high')
+        self.assertIn({'role': 'worker', 'task_kind': 'implement', 'specialty': None}, failure['routes'])
+
+    def test_expectation_file_validation_rejects_unknown_fields_and_invalid_selectors(self):
+        path = self.expectation('claude/fixture-invalid')
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_expectation_selector\n'))
+        self.expectation()
+        path.write_text(path.read_text() + 'unknown = true\n', encoding='utf-8')
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_expectations_invalid\n'))
+        self.expectation()
+        path.chmod(0o644)
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_config_permissions\n'))
+
+    def test_chain_expectation_checks_ultra_plan_and_astra_high_without_full_inventory(self):
+        path = self.expectation()
+        example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
+        path.write_bytes(example.read_bytes())
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        variants = (
+            ('model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra"',
+             'model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "pro"'),
+            ('model = "codex/gpt-6.2-astra/high", pool', 'model = "codex/gpt-6.2-astra/xhigh", pool'),
+        )
+        proposed = self.root / 'proposed-rules.toml'
+        for before, after in variants:
+            with self.subTest(after=after):
+                proposed.write_text(RULES_PATH.read_text().replace(before, after), encoding='utf-8')
+                code, out, err = self.invoke('check', '--rules', str(proposed))
+                self.assertEqual((code, err), (1, ''))
+                self.assertIn('rootorc-chain-order', out)
+
+    def test_guarded_change_uses_confirmed_baseline_and_retains_old_protection(self):
+        self.expectation()
+        baseline = self.snapshot('--label', 'approved')
+        code, out, err = self.invoke('confirm', '--snapshot', baseline.name)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(baseline.name, out)
+        self.snapshot('--label', 'same')
+        preview = self.root / 'proposal.toml'
+        preview.write_text(RULES_PATH.read_text().replace('confirm_with_human = true', 'confirm_with_human = false'),
+                           encoding='utf-8')
+        config = self.data.parent / 'config' / 'accounts.toml'
+        config.write_text(config.read_text() + 'paused_until = "2099-12-31"\n', encoding='utf-8')
+        proposed = self.snapshot('--rules', str(preview), '--label', 'after')
+        code, out, err = self.invoke('diff', '--json')
+        self.assertEqual((code, err), (0, ''))
+        delta = json.loads(out)
+        self.assertEqual((delta['from'], delta['to'], delta['baseline']), (baseline.name, proposed.name, 'confirmed'))
+        self.assertEqual(delta['human_review_count'], 6)
+        self.assertTrue(all('R-rootorc-chain' in row['confirm_rules'] for row in delta['comparisons']
+                            if row['role'] == 'rootorc'))
+        self.assertEqual(self.invoke('confirm', '--snapshot', proposed.name),
+                         (2, '', 'strategy_snapshot_outdated\n'))
+
+        effective = self.snapshot('--label', 'new-approved')
+        self.assertEqual(self.invoke('confirm', '--snapshot', effective.name)[0], 0)
+        code, out, err = self.invoke('diff', '--json')
+        self.assertEqual((code, err), (0, ''))
+        delta = json.loads(out)
+        self.assertEqual((delta['from'], delta['human_review_count']), (effective.name, 0))
+        receipt = self.data / 'strategy' / 'confirmed.json'
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+
+    def test_confirm_rejects_unchecked_failed_and_external_snapshots(self):
+        unchecked = self.snapshot()
+        self.assertEqual(self.invoke('confirm', '--snapshot', unchecked.name),
+                         (2, '', 'strategy_expectations_unchecked\n'))
+        self.expectation('claude/opus/xhigh')
+        failed = self.snapshot()
+        self.assertEqual(self.invoke('confirm', '--snapshot', failed.name),
+                         (2, '', 'strategy_expectations_failed\n'))
+        self.assertEqual(self.invoke('confirm', '--snapshot', str(failed)), (2, '', 'strategy_snapshot_id\n'))
+        self.assertFalse((self.data / 'strategy' / 'confirmed.json').exists())
+
+    def test_plan_exclusion_change_requires_review_even_when_choices_are_identical(self):
+        before = self.snapshot()
+        preview = self.root / 'proposal.toml'
+        preview.write_text(RULES_PATH.read_text().replace('exclude_models = ["claude/fable"]', 'exclude_models = []'),
+                           encoding='utf-8')
+        after = self.snapshot('--rules', str(preview))
+        code, out, err = self.invoke('diff', '--from', before.name, '--to', after.name, '--json')
+        self.assertEqual((code, err), (0, ''))
+        data = json.loads(out)
+        self.assertEqual(data['human_review_count'], 6)
+        for row in data['comparisons']:
+            self.assertEqual(row['before'], row['after'])
+            self.assertEqual(row['confirm_rules'], ['R-plan-exclusions'] if row['role'] == 'rootorc' else [])
+
     def test_snapshot_evaluates_entire_matrix_from_cache_without_saving_dispatches(self):
         rules = load_route_rules()
         root = self.data / 'strategy'
@@ -64,7 +199,8 @@ class CliStrategyTests(unittest.TestCase):
         path = self.snapshot('--rules', str(RULES_PATH), '--label', 'baseline')
         raw = path.read_text()
         data = json.loads(raw)
-        expected = {(role, task, None) for role in ROLES for task in rules.task_kinds}
+        expected = {(role, task, None) for role in ROLES for task in rules.daily_tasks | rules.super_tasks}
+        expected.add(('worker', 'implement', None))
         expected.update(('suborc', task, 'security') for task in rules.super_tasks)
         actual = {(row['role'], row['task_kind'], row['specialty']) for row in data['routes']}
         self.assertEqual(actual, expected)
@@ -93,7 +229,7 @@ class CliStrategyTests(unittest.TestCase):
         self.assertEqual(diff['from'], old.name)
         self.assertEqual(diff['to'], new.name)
         self.assertEqual(diff['summary'], {
-            'total': 24, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 13,
+            'total': 25, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 14,
         })
         row = next(row for row in diff['comparisons'] if (row['role'], row['task_kind']) == ('rootorc', 'design'))
         self.assertEqual(row['before']['primary']['model'], 'opus')
@@ -105,7 +241,7 @@ class CliStrategyTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         self.assertIn('opus/xhigh <claude-test> → —', out)
         self.assertIn('R-account-paused account_paused', out)
-        self.assertIn('11/24 combinations changed', out)
+        self.assertIn('11/25 combinations changed', out)
 
     def test_identical_strategies_ignore_snapshot_identity(self):
         self.snapshot('--label', 'one')

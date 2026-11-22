@@ -1,0 +1,135 @@
+'use strict';
+
+const byId = (id) => document.getElementById(id);
+const statusLabels = { added: '新增', removed: '已移除', changed: '有变化', unchanged: '相同' };
+const expectationLabels = { pass: '通过', fail: '违反', not_applicable: '不适用' };
+
+function node(tag, text, cssClass) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (cssClass) element.className = cssClass;
+  return element;
+}
+
+function routeLabel(route) {
+  return [route.role, route.task_kind, route.specialty ? `+${route.specialty}` : null].filter(Boolean).join(' ');
+}
+
+function choices(route) {
+  const list = node('ol', undefined, 'choices');
+  const ranked = [route?.primary, ...(route?.fallbacks || []).slice(0, 3)];
+  ranked.forEach((candidate, index) => {
+    const row = node('li');
+    const label = index === 0 ? '首选' : `备选 ${index}`;
+    const text = candidate
+      ? [candidate.agent, candidate.model, candidate.effort, `@${candidate.account}`].filter(Boolean).join(' ')
+      : '—';
+    row.append(node('span', label, 'choice-role'), node('code', text));
+    list.append(row);
+  });
+  return list;
+}
+
+function rules(rows) {
+  const list = node('ul', undefined, 'rules');
+  rows.forEach((rule) => {
+    const item = node('li');
+    item.append(node('code', rule.id), node('span', rule.basis ? ` · ${rule.basis}` : ''));
+    if (rule.confirm_with_human) item.append(node('span', ' · 需 Human 确认', 'pending'));
+    list.append(item);
+  });
+  return list.children.length ? list : node('span', '—', 'muted');
+}
+
+function difference(change) {
+  const wrapper = node('div');
+  wrapper.append(node('span', change ? statusLabels[change.status] : '待比较', 'muted'));
+  if (!change) return wrapper;
+  if (change.confirm_rules.length) {
+    wrapper.append(node('div', `需要 Human 核对 · ${change.confirm_rules.join('、')}`, 'pending'));
+  }
+  if (change.status === 'changed' || change.status === 'removed') {
+    const details = node('details');
+    details.append(node('summary', '查看基线候选'), choices(change.before));
+    wrapper.append(details);
+  }
+  return wrapper;
+}
+
+function renderRoutes(view) {
+  const rows = view.routes.map((route) => {
+    const row = node('tr');
+    const header = node('th', routeLabel(route), 'tuple');
+    header.scope = 'row';
+    const cells = [choices(route), rules(route.rules), difference(route.difference)].map((content) => {
+      const cell = node('td');
+      cell.append(content);
+      return cell;
+    });
+    row.append(header, ...cells);
+    return row;
+  });
+  byId('routes').replaceChildren(...rows);
+  const comparison = view.comparison;
+  const baseline = view.confirmed ? `已确认基线 ${view.confirmed}` : '待首次 Human 确认';
+  const compared = comparison?.baseline === 'previous' ? ` · 与上一份 ${comparison.from} 比较` : '';
+  const changes = comparison
+    ? ` · ${comparison.summary.changed_combinations} 个组合变化，${comparison.human_review_count} 个待核对`
+    : '';
+  byId('baseline-status').textContent = baseline + compared + changes;
+}
+
+function renderExpectations(report) {
+  byId('expectations-status').textContent = report?.configured
+    ? `${report.results.length} 条期望，${report.violations} 条违反`
+    : '当前快照未记录已配置的期望。';
+  const rows = (report?.results || []).map((result) => {
+    const changed = result.routes.map(routeLabel).join('、');
+    const text = [expectationLabels[result.status], result.id, result.origin, changed].filter(Boolean).join(' · ');
+    return node('li', text, result.status === 'fail' ? 'warning' : '');
+  });
+  byId('expectations').replaceChildren(...rows);
+}
+
+function renderCoverage(view) {
+  const rows = view.gaps.map((gap) => node('li', `${gap.role} · 缺少可核对的路由规则`, 'pending'));
+  for (const route of view.backup_coverage) {
+    const title = [route.agent, route.model, route.effort || '最高支持档', route.plan, route.pool].filter(Boolean).join(' ');
+    const coverage = route.primary
+      ? (route.available ? '现任提供方有可用候选' : '现任提供方暂无可用候选')
+      : (route.backup_configured ? '符合备选账号配置' : '缺少符合条件的备选账号配置');
+    rows.push(node('li', `${title} · ${coverage}`));
+  }
+  if (!view.backup_coverage.length) rows.push(node('li', '当前快照未记录 rootorc 接管覆盖。', 'muted'));
+  byId('coverage').replaceChildren(...rows);
+}
+
+async function refresh() {
+  const reload = byId('reload');
+  const status = byId('snapshot-status');
+  reload.disabled = true;
+  status.className = 'muted';
+  try {
+    const response = await fetch('/api/strategy', { cache: 'no-store' });
+    if (!response.ok) throw new Error('strategy_unavailable');
+    const view = await response.json();
+    byId('route-section').hidden = !view.snapshot;
+    byId('details').hidden = !view.snapshot;
+    if (!view.snapshot) {
+      status.textContent = view.demo ? '演示模式不读取私有策略快照。' : '暂无策略快照。';
+      return;
+    }
+    status.textContent = `快照 ${view.snapshot} · ${view.captured_at}`;
+    renderRoutes(view);
+    renderExpectations(view.expectations);
+    renderCoverage(view);
+  } catch (_) {
+    status.className = 'warning';
+    status.textContent = '无法读取当前策略快照。';
+  } finally {
+    reload.disabled = false;
+  }
+}
+
+byId('reload').addEventListener('click', refresh);
+refresh();

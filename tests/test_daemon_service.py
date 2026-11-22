@@ -227,6 +227,7 @@ class ServiceTests(unittest.TestCase):
 
         with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),
               patch('opena2a.daemon.service.observe_runtime', return_value=self.snapshot),
+              patch('opena2a.daemon.strategy.watch_strategy', return_value=()) as strategy,
               patch('http.client.HTTPSConnection', side_effect=AssertionError('unexpected webhook')),
               patch('opena2a.runner.subprocess.Popen', side_effect=AssertionError('unexpected real subprocess'))):
             settings = load_daemon_config(config)
@@ -234,7 +235,9 @@ class ServiceTests(unittest.TestCase):
                            runner=command, clock=lambda: NOW, once=True)
             serve(**options, dry_run=True)
             self.assertEqual(observed, [])
+            strategy.assert_not_called()
             result = serve(**options)
+            strategy.assert_called_once()
         self.assertEqual(observed, ['alert', 'summary'])
         self.assertEqual(result['delivery'], ['recorded'])
         self.assertNotIn('human_channel_feishu_failed', result['degraded'])
