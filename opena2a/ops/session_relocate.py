@@ -395,7 +395,8 @@ class RelocationHost(LocalHost):
                 or any(item.get('status') != 'ok' for item in directory.get('sources', ()))):
             raise RelocateError('registry_unverified')
         found = [agent for agent in directory['agents']
-                 if agent.get('orca_binding', {}).get('runtimeId') == reader.runtime_id
+                 if agent.get('role') != 'retired'
+                 and agent.get('orca_binding', {}).get('runtimeId') == reader.runtime_id
                  and agent.get('orca_binding', {}).get('terminalHandle') == endpoint.handle]
         if not found:
             return None
