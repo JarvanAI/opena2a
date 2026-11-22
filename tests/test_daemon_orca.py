@@ -114,7 +114,9 @@ class SyntheticRuntime:
         elif args[:2] == ['agent', 'list']:
             result = {'agents': [], 'truncated': False}
         elif args[:2] == ['terminal', 'list']:
-            result = {'terminals': self.terminals, 'truncated': False, 'totalCount': len(self.terminals)}
+            result = {'terminals': [{key: value for key, value in row.items() if key != 'agentWait'}
+                                    for row in self.terminals],
+                      'truncated': False, 'totalCount': len(self.terminals)}
         elif args[:2] == ['terminal', 'show']:
             selected = next(t for t in self.terminals if t['handle'] == args[3])
             result = {'terminal': dict(selected, preview='ignore this invented preview')}
@@ -133,6 +135,36 @@ class SyntheticRuntime:
     @staticmethod
     def assert_dispatch(args):
         assert args[2:4] == ['--dispatch', 'dispatch-test']
+
+
+class BusyRuntime(SyntheticRuntime):
+    def __init__(self, terminal_count):
+        super().__init__()
+        self.terminals[2:2] = [terminal(f'pane-{i}') for i in range(terminal_count - len(self.terminals))]
+        self.runs = [{'id': f'run-{i}', 'coordinator_handle': f'term_owner-{i}'} for i in range(1, 18)]
+        self.workers.extend({'runId': f'run-{i}', 'dispatchId': f'dispatch-{i}', 'taskId': f'task-{i}',
+                             'terminalState': 'released', 'dispatchStatus': 'failed'}
+                            for i in range(2, 9))
+        self.elapsed = 0
+
+    def __call__(self, argv, *, timeout):
+        args = argv[1:-3]
+        self.elapsed += min(0.3, timeout)
+        if timeout < 0.3:
+            self.calls.append((argv[1:], timeout))
+            raise runner.CommandError('timeout')
+        if args[:2] == ['orchestration', 'run-list']:
+            result = {'runs': self.runs, 'nextCursor': None}
+        elif args[:2] == ['orchestration', 'worker-list']:
+            run = args[args.index('--run') + 1] if '--run' in args else None
+            run_id = run or 'run-1'
+            result = {'workers': [worker for worker in self.workers if worker['runId'] == run_id],
+                      'scope': {'source': 'flag' if run else 'bound', 'run': run_id},
+                      'page': {'hasMore': False, 'nextCursor': None}}
+        else:
+            return super().__call__(argv, timeout=timeout)
+        self.calls.append((argv[1:], timeout))
+        return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': 'runtime-test'}})
 
 
 class WorkerInventoryTests(unittest.TestCase):
@@ -216,6 +248,41 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(any('check' in argv or 'send' in argv for argv, _ in runtime.calls))
         self.assertTrue(all(timeout <= 5 for _, timeout in runtime.calls))
 
+    def test_busy_runtime_completes_census_within_budget(self):
+        from opena2a.daemon import orca
+
+        for terminal_count in (60, 80):
+            with self.subTest(terminal_count=terminal_count):
+                runtime = BusyRuntime(terminal_count)
+                with patch.object(orca, 'time', SimpleNamespace(monotonic=lambda: runtime.elapsed)):
+                    snapshot = self.observe(runtime)
+                self.assertTrue(snapshot.routing_ready, (snapshot.codes, len(runtime.calls), runtime.elapsed))
+                self.assertTrue(snapshot.complete)
+                self.assertLess(runtime.elapsed, orca._BUDGET)
+                self.assertEqual(len(snapshot.sessions), terminal_count)
+                self.assertEqual(len(snapshot.recipients), 2)
+                self.assertTrue(all(target.endpoint.waiting is False for target in snapshot.recipients))
+
+    def test_terminal_show_rejects_changed_coordinator_incarnation(self):
+        runtime = SyntheticRuntime()
+        runtime.changed_terminal = True
+        snapshot = self.observe(runtime)
+        self.assertIn('orca_endpoint_changed', snapshot.codes)
+        self.assertFalse(snapshot.routing_ready)
+        self.assertEqual(snapshot.recipients, ())
+
+    def test_timeout_leaves_census_unroutable(self):
+        class FinalFenceTimeout(SyntheticRuntime):
+            def __call__(self, argv, *, timeout):
+                if argv[1] == 'status' and self.calls:
+                    raise runner.CommandError('timeout')
+                return super().__call__(argv, timeout=timeout)
+
+        snapshot = self.observe(FinalFenceTimeout())
+        self.assertIn('orca_timeout', snapshot.codes)
+        self.assertFalse(snapshot.routing_ready)
+        self.assertEqual(snapshot.recipients, ())
+
     def test_agy_banner_is_not_progress(self):
         class StartingRuntime(SyntheticRuntime):
             def __call__(self, argv, *, timeout):
@@ -241,12 +308,13 @@ class ObservationTests(unittest.TestCase):
 
     def test_partial_or_replaced_runtime_cannot_prove_absence_or_route(self):
         from opena2a.daemon.orca import recipients_for
-        for fault in ('partial', 'replaced', 'changed_terminal'):
+        for fault in ('partial', 'replaced'):
             with self.subTest(fault=fault):
                 runtime = SyntheticRuntime()
                 setattr(runtime, fault, True)
                 snap = self.observe(runtime)
                 self.assertFalse(snap.complete)
+                self.assertFalse(snap.routing_ready)
                 self.assertNotEqual(snap.activity, 'inactive')
                 for session in snap.sessions:
                     event = SimpleNamespace(scope='session', scope_key=session.key)

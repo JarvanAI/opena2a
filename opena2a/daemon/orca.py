@@ -124,7 +124,6 @@ class RuntimeSnapshot:
 @dataclass
 class ObservationCursor:
     worker_page: str | None = field(default=None, repr=False)
-    terminal_offset: int = 0
 
 
 def _key(secret, *parts):
@@ -656,29 +655,27 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                 or terminals.get('totalCount', len(terminal_rows)) != len(terminal_rows)
                 or any(item.get('hostScope', {}).get('omittedHostIds') for item in (agents, terminals))):
             codes.add('orca_terminal_incomplete')
-        workers = _paged_workers(reader, cursor, codes)
-        positive |= any(row.get('projection', {}).get('liveness', {}).get('verdict') == 'live' for row in workers)
         runs = _runs(reader)
+        workers = _paged_workers(reader, cursor, codes, runs=runs)
+        positive |= any(row.get('projection', {}).get('liveness', {}).get('verdict') == 'live' for row in workers)
         worker_handles = {(row.get('resource') or {}).get('terminalHandle') for row in workers
                           if row.get('terminalState') != 'released'}
         coordinator_handles = {row.get('coordinator_handle') for row in runs.values()}
-        n = len(terminal_rows)
-        offset = (cursor.terminal_offset % n) if cursor and n else 0
-        rotated = terminal_rows[offset:] + terminal_rows[:offset]
-        rotated.sort(key=lambda row: row.get('handle') not in worker_handles | coordinator_handles)
-        for listed in rotated:
+        detail_handles = worker_handles | coordinator_handles
+        for listed in terminal_rows:
             if listed.get('connected') is not True or listed.get('orphaned') is True:
                 continue
-            expected = _endpoint(listed)
-            actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', expected.handle).get('terminal')))
-            if not _same_endpoint(expected, actual):
-                raise CommandError('orca_endpoint_changed')
-            endpoints[actual.handle] = actual
+            endpoint = _endpoint(listed)
+            # The list supplies census evidence. Check current identity and detail fields for routing endpoints.
+            if endpoint.handle in detail_handles:
+                actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', endpoint.handle).get('terminal')))
+                if not _same_endpoint(endpoint, actual):
+                    raise CommandError('orca_endpoint_changed')
+                endpoint = actual
+            endpoints[endpoint.handle] = endpoint
             if _identifier(listed.get('tabId')):
-                tab_keys[actual.handle] = reader.key('tab', reader.runtime_id, actual.workspace, listed['tabId'])
-            positive |= actual.connected and actual.agent is not None
-            if cursor:
-                cursor.terminal_offset += 1
+                tab_keys[endpoint.handle] = reader.key('tab', reader.runtime_id, endpoint.workspace, listed['tabId'])
+            positive |= endpoint.connected and endpoint.agent is not None
         census_complete = not codes and not any(
             row.get('projection', {}).get('liveness', {}).get('verdict') not in ('live', 'exited')
             and row.get('terminalState') == 'active' for row in workers
