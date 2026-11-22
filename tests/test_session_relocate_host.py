@@ -49,6 +49,7 @@ class FakeRuntime:
         self.verify_registry = True
         self.run_state = {'id': RUN, 'coordinator_handle': 'term_source', 'consumer_generation': 1}
         self.registry = None
+        self.other_registry_records = []
 
     def query(self, *args, timeout=None):
         area, operation, *more = args
@@ -102,7 +103,8 @@ class FakeRuntime:
             self.version_commands.append(command[0])
             return self.version if command[0] != self.executable else '1.4.263'
         if command[-1] == 'list':
-            return json.dumps({'view': 'current-diagnostic', 'agents': [self.registry] if self.registry else []})
+            records = [self.registry] if self.registry else []
+            return json.dumps({'view': 'current-diagnostic', 'agents': records + self.other_registry_records})
         if 'show' in command:
             return json.dumps(self.registry)
         if 'observe' in command:
@@ -263,6 +265,27 @@ class NativeRelocationTests(unittest.TestCase):
         cmdline.write_bytes(cmdline.read_bytes().replace(os.fsencode(self.executable) + b'\0',
                                                         os.fsencode(inner) + b'\0', 1))
         return inner
+
+    def test_registry_identity_resolves_active_record_shared_with_retired_record(self):
+        self.runtime.other_registry_records.append(dict(
+            self.runtime.registry, agent_name='fixture-retired', role='retired'))
+        _, endpoint = self.host.endpoint(self.runtime, 'term_source')
+
+        self.assertEqual(self.host.registry_identity(self.runtime, endpoint), IDENTITY)
+
+    def test_registry_identity_rejects_two_non_retired_records(self):
+        self.runtime.other_registry_records.append(dict(
+            self.runtime.registry, agent_name='fixture-worker', role='worker'))
+        _, endpoint = self.host.endpoint(self.runtime, 'term_source')
+
+        with self.assertRaisesRegex(RelocateError, '^registry_unverified$'):
+            self.host.registry_identity(self.runtime, endpoint)
+
+    def test_registry_identity_returns_none_for_retired_only_binding(self):
+        self.runtime.registry['role'] = 'retired'
+        _, endpoint = self.host.endpoint(self.runtime, 'term_source')
+
+        self.assertIsNone(self.host.registry_identity(self.runtime, endpoint))
 
     def test_wrapped_source_exit_resume_and_target_readiness(self):
         from shutil import rmtree
