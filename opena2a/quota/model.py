@@ -45,12 +45,22 @@ class ResetCredits:
     expiries: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Balance:
+    account: str
+    currency: str
+    total_balance: str
+    is_available: bool
+    observed_at: str
+
+
 @dataclass
 class ParseResult:
     observations: list[Observation] = field(default_factory=list)
     credits: list[ResetCredits] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     active: dict[str, str] = field(default_factory=dict)
+    balances: list[Balance] = field(default_factory=list)
 
 
 class QuotaSourceError(Exception):

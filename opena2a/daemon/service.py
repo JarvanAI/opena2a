@@ -26,7 +26,7 @@ from ..ops.codex import advise_switch
 from ..ops.grok import advise_isolation
 from ..ops.playbooks import PlaybookError, load_playbooks
 from ..paths import config_dir
-from ..quota.collect import SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
+from ..quota.collect import COLLECTABLE_SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
 from ..router.rules import load_route_rules
@@ -570,7 +570,7 @@ def _managed_runner(config, stop):
 
 def _latest_sources(conn):
     result = {}
-    for source in SOURCES:
+    for source in COLLECTABLE_SOURCES:
         row = conn.execute("""
             SELECT started_at, ok, error FROM quota_runs WHERE source = ? ORDER BY started_at DESC, id DESC LIMIT 1
         """, (source,)).fetchone()
@@ -596,13 +596,13 @@ def _health_payload(payload):
         'collection_due': payload.get('collection_due') is True,
         'sources': {
             source: {'at': format_utc(row['at']), 'status': _status(row.get('status'))}
-            for source, row in sources.items() if source in SOURCES and isinstance(row, dict)
+            for source, row in sources.items() if source in COLLECTABLE_SOURCES and isinstance(row, dict)
         },
         'source_costs': {
             source: {'status': _status(row.get('status')), 'elapsed_ms': max(0, int(row['elapsed_ms'])),
                      'network_calls': max(0, int(row['network_calls'])),
                      'provider_requests': 0 if row['provider_requests'] == 0 else 'unknown'}
-            for source, row in costs.items() if source in SOURCES and isinstance(row, dict)
+            for source, row in costs.items() if source in COLLECTABLE_SOURCES and isinstance(row, dict)
         },
         'event_count': max(0, int(payload.get('event_count', 0))),
         'delivery': [code for code in payload.get('delivery', ()) if code in _DELIVERY_RESULT],

@@ -331,6 +331,19 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     (
         'ALTER TABLE daemon_events ADD COLUMN resolution_excluded_recipient TEXT',
     ),
+    (
+        """
+        CREATE TABLE quota_balances (
+            run_id INTEGER NOT NULL REFERENCES quota_runs(id) ON DELETE CASCADE,
+            account TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            total_balance TEXT NOT NULL,
+            is_available INTEGER NOT NULL,
+            observed_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, account, currency)
+        )
+        """,
+    ),
 )
 
 

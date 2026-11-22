@@ -51,19 +51,30 @@ class _NumericHTTPServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
-    """Bind the selected IPv4 address; caller owns serve_forever and close."""
-    cache = _DirectoryCache(config) if snapshot is None else None
-
+def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_message, *, allowed_hosts=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if allowed_hosts is not None:
+                hosts = self.headers.get_all('Host', [])
+                permitted = allowed_hosts | {f'{name}:{self.server.server_port}' for name in allowed_hosts}
+                if len(hosts) != 1 or hosts[0].lower() not in permitted:
+                    self._respond(421, b'misdirected_request')
+                    return False
+            return True
 
         def _respond(self, status, body=b'', mime='text/plain; charset=utf-8'):
             self.send_response(status)
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
+            if allowed_hosts is not None:
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Security-Policy', "default-src 'self'")
             if status == 405:
                 self.send_header('Allow', 'GET')
             self.end_headers()
@@ -71,15 +82,15 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == '/api/directory':
+            if path == api_path:
                 try:
-                    body = json.dumps(snapshot if snapshot is not None else cache.get(), ensure_ascii=True).encode('utf-8')
+                    body = json.dumps(read_snapshot(), ensure_ascii=True).encode('utf-8')
                 except Exception:
-                    self._respond(500, b'directory_unavailable')
+                    self._respond(500, error_message)
                     return
                 self._respond(200, body, 'application/json; charset=utf-8')
                 return
-            resource = _STATIC.get(path)
+            resource = assets.get(path)
             if resource is None:
                 self._respond(404, b'not_found')
                 return
@@ -96,3 +107,39 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
             raise AttributeError(name)
 
     return _NumericHTTPServer((host, port), Handler)
+
+
+def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
+    """Bind the selected IPv4 address; caller owns serve_forever and close."""
+    cache = _DirectoryCache(config) if snapshot is None else None
+    return _create_readonly_server(
+        host, port, _STATIC, '/api/directory', cache.get if cache else lambda: snapshot,
+        b'directory_unavailable',
+    )
+
+
+def create_quota_server(port=53430, *, serve_host=None):
+    """Serve the local quota database without opening any collection route."""
+    from contextlib import closing
+
+    from .quota.accounts import load_accounts
+    from .quota.forecast import load_quota_rules
+    from .quota.snapshot import read_snapshot
+    from .store import open_db_readonly
+    from .timeutil import utc_now
+
+    def read_quota():
+        with closing(open_db_readonly()) as conn:
+            return read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
+
+    assets = {
+        '/': ('quota.html', 'text/html; charset=utf-8'),
+        '/quota.css': ('quota.css', 'text/css; charset=utf-8'),
+        '/quota.js': ('quota.js', 'text/javascript; charset=utf-8'),
+    }
+    hosts = {'127.0.0.1', 'localhost'}
+    if serve_host:
+        hosts.add(serve_host.lower().rstrip('.'))
+    return _create_readonly_server(
+        '127.0.0.1', port, assets, '/api/quota', read_quota, b'quota_unavailable', allowed_hosts=hosts,
+    )
