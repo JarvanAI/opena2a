@@ -5,25 +5,54 @@ from contextlib import closing
 from datetime import timedelta
 import json
 import os
+import sqlite3
 
-from .daemon.service import DaemonError, private_lock
+from .daemon.events import BACKUP_REVIEW_CODE, DAEMON_CODE_STALE
+from .daemon.service import DaemonError, _service_secret, health, private_lock
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError
 from .ops.playbooks import PlaybookError
 from .ops.rootorc_handoff import (
-    RootorcHost, catalog_routes, prepare_takeover, read_takeover, reconcile_takeover,
+    RootorcHost, catalog_routes, open_backup_events, prepare_takeover, read_takeover, reconcile_takeover,
     record_handoff, take_over, transfer_status,
 )
 from .ops.session_relocate import RelocateError
-from .paths import data_dir
+from .paths import data_dir, db_path
 from .quota.accounts import AccountError, load_accounts
 from .quota.model import QuotaSourceError
 from .router.launch import LaunchError
 from .runner import CommandError
 from .sessions.relocation import RelocationError
 from .store import StoreError, open_db_readonly
-from .timeutil import format_utc, utc_now
+from .timeutil import format_utc, parse_iso, utc_now
+
+
+def _backup_status(record):
+    view = dict(code=record['phase'], plan_id=record['id'], revoked=record['revoked'],
+                approved=record['approval'] is not None, last_review=None, open_events=[])
+    review = record.get('last_review')
+    if isinstance(review, dict):
+        code = review.get('code')
+        if isinstance(code, str) and BACKUP_REVIEW_CODE.fullmatch(code):
+            try:
+                view['last_review'] = {'code': code, 'at': parse_iso(review.get('at'))}
+            except (ValueError, OverflowError):
+                pass
+    root = data_dir()
+    if db_path().is_file():
+        try:
+            secret = _service_secret(root, create=False)
+            with closing(open_db_readonly()) as conn:
+                view['open_events'] = open_backup_events(conn, secret, record['spec'])
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+    _, heartbeat = health(root)
+    view['daemon_code_stale'] = DAEMON_CODE_STALE in heartbeat.get('degraded', ())
+    recovery = transfer_status(record)
+    if recovery:
+        view['recovery'] = recovery
+    return view
 
 
 def main(argv=None):
@@ -80,11 +109,7 @@ def main(argv=None):
             view = {'plans': [dict(plan_id=item['id'], code=item['phase'], revoked=item['revoked'])
                               for item in store.records()]}
         elif args.status:
-            record = store.read(args.status)
-            view = dict(code=record['phase'], plan_id=args.status, revoked=record['revoked'])
-            recovery = transfer_status(record)
-            if recovery:
-                view['recovery'] = recovery
+            view = _backup_status(store.read(args.status))
         elif args.terminal:
             host = RootorcHost()
             accounts = load_accounts()

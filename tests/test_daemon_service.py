@@ -433,3 +433,76 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(any('quota_collection_failed' in state for state in states[1:-1]))
         self.assertNotIn('quota_collection_failed', states[-1])
         self.assertNotIn('fixture@example.com', (self.root / 'daemon-health.json').read_text())
+
+    def test_package_fingerprint_tracks_source_and_data_metadata(self):
+        from opena2a.daemon import service
+
+        package = self.root / 'opena2a'
+        (package / 'daemon').mkdir(parents=True)
+        (package / 'data').mkdir()
+        source = package / 'daemon' / 'module.py'
+        source.write_text('enabled = True')
+        data = package / 'data' / 'resource.toml'
+        data.write_text('enabled = true')
+        with patch.object(service, '_PACKAGE', package, create=True):
+            loaded = service._package_fingerprint()
+            (package / 'daemon' / 'ignored.pyc').touch()
+            self.assertEqual(service._package_fingerprint(), loaded)
+            mtime = source.stat().st_mtime_ns + 1_000_000_000
+            os.utime(source, ns=(mtime, mtime))
+            edited = service._package_fingerprint()
+            self.assertNotEqual(edited, loaded)
+            data.rename(data.with_name('renamed.toml'))
+            self.assertNotEqual(service._package_fingerprint(), edited)
+
+    def test_daemon_detects_code_change_and_delivers_one_human_alert(self):
+        from opena2a.daemon.events import event_view
+        from opena2a.daemon.service import DaemonConfig, DaemonRules, health, serve
+        from test_daemon_delivery import Transport
+
+        package = self.root / 'opena2a'
+        data = package / 'data' / 'nested'
+        data.mkdir(parents=True)
+        resource = data / 'resource.toml'
+        resource.write_text('enabled = true')
+        snapshots = []
+        transport = Transport()
+        snapshot = replace(self.snapshot, recipients=(Recipient(KEY, ('fixture',), 'run:fixture'),))
+
+        def clock():
+            return format_utc(utc_now(NOW) + timedelta(minutes=len(snapshots)))
+
+        class ObserveHeartbeat(Event):
+            def wait(stop, timeout=None):
+                state = json.loads((self.root / 'daemon-health.json').read_text())
+                snapshots.append(state)
+                if len(snapshots) == 1:
+                    mtime = resource.stat().st_mtime_ns + 1_000_000_000
+                    os.utime(resource, ns=(mtime, mtime))
+                if len(snapshots) == 3:
+                    stop.set()
+                return stop.is_set()
+
+        with (patch('opena2a.daemon.service._PACKAGE', package, create=True),
+              patch('opena2a.daemon.service.observe_runtime', return_value=snapshot)):
+            serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(), quota_rules=self.quota,
+                  accounts=[], stop=ObserveHeartbeat(), clock=clock, transport=transport)
+            _, stale = health(self.root, now=clock())
+            with closing(open_db(self.root / 'opena2a.sqlite')) as conn:
+                event, = conn.execute("SELECT * FROM daemon_events WHERE code = 'daemon_code_stale'").fetchall()
+                self.assertEqual(event_view(conn, event['id'], minimal=True)['code'], 'daemon_code_stale')
+                self.assertEqual(event['severity'], 'human')
+                self.assertIsNone(event['closed_at'])
+                self.assertEqual(transport.calls, [('human', event['id'], snapshots[1]['last_iteration_at'])])
+
+            fresh = serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(), quota_rules=self.quota,
+                          accounts=[], clock=clock, once=True, transport=transport)
+            self.assertNotIn('daemon_code_stale', fresh['degraded'])
+            with closing(open_db(self.root / 'opena2a.sqlite')) as conn:
+                self.assertEqual(conn.execute('SELECT closed_at FROM daemon_events WHERE id = ?',
+                                              (event['id'],)).fetchone()[0], clock())
+        self.assertNotIn('daemon_code_stale', snapshots[0]['degraded'])
+        self.assertNotIn('code_changed_at', snapshots[0])
+        self.assertIn('daemon_code_stale', stale['degraded'])
+        self.assertEqual(stale['code_loaded_at'], NOW)
+        self.assertEqual(stale['code_changed_at'], snapshots[1]['last_iteration_at'])

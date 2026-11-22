@@ -33,7 +33,9 @@ _CLAUDE_SETUP_PROMPTS = tuple(re.compile(pattern, re.I) for pattern in (
 
 
 class RelocateError(ValueError):
-    pass
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True, repr=False)

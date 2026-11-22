@@ -10,7 +10,9 @@ from ..daemon.orca import _object
 
 
 class CoordinationError(ValueError):
-    pass
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def run_record(reader, run_id):

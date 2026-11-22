@@ -15,7 +15,9 @@ from ..timeutil import format_utc, utc_now
 
 
 class PlanError(ValueError):
-    pass
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 _PLAN_ID = re.compile(r'[0-9a-f]{32}')

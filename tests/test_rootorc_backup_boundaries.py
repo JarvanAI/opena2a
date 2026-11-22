@@ -2,7 +2,7 @@
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -194,8 +194,11 @@ class BackupBoundaries(unittest.TestCase):
     def test_poll_refreshes_accounts_and_handles_approval_and_lost_receipt(self):
         from opena2a.daemon.orca import RuntimeSnapshot, Session, _key
         from opena2a.daemon.service import private_lock
+        from opena2a.daemon.events import event_view
         from opena2a.ops.rootorc_handoff import poll_backups
+        from opena2a.ops.session_relocate import RelocateError
         from opena2a.quota.forecast import load_quota_rules
+        from opena2a.timeutil import format_utc, utc_now
 
         identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
         runtime = 'fixture-runtime'
@@ -218,11 +221,17 @@ class BackupBoundaries(unittest.TestCase):
             from opena2a.daemon.service import DaemonConfig
             host.config = DaemonConfig()
             host.operator.return_value = (tuple(identity), 'term_operator', 'inc', (3, 4))
-            def poll(rows=(FIVE_HOURS,)):
+            def poll(rows=(FIVE_HOURS,), at=NOW):
                 return poll_backups(self.conn, root=self.root, snapshot=snapshot, rows=rows,
-                                    quota_rules=load_quota_rules(), now=NOW, runner=Mock())
+                                    quota_rules=load_quota_rules(), now=at, runner=Mock())
             def open_codes():
                 return {row[0] for row in self.conn.execute('SELECT code FROM daemon_events WHERE closed_at IS NULL')}
+
+            def review():
+                return self.conn.execute("""
+                    SELECT id, evidence, human_at FROM daemon_events
+                    WHERE code = 'rootorc_backup_review' AND closed_at IS NULL
+                """).fetchone()
 
             accounts.return_value = []
             poll()
@@ -238,32 +247,135 @@ class BackupBoundaries(unittest.TestCase):
             with private_lock(store.root / 'allocation.lock', blocking=False):
                 poll()
             host.launch_backup.assert_not_called()
-            host.verify_claude.side_effect = CommandError('orca_schema')
+            host.verify_claude.side_effect = RelocateError('registry_unverified')
             poll()
             self.assertEqual(open_codes(), {'rootorc_backup_review'})
+            first = review()
+            self.assertEqual(first['evidence'], 'backup_needs_review:registry_unverified')
+            self.assertEqual(event_view(self.conn, first['id'])['evidence'], first['evidence'])
+            self.assertEqual(store.read(plan)['last_review'], {'code': 'registry_unverified', 'at': NOW})
+            with self.conn:
+                self.conn.execute('UPDATE daemon_events SET human_at = ? WHERE id = ?', (NOW, first['id']))
+            plan_path = store.root / (plan + '.json')
+            mtime = plan_path.stat().st_mtime_ns
+            later = format_utc(utc_now(NOW) + timedelta(minutes=1))
+            with patch('opena2a.ops.operation_plan.OperationPlans.save', side_effect=AssertionError('rewritten')):
+                poll(at=later)
+            self.assertEqual(plan_path.stat().st_mtime_ns, mtime)
+            self.assertEqual(review()['id'], first['id'])
+
+            next_day = format_utc(utc_now(NOW) + timedelta(days=1))
+            with store.locked(plan) as current:
+                current['expires_at'] = format_utc(utc_now(NOW) + timedelta(days=2))
+                store.save(current)
+            fresh = replace(FIVE_HOURS, observed_at=next_day, resets_at=format_utc(
+                utc_now(next_day) + timedelta(hours=1)))
+            poll(rows=(fresh,), at=next_day)
+            self.assertEqual(store.read(plan)['last_review'], {'code': 'registry_unverified', 'at': next_day})
+            self.assertEqual(review()['id'], first['id'])
+
+            host.verify_claude.side_effect = CommandError('/fixture/private')
+            poll(rows=(fresh,), at=next_day)
+            self.assertEqual(review()['evidence'], 'backup_needs_review:command_error')
+            self.assertEqual(store.read(plan)['last_review']['code'], 'command_error')
+
             host.verify_claude.side_effect = None
+            select.return_value = None
+            poll(rows=(fresh,), at=next_day)
+            self.assertEqual(review()[:], (first['id'], 'backup_needs_review:no_eligible_route', NOW))
+            self.assertEqual(store.read(plan)['last_review'], {'code': 'no_eligible_route', 'at': next_day})
+            self.assertEqual(self.conn.execute("""
+                SELECT count(*) FROM daemon_events WHERE code = 'rootorc_backup_review'
+            """).fetchone()[0], 1)
+            with patch('opena2a.ops.operation_plan.OperationPlans.save', side_effect=AssertionError('rewritten')):
+                poll(rows=(fresh,), at=next_day)
+            self.assertEqual(self.conn.execute("""
+                SELECT count(*) FROM daemon_events WHERE code = 'rootorc_backup_threshold'
+            """).fetchone()[0], 2)  # The earlier unapproved alert and the current verified threshold.
+            select.return_value = spec['routes'][0]
             accounts.return_value = [CLAUDE, replace(AGY, paused_until=date(2099, 1, 1))]
             host.launch_backup.side_effect = CommandError('timeout')
-            poll()
+            poll(rows=(fresh,), at=next_day)
             self.assertEqual(select.call_args.args[4], accounts.return_value)
             self.assertEqual(store.read(plan)['phase'], 'launch_pending')
+            self.assertNotIn('last_review', store.read(plan))
             host.find_backup.return_value = None
-            poll(rows=(WEEKLY,))
+            poll(rows=(replace(fresh, period='weekly', used_percent=WEEKLY.used_percent),), at=next_day)
             self.assertIn('rootorc_backup_review', open_codes())
             host.find_backup.return_value = {'replacement': 'term_backup', 'launch_incarnation': 'inc-backup'}
             host.ready_backup.return_value = SimpleNamespace(incarnation='inc-backup')
-            poll()
+            poll(rows=(fresh,), at=next_day)
             self.assertEqual(open_codes(), {'rootorc_backup_ready'})
             self.assertEqual(store.read(plan)['backup_incarnation'], 'inc-backup')
             self.assertEqual(host.launch_backup.call_count, 1)
             ready = self.conn.execute("SELECT session_ref FROM daemon_events WHERE code = 'rootorc_backup_ready'").fetchone()[0]
             self.assertEqual(json.loads(ready), {'terminal_handle': spec['handle']})
             host.ready_backup.side_effect = CommandError('terminal_not_found')
-            poll()
+            poll(rows=(fresh,), at=next_day)
             self.assertEqual(open_codes(), {'rootorc_backup_review'})
             store.authorize(plan, host, pid=3, revoke=True)
-            poll()
+            poll(rows=(fresh,), at=next_day)
             self.assertEqual(open_codes(), set())
+
+    def test_backup_status_reads_only_approved_receipt_review_and_open_scoped_codes(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from opena2a.__main__ import main
+        from opena2a.daemon.events import DetectionRules, _close, _open, detect_events
+        from opena2a.daemon.orca import RuntimeSnapshot, Session, _key
+        from opena2a.daemon.service import _service_secret
+        from opena2a.paths import data_dir
+
+        root = data_dir()
+        root.mkdir(mode=0o700)
+        store = OperationPlans(root / 'rootorc-backup', clock=lambda: NOW)
+        spec = {'runtime': 'fixture-runtime', 'handle': 'term_private', 'incarnation': 'fixture-inc',
+                'account': CLAUDE.id, 'worktree': '/fixture/private', 'run': 'run-fixture'}
+        plan = store.create(spec)
+
+        def status():
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(['rootorc', 'backup', '--status', plan]), 0)
+            line, = out.getvalue().splitlines()
+            for value in (spec['account'], spec['handle'], spec['worktree']):
+                self.assertNotIn(value, line)
+            return json.loads(line)
+
+        self.assertEqual(status(), dict(code='planned', plan_id=plan, revoked=False, approved=False,
+                                        last_review=None, open_events=[], daemon_code_stale=False))
+        self.assertFalse((root / 'opena2a.sqlite').exists())
+        self.assertFalse((root / 'daemon-key').exists())
+        host = Mock()
+        host.operator.return_value = (('fixture', 'fixture', 'rootorc'), spec['handle'], 'fixture-inc', (3, 4))
+        store.authorize(plan, host, pid=3)
+        last_review = {'code': 'registry_unverified', 'at': NOW}
+        with store.locked(plan) as record:
+            record['last_review'] = last_review
+            store.save(record)
+        (root / 'daemon-health.json').write_text(json.dumps(dict(
+            mode='continuous', last_iteration_at='2020-01-01T00:00:00Z', degraded=['daemon_code_stale'])))
+        secret = _service_secret(root)
+        runtime = _key(secret, spec['runtime'], 'runtime')
+        terminal = _key(secret, spec['runtime'], 'terminal', spec['handle'], spec['incarnation'])
+        dispatch = 'dispatch-fixture'
+        session_key = _key(secret, spec['runtime'], 'dispatch', spec['run'], dispatch, spec['incarnation'])
+        wrong_key = _key(secret, spec['runtime'], 'dispatch', spec['run'], dispatch, 'old-inc')
+        with closing(open_db(root / 'opena2a.sqlite')) as conn:
+            sessions = tuple(Session(key, 'claude', scope=runtime, session_ref={
+                'terminal_handle': spec['handle'], 'dispatch_id': dispatch,
+            }) for key in (session_key, wrong_key))
+            detect_events(conn, RuntimeSnapshot('active', True, runtime, sessions), (), now=NOW,
+                          rules=DetectionRules())
+            with conn:
+                _open(conn, 'rootorc_backup_review', 'session', terminal, 'backup_needs_review', NOW)
+                _open(conn, 'claude_quota_stale', 'session', session_key, 'claude_quota_unusable', NOW)
+                _open(conn, 'rootorc_backup_threshold', 'session', wrong_key, 'claude_threshold', NOW)
+                _open(conn, 'rootorc_backup_ready', 'session', terminal, 'backup_handoff_ready', NOW)
+                _close(conn, 'session', terminal, 'rootorc_backup_ready', NOW, 'backup_state_changed')
+                _open(conn, 'quota_limit', 'session', terminal, 'terminal_marker', NOW)
+        self.assertEqual(status(), dict(code='planned', plan_id=plan, revoked=False, approved=True,
+                                        last_review=last_review, daemon_code_stale=True,
+                                        open_events=['claude_quota_stale', 'rootorc_backup_review']))
 
     def test_backup_cli_revokes_and_replaces_an_unapproved_plan(self):
         from contextlib import redirect_stdout

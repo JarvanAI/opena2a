@@ -21,17 +21,19 @@ _WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
 _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
                   *_WORKER_CODES, 'tab_missing')
 _EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
+DAEMON_CODE_STALE = 'daemon_code_stale'
+BACKUP_REVIEW_CODE = re.compile(r'[a-z0-9_]{1,64}')
 _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota_at_reset',
                           'catalog_unmapped', 'catalog_slug_missing', 'claude_quota_stale',
                           'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review',
                           'rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review',
-                          'rootorc_takeover_complete'))
+                          'rootorc_takeover_complete', DAEMON_CODE_STALE))
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
     'cached_catalog_delta', 'claude_quota_unusable', 'claude_quota_unattributed', 'claude_threshold',
     'backup_handoff_ready', 'backup_needs_review', 'handoff_missing',
-    'takeover_due', 'takeover_unconfirmed', 'takeover_verified'))
+    'takeover_due', 'takeover_unconfirmed', 'takeover_verified', 'package_code_changed'))
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
@@ -114,8 +116,13 @@ def event_view(conn, event_id, *, minimal=False):
     if row is None:
         return None
     code = row['code'] if row['code'] in _EVENT_CODES else 'unknown'
+    evidence = row['evidence']
+    prefix = 'backup_needs_review:'
+    valid_evidence = evidence in _EVIDENCE_CODES or (
+        code == 'rootorc_backup_review' and isinstance(evidence, str) and evidence.startswith(prefix)
+        and BACKUP_REVIEW_CODE.fullmatch(evidence[len(prefix):]))
     view = dict(id=row['id'], code=code, severity=row['severity'], scope=row['scope'],
-                evidence=row['evidence'] if row['evidence'] in _EVIDENCE_CODES else 'unknown',
+                evidence=evidence if valid_evidence else 'unknown',
                 playbook=playbook_for(code, row['agent']))
     if row['scope'] == 'account' and is_account_id(row['account']):
         view['account'] = row['account']
