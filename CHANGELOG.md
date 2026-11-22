@@ -4,6 +4,11 @@ All notable changes to OpenA2A will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Quota exhaustion timelines, recent usage charts, and a pool summary in the Web UI, plus an exhaustion column in the compact quota CLI.
+
 ## [0.2.0a1] - 2026-10-05 (Candidate Preview)
 
 ### Added

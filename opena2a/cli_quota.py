@@ -100,19 +100,19 @@ def _show(conn, accounts, args, rules) -> int:
     if args.compact:
         balance_accounts = {row['account'] for row in balances}
         _table(
-            ('account', 'agent', 'pool', 'window', 'left', 'reset', 'checked', 'state'),
+            ('account', 'agent', 'pool', 'window', 'left', 'reset', 'exhaustion', 'checked', 'state'),
             [
                 (
                     row['account'], row['agent'], row['pool'] or '-', row['period'] or '-',
                     _percent(row['remaining_percent']), _local_time(row['resets_at']),
-                    _local_time(row['observed_at']),
+                    _format_forecast(row['forecast']), _local_time(row['observed_at']),
                     ','.join(filter(None, (row['reason'], *row['flags'])))
                     or ('-' if row['status'] == 'ok' else row['status']),
                 )
                 for row in rows if row['account'] not in balance_accounts or row['pool'] is not None
             ] + [
                 (row['account'], 'dsh', 'balance', '-', f'{row["total_balance"]} {row["currency"]}',
-                 '-', _local_time(row['observed_at']), _balance_state(row, sources))
+                 '-', '-', _local_time(row['observed_at']), _balance_state(row, sources))
                 for row in balances
             ],
         )
