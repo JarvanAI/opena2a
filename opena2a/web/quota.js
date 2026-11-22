@@ -1,9 +1,9 @@
 'use strict';
 
 const providers = {
+  claude: ['Claude', '✳'],
   codex: ['Codex', '›_'],
   antigravity: ['Antigravity', '✦'],
-  claude: ['Claude', '✳'],
   grok: ['Grok', '╱'],
   cursor: ['Cursor', '◈'],
   dsh: ['DSH · DeepSeek', '≈'],
