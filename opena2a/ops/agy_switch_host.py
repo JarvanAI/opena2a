@@ -562,7 +562,9 @@ class LocalHost:
             return None
 
         environment = cache(self.environment)
-        for root in chain:
+        # Anchor the caller to the pane's process tree at the outermost claim.
+        # Nested tool PTYs inherit that claim within the same lineage.
+        for root in reversed(chain):
             if root.pid != root.session or not root.tty:
                 continue
             matches = [row for row in terminals if _claims_pane(environment(root), row)]
@@ -579,16 +581,17 @@ class LocalHost:
                        for process in chain)):
             return None
 
-        # A wrapper can launch the Agent on its own pty outside the Orca shell's lineage.
+        # A claim outside the lineage is allowed only for the Orca shell of a
+        # wrapper-launched agent running in a separate process tree.
         peers = [process for process, env in session_leaders(processes, environment)
-                 if process != root and _claims_pane(env, row)]
+                 if process not in chain and _claims_pane(env, row)]
         if len(peers) > 1:
             return None
         shell = peers[0] if peers else root
         shell_lineage = ()
         if peers:
             shell_lineage = _parent_chain(shell, processes)
-            if (not shell_lineage or shell in chain or root.start < shell.start
+            if (not shell_lineage or root.start < shell.start
                     or any(environment(parent).get('ORCA_TERMINAL_HANDLE') for parent in shell_lineage[1:])):
                 return None
 
