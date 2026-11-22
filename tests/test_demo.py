@@ -41,6 +41,14 @@ class DemoPreviewTests(unittest.TestCase):
         self.assertIn('--config', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_top_level_help_lists_subcommands(self):
+        result = subprocess.run(
+            [sys.executable, '-m', 'opena2a', '--help'], cwd=REPO, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('rootorc', result.stdout)
+        self.assertIn('dispatch', result.stdout)
+
     def test_demo_and_config_are_mutually_exclusive(self):
         env, root = self._trap_env()
         result = subprocess.run(

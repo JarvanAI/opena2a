@@ -1,16 +1,64 @@
 ---
 name: opena2a
 description: >-
-  Use when the caller asks for a local Orca role recommendation, a quota-aware
-  dispatch, dispatch reporting or audit, or rootorc
-  handling OpenA2A daemon health and alerts.
+  Use for any project's rootorc backup, succession, handoff, takeover, or
+  Claude quota near exhaustion, including "build my backup agent tab",
+  "建你的a2a备份agent tab", "建你的oa备份agent tab", and "建你的opena2a备份agent tab".
+  Also use for local Orca role recommendations, quota-aware dispatch,
+  dispatch reporting or audit, and OpenA2A daemon health and alerts.
 ---
 
 # OpenA2A routing
 
-- Use rootorc for Human communication and orchestration. Continue in the existing Claude rootorc session.
+- Use rootorc for Human communication and orchestration.
 - Use suborc for design, review, investigation, research, frontier work, or 3D. A suborc recommendation can include a paired worker with its own candidate ID and quota pool.
 - Use worker for execution. Match the task to its configured kind. Ordinary research of existing information is `investigation`. Scientific research is `research`.
+
+## Backup a rootorc
+
+“a2a/oa/opena2a backup” means the OpenA2A backup feature.
+“Register/initialize OA” means Orca Agent Registry registration through
+`orca-a2a-comm`.
+
+1. Resolve your own canonical name and role from the Registry using your
+   live Orca terminal binding and `ao agent-registry show`. If the record,
+   role, or Run membership is missing, complete the `orca-a2a-comm`
+   Registry-first initialization and the rootorc role and membership steps
+   in `opena2a playbook show P-rootorc-handoff`. Read back your identity
+   before continuing.
+2. Follow the playbook preflight. Require one tracked system Claude account,
+   a live system-config Claude Code process, an Orca Run you coordinate,
+   exactly one matching local Registry binding with role `rootorc` and that
+   Run membership, zero unresolved assignments, and the same local worktree.
+   Verify daemon health and at least one eligible backup route.
+3. Run `opena2a rootorc backup --terminal "$ORCA_TERMINAL_HANDLE"`. Keep the
+   `plan_id` from `awaiting_approval`. Review the ordered candidates and
+   have a verified Registry rootorc run `opena2a rootorc backup --confirm
+   <plan-id>`. For explicit Human approval, add `--approved-by human
+   --asked-at <UTC-time>` in the same terminal that asked after plan creation.
+4. Before exhaustion, create a private handoff envelope with `opena2a handoff
+   handoff` and register it from the predecessor with `opena2a rootorc handoff
+   --plan-id <plan-id> --file <private-file> --after <public-turn-id>`. The
+   daemon launches the approved backup near exhaustion in the same worktree.
+   On confirmed exhaustion it wakes the verified, idle backup for takeover.
+5. From the backup, run `opena2a rootorc takeover --plan-id <plan-id>` with
+   `--prepare`, then `--read --digest <digest> --offset <offset>` until the
+   receipts cover the full packet, then `--commit`. Verify `taken_over`
+   and the new Run coordinator and Registry binding.
+
+Use `opena2a rootorc backup --status <plan-id>` to inspect daemon review or
+recovery. See `opena2a playbook show P-rootorc-handoff` for commands and
+recovery steps.
+
+| Code | Fix |
+| --- | --- |
+| `registry_unverified` | Follow playbook onboarding. Match one live local Registry record with role `rootorc`, add its exact Run membership, and resolve every outstanding directory assignment. |
+| `run_unverified` | Read `orca orchestration run-current` with your handle. Create a Run if needed and verify that Orca reports your terminal as its coordinator. |
+| `claude_account_unverified` | Configure exactly one tracked Claude account and verify the terminal uses the system Claude config and authentication. |
+| `backup_routes_unavailable` | Run `opena2a models inventory` and check the rootorc routing rules for an eligible independent route with a tracked, usable account and matching launch profile. |
+| `target_unverified` | Compare the terminal's full worktree ID and real path with `orca worktree show`. Use the matching local, active, non-bare worktree. |
+| `backup_plan_exists` | Find the existing plan with `opena2a rootorc backup --list`. Use its status to resume or follow the playbook's recovery steps. |
+| `unsupported_version` | Check `opena2a playbook list` for supported tool versions. Verify the Orca launch capabilities required by the selected route before retrying. |
 
 ## Rootorc daemon checks
 
@@ -100,8 +148,3 @@ For worktree relocation, start with `opena2a playbook show P-session-relocate`
 and the read-only `opena2a session relocate --terminal <handle> --to
 <worktree> --dry-run`. Use the same plan ID for approval, execution,
 verification and any rollback.
-
-For quota-triggered rootorc succession, read `opena2a playbook show
-P-rootorc-handoff`. Use `opena2a rootorc backup --list` to find the plan,
-`opena2a rootorc handoff` to register the predecessor's envelope, and
-`opena2a rootorc takeover` from the verified backup to read and take over.
