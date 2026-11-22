@@ -1,8 +1,9 @@
 # P-agyw-launch
 
-Linux review range: agyw 0.3.0, agy 1.5.13 and Orca 1.4.263. Verify the
-combination and the private account mapping before starting. An unknown
-version, changed mapping format or failed verification needs rootorc review.
+Linux review range: agyw 0.3.0, agy 1.5.13 or 1.5.14, and Orca 1.4.263.
+Verify the combination and the private account mapping before starting.
+An unknown version, changed mapping format or failed verification needs
+rootorc review.
 
 ## Preflight
 

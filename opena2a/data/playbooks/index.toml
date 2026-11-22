@@ -33,7 +33,7 @@ operation = "agyw_launch"
 file = "P-agyw-launch.md"
 [playbooks.versions]
 agyw = { min = "0.3.0", max = "0.3.0" }
-agy = { min = "1.5.13", max = "1.5.13" }
+agy = { min = "1.5.13", max = "1.5.14" }
 orca = { min = "1.4.263", max = "1.4.263" }
 
 [[playbooks]]
