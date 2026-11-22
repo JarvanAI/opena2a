@@ -1,7 +1,7 @@
 # P-agy-global-switch
 
 The release uses Plan B. The review range for the global procedure is
-agy-auth 0.5.0, agyw 0.3.0, agy 1.5.13 and Orca 1.4.263. Unknown versions
+agy-auth 0.5.0, agyw 0.3.0, agy 1.5.13 or 1.5.14, and Orca 1.4.263. Unknown versions
 or configuration changes require review of the global path.
 
 ## Plan B — isolated worker for new work
@@ -76,17 +76,25 @@ through Feishu. Isolated-HOME tabs still require their operators.
 
 All default-HOME agy processes must match connected local Orca tabs. Before
 the first exit, the tool checks the full batch for an idle TUI, no queued
-input, no running background task, and no confirmation prompt. It checks
-each tab again before input. The proxy preview reports a per-tab reason code
-such as `agent_state`, `activity_marker`, or `output_changed`. With agy 1.5.13
-and Orca 1.4.263, `idle_without_agent_state` indicates a verified idle
-composer and a stable terminal output timestamp on a pane missing from
-Orca's agent list. An open menu or folded paste blocks every exit
-and identifies the tab for Human. An incomplete input frame blocks exit
-until the composer is readable. A fully readable draft stays
-in executor memory while the tool clears it with Esc and verifies an empty
-composer. The tool types `/exit`, reads back the exact command, then sends
-Enter separately.
+input, no running background task, and no confirmation prompt. The tool
+rechecks each tab before exit. The proxy preview reports a per-tab reason
+code such as `agent_state`, `activity_marker`, or `output_changed`.
+`idle_without_agent_state` means the pinned composer and a stable output
+timestamp establish idle when the pane is absent from Orca's agent list.
+Open menus, folded pastes and unreadable drafts block exit.
+
+For proxied tabs and eligible Dispatches, OpenA2A stores the complete draft
+in executor memory and sends one SIGTERM to the verified agy process. The
+composer receives no keystrokes. Exit verification requires the process
+to disappear, its shell to regain the foreground and fresh output to show
+the planned conversation in an `agy --conversation=<id>` hint. Stop on
+`exit_review` or `exit_unknown` and coordinate recovery with rootorc.
+
+The updater can replace the PATH binary while a session still runs the
+old executable. OpenA2A checks the executable of each running process.
+The parent tab waits with `child_process` while its `--bg-updater` child
+runs. Shell restore checks the current PATH binary again and requires
+agy 1.5.13 or 1.5.14.
 
 If a tab becomes busy after a partial exit, the executor waits until the
 idle deadline. It then verifies the original account and restores the
@@ -106,23 +114,17 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
 
 ### Procedure
 
-The manual composer steps below apply when operators handle the tabs.
-
-1. Read each recoverable draft into memory. Clear it with Esc and verify
-   the prompt is empty before entering `/exit`. Esc can remove an extra line
-   from the display. Use the pre-Esc capture and preserve an ambiguous line
-   if needed. Keep draft content out of files and output. A folded
-   `[Pasted text #N +M lines]` cannot be reconstructed from the display.
-   Have Human save or submit it first, or skip that session. A skipped
-   default-HOME process blocks the switch.
-2. Recheck tab and process identity before a permitted `/exit`. If
-   `agent_prompt_blocked` occurs after a banner such as
-   `Auto is now the default agent mode`, ask rootorc to confirm the banner
-   left a stale hook marker. Verify there is no live prompt or other input.
-   Write `/exit` without submitting, read the field to confirm it contains
-   exactly that command, then send Enter separately. Stop on any changed or
-   ambiguous state. Keep the tabs open and verify the original shell is back
-   in the foreground and all affected old agy processes have exited.
+1. For tabs that require their operators, confirm idle and capture any
+   readable draft in a verified local memory channel before signalling the
+   verified agy process. Ask Human to preserve a folded paste before exit.
+2. Keep the original tab open. Verify the exit before any account write.
+   Automatic restore requires the original foreground shell to have no
+   children, the output timestamp to match the verified exit, and its
+   prompt to follow the matching resume hint. The tool sends Ctrl+U by
+   itself, then sends the resume command with Enter. Those are the only
+   shell inputs. Draft refill is the only input sent to a proxied agy
+   composer. agy's own soft wraps can become actual line breaks in the
+   refilled draft.
 3. For a stale snapshot, the approved operator uses
    `agy-auth import <isolated-credential-path>` without `--activate`.
    Compare the account count and set from `agy-auth list --json` before and

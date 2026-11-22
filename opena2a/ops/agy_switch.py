@@ -366,6 +366,8 @@ class Plan:
 
     def _require_approval(self, step):
         recovery_steps = ('verify-original', 'restore', 'check-restore', 'check-exit', 'finish')
+        if self.proxy_review in ('exit_unknown', 'exit_review') and step == 'exit-restored':
+            raise SwitchError(self.proxy_review)
         if self.recovery_only and step not in recovery_steps:
             raise SwitchError('recovery_only')
         if (self.proxy_review and step not in (*recovery_steps, 'exit-restored', 'rollback')
@@ -480,7 +482,11 @@ class Plan:
     def _check_exit(self, tab):
         original = self._tab(tab)
         pane = self.restored.get(tab, original) if tab in self.reexits else original
-        if tab not in self.exits or pane.handle in self.current or not self.host.exited(pane):
+        receipt = self.reexits.get(tab, self.exits.get(tab))
+        if receipt in ('exit_review', 'exit_unknown'):
+            return receipt
+        if (receipt not in ('exit_sent', 'operator_exit', 'notify_only', 'exited')
+                or pane.handle in self.current or not self.host.exited(pane)):
             return 'exit_unverified'
         if tab in self.reexits:
             self.reexits[tab] = 'exited'
@@ -510,7 +516,7 @@ class Plan:
                 if state != 'idle':
                     return state
             self._require_live()
-            return self._proxy_exit(tab, self.current[pane.handle])
+            return self._signal_exit(tab, self.current[pane.handle])
         current = self.current.get(pane.handle)
         if current is None or not self._idle(tab, current):
             raise SwitchError('waiting_idle')
@@ -522,17 +528,13 @@ class Plan:
         if not current.dispatched or current.home == 'isolated':
             self._record_exit(tab, 'operator_exit')
             return 'operator_exit'
-        self._record_exit(tab, 'exit_unknown')
-        result = self.host.exit(current, self._nonce('exit', tab))
-        self._record_exit(tab, result)
-        return result
+        return self._signal_exit(tab, current)
 
-    def _proxy_exit(self, tab, current, *, reexit=False):
+    def _signal_exit(self, tab, current, *, reexit=False):
         receipts = self.reexits if reexit else self.exits
         previous_review = self.proxy_review
         receipts[tab] = self.proxy_review = 'exit_unknown'
         self.host.record(self)
-        nonce = self._nonce('exit-restored' if reexit else 'exit', tab)
 
         def remember(draft):
             if tab in self.proxy_drafts and self.proxy_drafts[tab] != draft:
@@ -541,12 +543,14 @@ class Plan:
             self.drafts.add(tab)
 
         try:
-            result = self.host.exit(current, nonce, operator_proxy=True, remember=remember)
+            result = self.host.exit(current, remember=remember, attested=self._idle(tab, current))
         except (CommandError, OSError):
             result = 'exit_unknown'
         except SwitchError as error:
-            result = str(error) if str(error) in ('waiting_idle', 'draft_restore_review') else 'exit_unknown'
-        if result in ('waiting_idle', 'waiting_confirmation', 'draft_restore_review', *PROXY_INPUT_BLOCKERS):
+            result = str(error) if str(error) in ('waiting_idle', 'draft_restore_review',
+                                                 'restore_command_unverified', 'conversation_unknown') else 'exit_unknown'
+        if result in ('waiting_idle', 'waiting_confirmation', 'exit_unverified', 'draft_restore_review',
+                      *PROXY_INPUT_BLOCKERS):
             state = 'waiting_idle' if result == 'waiting_confirmation' else result
             self.proxy_checks[current.handle] = ProxyCheck(state, result)
             del receipts[tab]
@@ -554,8 +558,7 @@ class Plan:
                 self.draft_reviews.add(tab)
         else:
             receipts[tab] = result
-        if result != 'exit_unknown':
-            self.proxy_review = previous_review
+        self.proxy_review = result if result in ('exit_unknown', 'exit_review') else previous_review
         self.host.record(self)
         return 'waiting_idle' if result == 'waiting_confirmation' else result
 
@@ -710,16 +713,22 @@ class Plan:
                 or self.exits.get(tab) != 'exited' or self.reexits):
             return 'restore_unverified'
         proxy = self._proxy_active and not self.proxy_review
+        dispatch_draft = (not self.operator_proxy and self.confirmed and self.revocation is None
+                          and not self.proxy_review and pane.dispatched and (current is None or current.dispatched)
+                          and self.restores.get(tab) == 'restore_sent' and tab in self.proxy_drafts)
         if step == 'check-restore':
             if self.operator_proxy and self.restores.get(tab) == 'restored':
                 return 'restored'
-            if self._proxy_active and tab in self.restores:
-                state = self.host.proxy_idle(current).state if current is not None else 'waiting_idle'
+            if (self._proxy_active or dispatch_draft) and tab in self.restores:
+                check = self.host.proxy_idle(current) if current is not None else ProxyCheck(
+                    'waiting_idle', 'process_pending')
                 verifying_draft = (tab in self.proxy_drafts and current is not None
                                    and (tab, current.process) in self.draft_attempts)
-                if state != 'idle' and not verifying_draft:
-                    if (state == 'waiting_idle' and self.restore_idle_deadline is not None
-                            and self.clock() < self.restore_idle_deadline):
+                if check.state != 'idle' and not verifying_draft:
+                    now = self.clock()
+                    starting = self.restore_idle_deadline is not None and now < self.restore_idle_deadline
+                    child_running = check.reason == 'child_process' and now < self.deadline
+                    if check.state == 'waiting_idle' and (starting or child_running):
                         return 'restore_pending'
                     if tab in self.proxy_drafts:
                         return self._draft_review(tab)
@@ -727,7 +736,7 @@ class Plan:
                     self.host.record(self)
                     return 'restore_review'
             if tab in self.proxy_drafts and current is not None and tab in self.restores:
-                result = self._check_draft(tab, current, send=proxy and self.clock() < self.deadline)
+                result = self._check_draft(tab, current, send=(proxy or dispatch_draft) and self.clock() < self.deadline)
                 if result != 'draft_restored':
                     return result
                 evidence = 'draft-restored'
@@ -772,8 +781,8 @@ class Plan:
                 result = 'restore_unknown'
             if proxy:
                 self.proxy_review = None if result == 'restore_sent' else result
-                if result == 'restore_sent':
-                    self.restore_idle_deadline = min(self.deadline, self.clock() + RESTORE_IDLE_TIMEOUT)
+            if result == 'restore_sent':
+                self.restore_idle_deadline = min(self.deadline, self.clock() + RESTORE_IDLE_TIMEOUT)
         self.restores[tab] = result
         self.host.record(self)
         return result
@@ -826,19 +835,19 @@ class Plan:
             return self.reexits[tab]
         current = self.current.get(original.handle)
         if ('switch' not in self.account_steps or 'rollback' in self.account_steps
-                or current is None or tab not in self.restores or not self._idle(tab, current)):
+                or current is None or tab not in self.restores
+                or not (self._proxy_active or self._idle(tab, current))):
             return 'exit_unverified'
         self.restored[tab] = current
         if self._proxy_active and original.home == 'default':
             if any(result in ('exit_sent', 'exit_unknown') for result in self.reexits.values()):
                 return 'exit_unverified'
-            return self._proxy_exit(tab, current, reexit=True)
+            return self._signal_exit(tab, current, reexit=True)
         dispatched = original.dispatched and current.dispatched
-        self.reexits[tab] = 'exit_unknown' if dispatched else 'operator_exit'
-        self.host.record(self)
         if dispatched:
-            self.reexits[tab] = self.host.exit(current, self._nonce('exit-restored', tab))
-            self.host.record(self)
+            return self._signal_exit(tab, current, reexit=True)
+        self.reexits[tab] = 'operator_exit'
+        self.host.record(self)
         return self.reexits[tab]
 
     def _continue(self, step, tab, sender, evidence):
