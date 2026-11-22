@@ -25,7 +25,8 @@ _TAB = re.compile(r'tab-[1-9][0-9]{0,3}')
 _REQUEST_LIMIT = 4096
 _REPLY_LIMIT = 192 * 1024
 _OK = frozenset({'plan', 'status', 'idle', 'confirmed', 'already_confirmed', 'revoked',
-                 'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'verified', 'rolled_back',
+                 'exit_sent', 'exited', 'prepared', 'imported', 'switched', 'switched_token_stale',
+                 'verified', 'rolled_back',
                  'restore_sent', 'restored', 'mail_accepted', 'terminal_sent', 'resumed', 'finished', 'archived',
                  'routes_applied', 'routes_verified', 'observing', 'observed', 'hold_released'})
 _EVIDENCE = ('idle', 'timer', 'stalled', 'quota-matches', *RESTORE_EVIDENCE,
@@ -152,6 +153,7 @@ def _serve(host, plan, *, machine, release_launches):
                 except KeyboardInterrupt:
                     if not plan.has_drafts:
                         raise
+                    _emit(plan.view('drafts_held'), machine)
         finally:
             plan.interrupt_observation()
     state = plan.watch.state if plan.watch else 'not_started'
@@ -174,6 +176,9 @@ def _archived_status(root, plan_id):
         raise SwitchError('control_failed')
     if view.get('observation', {}).get('state') == 'observing':
         view['observation']['state'] = 'observation_missing'
+    if recovery := view.get('draft_recovery'):
+        recovery['message'] = ('The executor stopped with drafts in memory. '
+                               'Use the listed handles to check retained terminal output.')
     return dict(view, code='archived')
 
 

@@ -124,6 +124,7 @@ class Plan:
         self.account_steps = {}
         self.verified_account = None
         self.restores = {}
+        self.restore_reasons = {}
         self.restored = {}
         self.history = {}
         self.reexits = {}
@@ -185,7 +186,9 @@ class Plan:
     def _current_matches(self, tab, original, current):
         if self.exits.get(tab) != 'exited':
             return original.binding == current.binding
-        if tab not in self.restores or self.reexits.get(tab) == 'exited' or current.process == original.process:
+        unrecorded = tab not in self.restores
+        if (self.reexits.get(tab) == 'exited' or current.process == original.process
+                or unrecorded and not (self.operator_proxy and self.confirmed and self.verified_account)):
             return False
         if tab in self.restored and (current.process, current.argv) != (
                 self.restored[tab].process, self.restored[tab].argv):
@@ -194,7 +197,10 @@ class Plan:
                 != (original.incarnation, original.shell, original.home, original.cwd, original.account)):
             return False
         try:
-            expected = conversation_arg(restore_argv(original))
+            argv = restore_argv(original)
+            if unrecorded:
+                return current.argv == argv
+            expected = conversation_arg(argv)
             return restore_argv(current) == current.argv and conversation_arg(current.argv) == expected
         except SwitchError:
             return False
@@ -274,7 +280,7 @@ class Plan:
             state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
             check = self.proxy_checks.get(pane.handle)
             row = {'tab': tab, 'home': pane.home, 'state': state or ('idle' if self._idle(tab, pane) else pane.state),
-                   'operator_required': pane.home == 'isolated' or (
+                   'operator_required': state == 'operator_restore' or pane.home == 'isolated' or (
                        not original.dispatched and (not self.operator_proxy or self.revocation is not None))}
             if self.operator_proxy and state is None:
                 if check is not None:
@@ -287,6 +293,8 @@ class Plan:
                     row['reason'] = 'operator_required'
             if pane.account is not None:
                 row['account'] = pane.account
+            if tab in self.restore_reasons:
+                row['reason'] = self.restore_reasons[tab]
             tabs.append(row)
         blocking = list(self.census.codes)
         proxy = {}
@@ -310,6 +318,15 @@ class Plan:
             if code == 'plan' and blocking:
                 code = next((item for item in ('sessions_unmanaged', *PROXY_INPUT_BLOCKERS)
                              if item in blocking), code)
+        if self.has_drafts:
+            method = ('To refill an approved tab, use' if self._proxy_active and self.clock() < self.deadline
+                      else 'After manual refill, verify with')
+            proxy['draft_recovery'] = {
+                'tabs': [{'tab': tab, 'handle': self.tabs[tab].handle} for tab in sorted(self.proxy_drafts)],
+                'message': ('Drafts remain in executor memory. Keep the executor running. '
+                            f'{method} --step check-restore --tab <ref> --evidence draft-restored.'),
+            }
+        if self.operator_proxy or self.has_drafts:
             reviews = set(self.draft_reviews)
             if self.revocation is not None or self.clock() >= self.deadline:
                 reviews.update(self.proxy_drafts)
@@ -674,7 +691,7 @@ class Plan:
                     self.verified_account = self.target
             return self._record_account(step, result)
         restore_routes = self.scope == 'all-agy' and self.route_state not in ('pending', 'restored', 'rollback_verified')
-        before = self.host.accounts.active_account()
+        before, _ = self.host.accounts.active_credential()
         if before not in (self.target, self.original):
             raise SwitchError('identity_unverified')
         if 'rollback' not in self.account_steps:
@@ -690,7 +707,8 @@ class Plan:
                     self.host.accounts.switch_account(self.original)
                 except CommandError:
                     return 'rollback_unknown'
-            if self.host.accounts.active_account() == self.original:
+            active, expired = self.host.accounts.active_credential()
+            if active == self.original and not expired:
                 self._start_observation(self.original, 'rollback')
         result = self._verify_account(self.original, evidence, require_available=False)
         if result == 'verified':
@@ -702,6 +720,7 @@ class Plan:
                 self.route_state = 'restored'
             self.verified_account = self.original
             self.restores.clear()
+            self.restore_reasons.clear()
             self.restored.clear()
             self.history.clear()
             self.reexits.clear()
@@ -732,7 +751,11 @@ class Plan:
                 result = self.host.accounts.import_target(self.target, self.original, self._default_tabs())
             else:
                 self.host.accounts.switch_account(self.target)
-                result = 'switched' if self.host.accounts.active_account() == self.target else 'switch_unknown'
+                active, expired = self.host.accounts.active_credential()
+                if active != self.target:
+                    result = 'switch_unknown'
+                else:
+                    result = 'switched_token_stale' if expired else 'switched'
         except CommandError:
             return step + '_unknown'
         if result == 'switched':
@@ -753,6 +776,9 @@ class Plan:
         if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
                 or self.exits.get(tab) != 'exited' or self.reexits):
             return 'restore_unverified'
+        if current is not None and tab not in self.restores:
+            self.restores[tab] = 'operator_restore'
+            self.host.record(self)
         proxy = self._proxy_active and not self.proxy_review
         dispatch_draft = (not self.operator_proxy and self.confirmed and self.revocation is None
                           and not self.proxy_review and pane.dispatched and (current is None or current.dispatched)
@@ -773,11 +799,12 @@ class Plan:
                         return 'restore_pending'
                     if tab in self.proxy_drafts:
                         return self._draft_review(tab)
-                    self.proxy_review = 'restore_review'
+                    self.proxy_review = self.proxy_review or 'restore_review'
                     self.host.record(self)
                     return 'restore_review'
             if tab in self.proxy_drafts and current is not None and tab in self.restores:
-                result = self._check_draft(tab, current, send=(proxy or dispatch_draft) and self.clock() < self.deadline)
+                result = self._check_draft(
+                    tab, current, send=(self._proxy_active or dispatch_draft) and self.clock() < self.deadline)
                 if result != 'draft_restored':
                     return result
                 evidence = 'draft-restored'
@@ -803,8 +830,6 @@ class Plan:
             return 'restored'
         if tab in self.restores:
             return self.restores[tab]
-        if self.proxy_review and self.verified_account != self.original:
-            return self.proxy_review
         if proxy and 'restore_sent' in self.restores.values():
             return 'restore_pending'
         if pane.handle in self.current or not self.host.exited(pane):
@@ -818,7 +843,13 @@ class Plan:
             self.host.record(self)
             try:
                 result = self.host.restore(pane, argv, self._nonce('restore:' + self.verified_account, tab))
-            except (CommandError, SwitchError, OSError):
+            except SwitchError as error:
+                if str(error) == 'shell_input_leak':
+                    self.restore_reasons[tab] = 'shell_input_leak'
+                    result = 'restore_review'
+                else:
+                    result = 'restore_unknown'
+            except (CommandError, OSError):
                 result = 'restore_unknown'
             if proxy:
                 self.proxy_review = None if result == 'restore_sent' else result
@@ -830,7 +861,7 @@ class Plan:
 
     def _draft_review(self, tab):
         self.draft_reviews.add(tab)
-        self.proxy_review = 'draft_restore_review'
+        self.proxy_review = self.proxy_review or 'draft_restore_review'
         self.host.record(self)
         return 'draft_restore_review'
 

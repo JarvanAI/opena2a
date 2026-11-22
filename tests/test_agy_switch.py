@@ -607,9 +607,69 @@ class AgySwitchTests(unittest.TestCase):
                   patch.object(plan, 'poll_recovery', side_effect=(AccountError('missing'), None, None))):
                 self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: None), 1)
         self.assertEqual(receive.call_count, 2)
+        self.assertIn('"code": "drafts_held"', out.getvalue())
         self.assertNotIn('fixture private draft', out.getvalue())
         self.assertFalse(plan.has_drafts)
         self.assertEqual([write[0] for write in self.host.writes], ['exit', 'restore', 'paste'])
+
+    def test_proxy_restore_review_records_other_tabs_and_recovers_manual_draft(self):
+        from opena2a.ops.agy_switch import SwitchError
+
+        plan = self.proxy_plan()
+        first, second = (plan.tabs[tab] for tab in ('tab-1', 'tab-2'))
+        self.host.readable_drafts[second.handle] = 'fixture held draft'
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.exit_proxy_first(plan)
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-2'), 'exit_sent')
+        self.host.census = replace(self.host.census, panes=())
+        self.assertEqual(self.proxy_step(plan, 'check-exit', 'tab-2'), 'exited')
+        self.assertEqual(self.proxy_step(plan, 'switch'), 'switched')
+        self.assertEqual(self.proxy_step(plan, 'verify'), 'verified')
+        with patch.object(self.host, 'restore', side_effect=SwitchError('shell_input_leak')) as restore:
+            view = plan.request('restore', pid=7, tab='tab-1')
+            self.assertEqual(view['code'], 'restore_review')
+            self.assertEqual(view['tabs'][0]['reason'], 'shell_input_leak')
+            self.assertEqual(self.proxy_step(plan, 'restore', 'tab-2'), 'operator_restore')
+            self.assertEqual(plan.restores, {'tab-1': 'restore_review', 'tab-2': 'operator_restore'})
+            self.assertEqual(restore.call_count, 1)
+        # Accept both previously recorded and unrecorded manual starts.
+        del plan.restores['tab-2']
+        replacement = replace(second, process=(156, 512))
+        for wrong in (replace(replacement, cwd='/fixture/different'),
+                      replace(replacement, argv=(*replacement.argv, '--model', 'different'))):
+            self.host.census = replace(self.host.census, panes=(wrong,))
+            self.assertEqual(self.proxy_step(plan, 'status'), 'inventory_changed')
+        self.host.census = replace(self.host.census, panes=(replace(first, process=(145, 890)), replacement))
+        self.assertEqual(self.proxy_step(plan, 'status'), 'status')
+        self.assertEqual(self.proxy_step(plan, 'check-restore', 'tab-2', 'draft-restored'), 'restored')
+        self.assertEqual(self.proxy_step(plan, 'check-restore', 'tab-2', 'draft-restored'), 'restored')
+        self.assertEqual(self.proxy_step(plan, 'check-restore', 'tab-1', 'history-ready'), 'restored')
+        self.assertEqual([item[0] for item in self.host.writes], ['exit', 'exit', 'switch', 'paste'])
+        self.assertFalse(plan.has_drafts)
+
+    def test_revoke_lists_held_draft_and_recovery_command(self):
+        from opena2a.cli_agy import _archived_status
+        from opena2a.daemon.delivery import atomic_private_text
+
+        plan = self.proxy_plan()
+        pane = plan.tabs['tab-1']
+        self.host.readable_drafts[pane.handle] = 'fixture held draft'
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.exit_proxy_first(plan)
+        view = plan.request('revoke', pid=7)
+        self.assertEqual(view['draft_restore_review_handles'], [pane.handle])
+        self.assertEqual(view['draft_recovery']['tabs'], [{'tab': 'tab-1', 'handle': pane.handle}])
+        self.assertIn('--step check-restore --tab <ref> --evidence draft-restored',
+                      view['draft_recovery']['message'])
+        self.assertIn('executor memory', view['draft_recovery']['message'])
+        self.assertNotIn('fixture held draft', json.dumps(view))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            atomic_private_text(root / (plan.id + '.json'), json.dumps({'view': view}))
+            archived = _archived_status(root, plan.id)
+        self.assertEqual(archived['draft_recovery']['tabs'], view['draft_recovery']['tabs'])
+        self.assertIn('executor stopped', archived['draft_recovery']['message'])
+        self.assertNotIn('--step check-restore', archived['draft_recovery']['message'])
 
     def approved_plan(self, *, protected=False):
         plan = self.make_plan()
@@ -859,7 +919,7 @@ class AgySwitchTests(unittest.TestCase):
             send.assert_called_once_with(40, signal.SIGTERM)
 
     def test_restore_requires_the_verified_shell_and_sends_clear_then_resume(self):
-        from opena2a.ops.agy_switch import restore_argv
+        from opena2a.ops.agy_switch import SwitchError, restore_argv
         from opena2a.ops.agy_switch_host import ExitShell, LocalHost, Process
 
         pane = self.make_plan().tabs['tab-1']
@@ -889,14 +949,32 @@ class AgySwitchTests(unittest.TestCase):
             launcher.return_value = ('/fixture/bin/agy', (1, 2, 3, 4))
             read.return_value = dict(screen, tail=[*screen['tail'], 'fixture later output'])
             self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_review')
-            read.return_value = screen
+            read.return_value = dict(screen, tail=[*screen['tail'], 'fixture wrapped prompt'],
+                                     tailRows=[{'wrapped': False}, {'wrapped': False}, {'wrapped': True}])
+            self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_review')
+            read.return_value = dict(screen, latestCursor='14',
+                                     tail=[screen['tail'][0], 'fixture extra output', 'fixture%'],
+                                     tailRows=[{'wrapped': False}] * 3)
+            binding.return_value = (SimpleNamespace(**(vars(endpoint) | {'output_revision': 1002})), shell, {})
+            with self.assertRaisesRegex(SwitchError, '^shell_input_leak$'):
+                host.restore(pane, restore_argv(pane), 'fixture-nonce')
             reader.query.assert_not_called()
-            self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_sent')
-            self.assertEqual([call.args[4:] for call in reader.query.call_args_list], [
-                ('--text', '\x15'),
-                ('--text', 'cd -- /fixture/private && /fixture/bin/agy --conversation fixture-private-conversation',
-                 '--enter', '--retry-request', 'fixture-nonce'),
-            ])
+            binding.return_value = (endpoint, shell, {})
+            for prompt in ('fixture%                    ✗ [143]', 'user@fixture:~$ ',
+                           '❯', 'fixture#          14:51', 'fixture%         ✓'):
+                with self.subTest(prompt=prompt):
+                    read.return_value = dict(screen, tail=[screen['tail'][0], prompt])
+                    reader.query.reset_mock()
+                    self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_sent')
+                    self.assertEqual([call.args[4:] for call in reader.query.call_args_list], [
+                        ('--text', '\x15'),
+                        ('--text', 'cd -- /fixture/private && /fixture/bin/agy '
+                         '--conversation fixture-private-conversation', '--enter', '--retry-request', 'fixture-nonce'),
+                    ])
+            reader.query.reset_mock()
+            read.side_effect = (screen, dict(screen, tail=[screen['tail'][0], 'different%      ✓']))
+            self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_review')
+            reader.query.assert_called_once_with('terminal', 'send', '--terminal', pane.handle, '--text', '\x15')
 
     def test_restore_launcher_pins_the_shell_path_executable_and_version(self):
         from opena2a.ops.agy_switch_host import LocalHost, Process
@@ -1055,6 +1133,56 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(plan.request('switch', pid=8)['code'], 'new_plan_required')
         self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'switch'])
 
+    def test_switch_and_verify_refresh_expired_target_without_retrying_the_switch(self):
+        from datetime import datetime, timedelta, timezone
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+
+        now = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        windows = {('gemini', 'weekly'): (92, now + timedelta(days=7))}
+        plan = self.approved_plan()
+        self.complete_exit(plan)
+        accounts = AgyAccounts(Path('/fixture'), Path('/fixture/accounts.toml'), Mock(), now=lambda: now)
+        plan.host.accounts = accounts
+        original = {'id': 'fixture-original', 'email': 'a@example.com', 'active': True}
+        target = {'id': 'fixture-target', 'email': 'b@example.com', 'active': True}
+        active, expired = original, False
+
+        def current():
+            return {'email': active['email'], 'expired': expired}
+
+        def switch(account):
+            nonlocal active, expired
+            self.assertEqual(account, plan.target)
+            active, expired = target, True
+
+        def tool(argv):
+            nonlocal expired
+            if argv == ['agy', 'models']:
+                expired = False
+                return 'fixture-neon-high\tNeon'
+            self.assertIs(expired, False)
+            self.assertEqual(argv[:3], ['agy', '-p', '/usage'])
+            return 'unstructured usage'
+
+        configured = [SimpleNamespace(id=alias, source_key=entry['id'])
+                      for alias, entry in ((plan.original, original), (plan.target, target))]
+        with (patch.object(accounts, '_json', side_effect=lambda _: {'current': active, 'accounts': [active]}),
+              patch.object(accounts, '_current', side_effect=current),
+              patch.object(accounts, '_configured', return_value=configured),
+              patch.object(accounts, '_needed', return_value=windows),
+              patch.object(accounts, '_snapshot'),
+              patch.object(accounts, 'switch_account', side_effect=switch) as write,
+              patch.object(accounts, 'tool', side_effect=tool) as probe,
+              patch.object(accounts, 'credential_sample', return_value=(100, 'match')) as sample):
+            self.assertEqual(plan.request('switch', pid=8)['code'], 'switched_token_stale')
+            self.assertEqual(plan.request('switch', pid=8)['code'], 'switched_token_stale')
+            self.assertIsNone(plan.verified_account)
+            sample.assert_not_called()
+            self.assertEqual(plan.request('verify', pid=8, evidence='quota-matches')['code'], 'verified')
+            self.assertEqual(plan.verified_account, plan.target)
+            write.assert_called_once_with(plan.target)
+            self.assertEqual(probe.call_args_list[0].args, (['agy', 'models'],))
+
     def test_quota_windows_compare_percentages_and_future_not_fixed_reset(self):
         from opena2a.ops.agy_switch_accounts import compare_windows
         from datetime import datetime, timedelta, timezone
@@ -1079,6 +1207,7 @@ class AgySwitchTests(unittest.TestCase):
         pane = replace(plan.tabs['tab-1'], argv=('agy', '--model', 'fixture-neon-high'))
         accounts = AgyAccounts(Path('/fixture'), Path('/fixture/accounts.toml'), Mock(), now=lambda: now)
         with (patch.object(accounts, 'active_account', return_value=plan.target),
+              patch.object(accounts, 'active_credential', return_value=(plan.target, False)),
               patch.object(accounts, '_account'),
               patch.object(accounts, '_snapshot'),
               patch.object(accounts, '_needed', return_value=windows),
@@ -1738,6 +1867,9 @@ class FakeHost:
 
     def active_account(self):
         return self.active
+
+    def active_credential(self):
+        return self.active_account(), False
 
     def import_target(self, target, original, panes=()):
         self.writes.append(('import', target))
