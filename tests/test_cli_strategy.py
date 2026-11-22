@@ -101,6 +101,63 @@ summary = "Fixture private rule summary"
         path.chmod(0o644)
         self.assertEqual(self.invoke('check'), (2, '', 'strategy_config_permissions\n'))
 
+    def test_guarded_change_uses_confirmed_baseline_and_retains_old_protection(self):
+        self.expectation()
+        baseline = self.snapshot('--label', 'approved')
+        code, out, err = self.invoke('confirm', '--snapshot', baseline.name)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(baseline.name, out)
+        self.snapshot('--label', 'same')
+        preview = self.root / 'proposal.toml'
+        preview.write_text(RULES_PATH.read_text().replace('confirm_with_human = true', 'confirm_with_human = false'),
+                           encoding='utf-8')
+        config = self.data.parent / 'config' / 'accounts.toml'
+        config.write_text(config.read_text() + 'paused_until = "2099-12-31"\n', encoding='utf-8')
+        proposed = self.snapshot('--rules', str(preview), '--label', 'after')
+        code, out, err = self.invoke('diff', '--json')
+        self.assertEqual((code, err), (0, ''))
+        delta = json.loads(out)
+        self.assertEqual((delta['from'], delta['to'], delta['baseline']), (baseline.name, proposed.name, 'confirmed'))
+        self.assertEqual(delta['human_review_count'], 6)
+        self.assertTrue(all('R-rootorc-chain' in row['confirm_rules'] for row in delta['comparisons']
+                            if row['role'] == 'rootorc'))
+        self.assertEqual(self.invoke('confirm', '--snapshot', proposed.name),
+                         (2, '', 'strategy_snapshot_outdated\n'))
+
+        effective = self.snapshot('--label', 'new-approved')
+        self.assertEqual(self.invoke('confirm', '--snapshot', effective.name)[0], 0)
+        code, out, err = self.invoke('diff', '--json')
+        self.assertEqual((code, err), (0, ''))
+        delta = json.loads(out)
+        self.assertEqual((delta['from'], delta['human_review_count']), (effective.name, 0))
+        receipt = self.data / 'strategy' / 'confirmed.json'
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+
+    def test_confirm_rejects_unchecked_failed_and_external_snapshots(self):
+        unchecked = self.snapshot()
+        self.assertEqual(self.invoke('confirm', '--snapshot', unchecked.name),
+                         (2, '', 'strategy_expectations_unchecked\n'))
+        self.expectation('claude/opus/xhigh')
+        failed = self.snapshot()
+        self.assertEqual(self.invoke('confirm', '--snapshot', failed.name),
+                         (2, '', 'strategy_expectations_failed\n'))
+        self.assertEqual(self.invoke('confirm', '--snapshot', str(failed)), (2, '', 'strategy_snapshot_id\n'))
+        self.assertFalse((self.data / 'strategy' / 'confirmed.json').exists())
+
+    def test_plan_exclusion_change_requires_review_even_when_choices_are_identical(self):
+        before = self.snapshot()
+        preview = self.root / 'proposal.toml'
+        preview.write_text(RULES_PATH.read_text().replace('exclude_models = ["claude/fable"]', 'exclude_models = []'),
+                           encoding='utf-8')
+        after = self.snapshot('--rules', str(preview))
+        code, out, err = self.invoke('diff', '--from', before.name, '--to', after.name, '--json')
+        self.assertEqual((code, err), (0, ''))
+        data = json.loads(out)
+        self.assertEqual(data['human_review_count'], 6)
+        for row in data['comparisons']:
+            self.assertEqual(row['before'], row['after'])
+            self.assertEqual(row['confirm_rules'], ['R-plan-exclusions'] if row['role'] == 'rootorc' else [])
+
     def test_snapshot_evaluates_entire_matrix_from_cache_without_saving_dispatches(self):
         rules = load_route_rules()
         root = self.data / 'strategy'

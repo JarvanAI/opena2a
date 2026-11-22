@@ -10,7 +10,7 @@ from .cli_recommend import FixedErrorParser, print_route_error
 from .paths import data_dir
 from .quota.accounts import AccountError
 from .store import StoreError
-from .strategy import CHOICE_FIELDS, audit, compare, select_snapshots, snapshot
+from .strategy import CHOICE_FIELDS, audit, compare, confirm, select_snapshots, snapshot
 
 def _choice_text(choice: dict | None) -> str:
     if choice is None:
@@ -22,9 +22,12 @@ def _choice_text(choice: dict | None) -> str:
 
 def _print_diff(result: dict) -> None:
     print(f"{result['from']} → {result['to']}")
+    print(f"Baseline {result['baseline']}")
     for row in result['comparisons']:
         specialty = f" --specialty {row['specialty']}" if row['specialty'] else ''
         print(f"{row['role']} / {row['task_kind']}{specialty} [{row['status']}]")
+        if row['confirm_rules']:
+            print("  需要 Human 核对 " + ' '.join(row['confirm_rules']))
         before = row['before'] or {'primary': None, 'fallbacks': []}
         after = row['after'] or {'primary': None, 'fallbacks': []}
         old = [before['primary'], *before['fallbacks']]
@@ -46,6 +49,8 @@ def _print_diff(result: dict) -> None:
     summary = result['summary']
     print(f"{summary['changed_combinations']}/{summary['total']} combinations changed "
           f"({summary['added']} added, {summary['removed']} removed, {summary['changed']} modified)")
+    if result['human_review_count']:
+        print(f"{result['human_review_count']} 个组合需要 Human 核对")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     for command in (capture, check):
         command.add_argument('--rules', type=Path, help='Preview an alternate routing rules TOML file.')
         command.add_argument('--expectations', type=Path, help='Preview an alternate private expectations file.')
-    diff = commands.add_parser('diff', help='Compare routing snapshots (default: the latest two).')
+    approval = commands.add_parser('confirm', help='Record a checked snapshot after Human confirmation.')
+    approval.add_argument('--snapshot', required=True, help='Filename of a private strategy snapshot.')
+    diff = commands.add_parser('diff', help='Compare routing snapshots (defaults to the last confirmed baseline).')
     diff.add_argument('--from', dest='before', type=Path, help='Old snapshot filename or path.')
     diff.add_argument('--to', dest='after', type=Path, help='New snapshot filename or path.')
     diff.add_argument('--json', action='store_true')
@@ -77,6 +84,9 @@ def main(argv: list[str] | None = None) -> int:
                         scope = '/'.join(filter(None, (route['role'], route['task_kind'], route['specialty'])))
                         print(f"{row['id']} {scope}")
             return int(bool(report['violations']))
+        elif args.command == 'confirm':
+            receipt = confirm(root, args.snapshot)
+            print(receipt['snapshot'])
         else:
             result = compare(*select_snapshots(root, args.before, args.after))
             if args.json:
