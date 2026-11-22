@@ -23,11 +23,29 @@ At checkpoint A, review the plan's target, scope, affected tabs, route changes a
 
 If the plan has no rootorc approval, the executor asks Human “是否授权这次切换” after showing the plan. Record the UTC time when asking. Use `opena2a agy switch --confirm <plan-id> --approved-by human --asked-at <UTC_TIMESTAMP> --json` from the same verified local Orca terminal only after asking Human and receiving an explicit yes. Human can answer in plain language. The executor supplies the plan ID and sends the question time in `YYYY-MM-DDTHH:MM:SSZ` format. The private manifest records the terminal and question time. If `--asked-at` is omitted, the CLI records the confirmation time.
 
+For D48 proxy approval, include `--operator-proxy` in the preview, the
+foreground plan, and the Human confirmation command. Rootorc notifies Human
+through Feishu before the first Human tab exits. Review the anonymous count
+and preflight codes. `sessions_unmanaged` blocks the entire switch.
+`folded_paste`, `draft_unreadable`, and `draft_input_unavailable` identify
+the tabs that need Human attention before exit. `waiting_idle` means the
+executor is waiting for an idle TUI with no queued input, running background
+task, or confirmation. The executor rechecks the group and each tab. Human
+handles pending confirmations.
+
 For an immediate stop, run `opena2a agy switch --revoke <plan-id> --json` from a registered rootorc, the verified initiating terminal, or the terminal that recorded Human's approval. Stop forward actions when the plan is revoked. Check `status` before manual input, account work, or closing an isolated tab. If an external write was already submitted, verify its outcome before starting rollback. Recovery can still return to the original account and routes. A revoked, expired or changed plan requires fresh inventory and approval for another switch.
 
 ## Exit the original sessions
 
-The active plan writes a private mapping and restore manifest under the OpenA2A data directory in `agy-switch/<plan-id>.json`. Use the mapping locally to identify the original tab and process before operating. Human-opened tabs and rootorc's own terminal require their own operators.
+The active plan writes a private mapping and restore manifest under the OpenA2A data directory in `agy-switch/<plan-id>.json`. Use the mapping locally to identify the original tab and process before operating.
+
+For the proxy plan, use `exit` and `check-exit` in order for each tab.
+The executor saves fully readable drafts in memory, clears input and checks
+its guarded two-step `/exit`. Leave the executor running. If the idle
+deadline expires after a partial exit, the executor enters recovery on the
+original account even without a client. Use `status` to check recovery
+and report missing account evidence or any unknown exit to Human. Use the
+steps below for tabs that require their operators.
 
 1. After checkpoint A, call `--step exit --tab <tab-ref>` on the approved plan. For a verified Dispatch with an empty composer, the command can submit `/exit`. Otherwise it returns a reason for operator action. If the result is unknown, check the process and shell before attempting any further input.
 2. Confirm the active turn has finished and inspect the input privately. If you see `[Pasted text #N +M lines]`, pause and ask Human to preserve or deliberately submit the original input. Start a fresh inventory if the session changes. An unresolved default-HOME session blocks the account switch.
@@ -46,6 +64,15 @@ Run `--step routes` again for all-agy scope after verifying the target or rollin
 Use the preapproved `--step rollback` after confirming all affected agy sessions have exited. It verifies the former account under the same identity and quota comparison rules. If the account and pause dates are still unchanged, use `--step verify-original` before recovering a partially exited batch. At checkpoint B, report the failed verification, rollback result and any changed acceptance criteria to rootorc before starting another plan.
 
 ## Recover and continue
+
+For a proxy plan, use `restore` and `check-restore` for each tab. The
+executor checks the restored agy process and verifies its draft after
+refilling it without Enter. A `restore_pending` result allows another
+readiness check. On `draft_restore_review`, use the returned handle and
+keep the executor running. A later check reads the composer and activity
+without resending the paste. The executor retains unverified drafts in
+memory even if the plan times out or is revoked. Revocation cancels proxy
+input. Human tabs under proxy approval receive no continuation.
 
 1. Use `--step restore --tab <tab-ref>` on each verified exit. For `operator_restore`, have the authorized operator reopen agy in the original tab and directory, using the private manifest's original arguments. Add `--conversation <id>` only if the original command lacked it. Pause for onboarding, trust, missing models or unknown history. If a model no longer exists, rootorc can coordinate a manual restart with a verified replacement and check the old history before deciding how to continue.
 2. Check the expected original history and the current prompt. If a draft was held, refill it from the same private memory channel without Enter, verify it remains unsubmitted, and release the memory copy. For any tab that reported `draft` or `folded_paste` during exit, send `--step check-restore --tab <tab-ref> --evidence draft-restored`, including when Human handled the input locally and the composer is now empty. This blocks automated continuation. For other tabs with an empty composer, use `history-ready`, `history-unfinished`, or `history-timer` for verified unfinished work that also lost a timer.

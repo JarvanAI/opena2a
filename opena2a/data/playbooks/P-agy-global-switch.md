@@ -21,7 +21,7 @@ If launch fails, check the dispatch receipt before retrying. Clean up only
 an unused terminal created for the current attempt. The original tab and
 isolated profile remain available for rootorc review.
 
-## Plan A — case-approved manual switch
+## Plan A — case-approved restart switch
 
 The first live run on 2026-11-20 restored eight conversations in their
 original tabs. See the [live runbook](../../../docs/runbooks/2026-11-20-agy-global-switch.md).
@@ -65,7 +65,43 @@ approved operator and record which tool versions and evidence are available.
    terminals require their operators. Use `--revoke <plan-id>` to stop forward
    actions and leave rollback available.
 
+### Human-approved proxy
+
+Add `--operator-proxy` to the read-only preview and the foreground plan to
+request tool-assisted exit and recovery of Human-opened default-HOME tabs.
+The preview shows the requested scope and affected count. Confirm that exact
+plan with `--confirm <plan-id> --approved-by human --operator-proxy` after
+Human approves it. Before the first Human tab exits, rootorc notifies Human
+through Feishu. Isolated-HOME tabs still require their operators.
+
+All default-HOME agy processes must match connected local Orca tabs. Before
+the first exit, the tool checks the full batch for an idle TUI, no queued
+input, no running background task, and no confirmation prompt. It checks
+each tab again before input. A folded paste or an unreadable draft blocks
+every exit and identifies the tab for Human. A fully readable draft stays
+in executor memory while the tool clears it with Esc and verifies an empty
+composer. The tool types `/exit`, reads back the exact command, then sends
+Enter separately.
+
+If a tab becomes busy after a partial exit, the executor waits until the
+idle deadline. It then verifies the original account and restores the
+already exited tabs on that account. This recovery starts even when no
+client is connected. Check the plan status if original-account verification
+needs operator evidence. Unknown input delivery and a pending confirmation
+require Human review.
+
+After resuming a conversation on the verified account, the tool refills a
+saved draft with bracketed paste and leaves it unsubmitted. It verifies that
+the TUI remains idle and shows the draft or its folded-paste marker. For
+`draft_restore_review`, use the reported handle to inspect the original
+tab. The executor keeps the draft in memory through timeout, rollback and
+revocation until verification succeeds. Rechecking a failed refill is read
+only. Keep the executor running. Revocation ends the authorization to type
+into Human tabs. The tool sends no continuation to a proxied Human tab.
+
 ### Procedure
+
+The manual composer steps below apply when operators handle the tabs.
 
 1. Read each recoverable draft into memory. Clear it with Esc and verify
    the prompt is empty before entering `/exit`. Esc can remove an extra line
@@ -155,7 +191,7 @@ resolved credential path must stay inside the isolated environment.
 
 | Check | First live run | Remaining acceptance evidence |
 | --- | --- | --- |
-| Experiment 1 — old-process refresh | Pending. All old processes exited before the switch. | In isolation, induce an approved old-process refresh and compare credential modification times and anonymized identities for write-back. |
+| Experiment 1 — old-process refresh | A default-HOME agy process refreshed its in-memory original credential and wrote it back about 66 minutes after the switch. | The default-HOME switch requires verified exit of every old agy process. |
 | Experiment 2 — cross-account restore | All eight conversations reattached after switching. | Verify different project IDs in isolation where this distinction matters. |
 | Experiment 3 — idle and reopen | The original tabs and history were recovered. An agent timer and a stale banner marker affected Orca's state. | Verify structured idle evidence and the guarded exit path with disposable tabs. |
 | Experiment 4 — busy and partial recovery | Two interrupted sessions received one continuation each. Two readable drafts were restored, with probable loss of a folded paste. | Exercise true busy timeouts, pending confirmations, unknown state and partial exit recovery. Verify folded pastes pause for Human. |
