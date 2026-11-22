@@ -98,7 +98,7 @@ def load_settings() -> ReviewSettings:
     trigger = lambda text: len(text) <= 48 and _matches(text, _TRIGGER)
     return ReviewSettings(
         inputs=_sequence(data.get('inputs', list(defaults.inputs)), INPUTS.__contains__, code),
-        channel=channel, throttle=throttle, baseline=baseline,
+        channel=channel, throttle_days=throttle, baseline=baseline,
         confirm_rules=_sequence(data.get('confirm_rules', []), lambda text: _matches(text, _RULE_ID), code),
         review_triggers=_sequence(data.get('review_triggers', list(defaults.review_triggers)), trigger, code, empty=False),
         edit_triggers=_sequence(data.get('edit_triggers', list(defaults.edit_triggers)), trigger, code, empty=False),

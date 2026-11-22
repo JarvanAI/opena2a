@@ -26,6 +26,7 @@ from ..ops.codex import advise_switch
 from ..ops.grok import advise_isolation
 from ..ops.playbooks import PlaybookError, load_playbooks
 from ..paths import config_dir
+from ..quota.accounts import AccountError
 from ..quota.collect import COLLECTABLE_SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
@@ -65,6 +66,7 @@ _DEGRADED = frozenset({
     'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
     'a2aops_invalid_intent', 'a2aops_no_result',
     'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified', FEISHU_FAILED,
+    'strategy_watch_failed', 'strategy_notice_failed',
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
@@ -759,6 +761,14 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                           schedule_advice=schedule_advice, summary_channel=summary_channel,
                                           schedule_continuation=None if once else schedule_continuation)
                         codes.update(cycle.codes)
+                        if not dry_run and not stop.is_set():
+                            from .strategy import watch_strategy
+
+                            try:
+                                codes.update(watch_strategy(conn, root=root, channel=summary_channel, now=now))
+                            except (AccountError, OSError, ValueError, sqlite3.Error, AttributeError, KeyError,
+                                    TypeError, OverflowError):
+                                codes.add('strategy_watch_failed')
                         if cycle.snapshot.runtime_id and registry.runtime_id is None:
                             registry = replace(registry, runtime_id=cycle.snapshot.runtime_id)
                         if cycle.costs:
