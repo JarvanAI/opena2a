@@ -1,16 +1,14 @@
-"""Send one bracketed paste through the supported local Orca CLI."""
+"""Read the agy composer and send bracketed pastes through the local Orca CLI."""
 
-import grp
 import os
 from pathlib import Path
-import pwd
 import re
 import stat
 import subprocess
+from typing import NamedTuple
 from urllib.parse import quote
 
 from ..runner import CommandError
-from .agy_switch import SwitchError
 
 # The kernel argv contains only this fixed bootstrap and @stdin. Only Orca's
 # in-process parser sees the paste bytes supplied on the anonymous stdin pipe.
@@ -35,6 +33,75 @@ _WRAPPER = re.compile(
 )
 _CONTROLS = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 _LIMIT = 65_536
+AGY_PROMPTS = frozenset(('>', '›'))
+FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
+_AGY_RULE = re.compile(r'─+')
+_MENU_NAVIGATION = ('↑/↓', '←/→')
+
+
+class ComposerFrame(NamedTuple):
+    state: str
+    draft: str | None = None
+    top: int | None = None
+
+
+def composer_frame(screen):
+    """Read the bottom composer frame of a verified agy screen."""
+    unknown = ComposerFrame('input_unknown')
+    lines, rows = screen.get('tail'), screen.get('tailRows')
+    if (not isinstance(lines, list) or not 4 <= len(lines) <= 80
+            or any(not isinstance(line, str) for line in lines)
+            or not isinstance(rows, list) or len(rows) != len(lines)):
+        return unknown
+    rules = [i for i, line in enumerate(lines) if _AGY_RULE.fullmatch(line)]
+    if len(rules) < 2:
+        return unknown
+    top, bottom = rules[-2:]
+    width = len(lines[bottom])
+    if bottom <= top + 1 or len(lines[top]) != width:
+        return unknown
+    for row in rows[top:bottom + 1]:
+        if (not isinstance(row, dict) or type(row.get('wrapped')) is not bool
+                or type(row.get('trailingSpaces')) is not int or not 0 <= row['trailingSpaces'] <= width):
+            return unknown
+    if (rows[top]['wrapped'] or rows[top + 1]['wrapped'] or rows[bottom]['wrapped']
+            or rows[top]['trailingSpaces'] or rows[bottom]['trailingSpaces']):
+        return unknown
+
+    fragments = []
+    for i in range(top + 1, bottom):
+        line = lines[i] + ' ' * rows[i]['trailingSpaces']
+        prefix = '  '
+        if i == top + 1:
+            glyph = line[:1]
+            if glyph not in AGY_PROMPTS:
+                return unknown
+            if line == glyph:
+                fragments.append('')
+                continue
+            prefix = glyph + ' '
+        if not line.startswith(prefix):
+            return unknown
+        # Orca copies xterm's isWrapped onto the continuation row.
+        if fragments and not rows[i]['wrapped']:
+            fragments.append('\n')
+        fragments.append(line[len(prefix):])
+
+    suffix = lines[bottom + 1:]
+    if not suffix:
+        return unknown
+    draft = ''.join(fragments)
+    if 'draft' in screen and screen['draft'] != draft:
+        return unknown
+    if len(suffix) != 1 or not suffix[0].startswith('? '):
+        menu_controls = any(marker in line for line in suffix for marker in _MENU_NAVIGATION)
+        if suffix[0].startswith('? ') and not menu_controls:
+            return unknown  # Historical frame followed by unrelated output.
+        readable = menu_controls and not FOLDED_PASTE.search(draft)
+        return ComposerFrame('menu_open', draft if readable else None, top)
+    if FOLDED_PASTE.search(draft):
+        return ComposerFrame('folded_paste', draft, top)
+    return ComposerFrame('draft' if draft else 'empty', draft, top)
 
 
 def clean_draft(draft):
@@ -53,6 +120,9 @@ def draft_fits(draft):
 
 
 def _trusted(path, *, directory=False):
+    import grp
+    import pwd
+
     if not path.is_absolute() or path.resolve(strict=True) != path:
         raise ValueError
     for parent in (*path.parents, path):
@@ -72,6 +142,8 @@ def _trusted(path, *, directory=False):
 
 
 def draft_cli(reader):
+    from .agy_switch import SwitchError
+
     try:
         wrapper = Path(reader.executable)
         _trusted(wrapper)
