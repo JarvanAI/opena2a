@@ -282,14 +282,15 @@ def composer_state(screen, pane, versions):
     suffix = lines[bottom + 1:]
     if not suffix:
         return unknown
-    if len(suffix) != 1 or not suffix[0].startswith('? '):
-        if suffix[0].startswith('? ') and not any(
-                marker in line for line in suffix[1:] for marker in _MENU_NAVIGATION):
-            return unknown  # Historical frame followed by unrelated output.
-        return ComposerFrame('menu_open', top=top)
     draft = ''.join(fragments)
     if 'draft' in screen and screen['draft'] != draft:
         return unknown
+    if len(suffix) != 1 or not suffix[0].startswith('? '):
+        menu_controls = any(marker in line for line in suffix for marker in _MENU_NAVIGATION)
+        if suffix[0].startswith('? ') and not menu_controls:
+            return unknown  # Historical frame followed by unrelated output.
+        readable = menu_controls and not _FOLDED_PASTE.search(draft)
+        return ComposerFrame('menu_open', draft if readable else None, top)
     if _FOLDED_PASTE.search(draft):
         return ComposerFrame('folded_paste', draft, top)
     return ComposerFrame('draft' if draft else 'empty', draft, top)
@@ -748,12 +749,12 @@ class LocalHost:
         # Orca 1.4.263 omits the screen incarnation. Callers bracket any
         # terminal write with the D44 endpoint and process checks.
         frame = composer_state(screen, pane, (self._agy_version(pane), reader.version))
-        if frame.state in ('empty', 'draft', 'folded_paste') and match_screen(
-                'antigravity', screen['tail'][-8:], waiting=True):
+        if frame.top is not None and match_screen(
+                'antigravity', screen['tail'][max(0, frame.top - 8):], waiting=True):
             return ComposerFrame('waiting_confirmation', top=frame.top)
         return frame
 
-    def _proxy_input(self, reader, pane, *, expected=None, restored=False, attested=False):
+    def _proxy_input(self, reader, pane, *, expected=None, restored=False, attested=False, close_menu=None):
         foreground = True
         try:
             endpoint, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
@@ -769,12 +770,13 @@ class LocalHost:
         screen = self._read_screen(reader, pane)
         frame = self._composer(reader, pane, screen)
         state, draft = frame.state, frame.draft
-        if state == 'menu_open' or state == 'folded_paste' and not restored:
-            return InputProbe(state, None, state)
         if endpoint.waiting is True:
             return InputProbe('waiting_confirmation', None, 'endpoint_waiting')
         if state == 'waiting_confirmation':
             return InputProbe(state, None, 'confirmation_marker')
+        if (state == 'menu_open' and (draft is None or endpoint.output_revision is None)
+                or state == 'folded_paste' and not restored):
+            return InputProbe(state, None, state)
         if state == 'input_unknown':
             return InputProbe('waiting_idle', None, state)
         if not foreground:
@@ -802,10 +804,10 @@ class LocalHost:
                          and int(fold[1]) in (expected.count('\n'), expected.count('\n') + 1))
         if expected is not None and draft != expected and not matching_fold:
             return InputProbe('waiting_idle', None, 'draft_mismatch')
-        if not matching_fold and state not in ('empty', 'draft'):
+        if not matching_fold and state not in ('empty', 'draft', 'menu_open'):
             return InputProbe('waiting_idle', None, 'input_unknown')
         current, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
-        if not _same_endpoint(endpoint, current):
+        if not _same_endpoint(endpoint, current) or current.agent != 'antigravity':
             return InputProbe('waiting_idle', None, 'endpoint_changed')
         if current.waiting is not False:
             return InputProbe('waiting_idle', None, 'endpoint_waiting')
@@ -817,13 +819,30 @@ class LocalHost:
             return InputProbe('waiting_idle', None, 'process_changed')
         if any(child.parent == process.pid for child in processes.values()):
             return InputProbe('waiting_idle', None, 'child_process')
+        if state == 'menu_open':
+            if close_menu is None:
+                return InputProbe('menu_open', None, 'menu_closable')
+            return close_menu(lambda: self._dismiss_menu(reader, pane, draft)) or InputProbe(
+                'menu_open', None, 'menu_open')
         reason = 'idle_without_agent_state' if pane.agent_unprojected else 'idle'
         return InputProbe('idle', draft, reason, _cursor(screen.get('latestCursor')))
 
-    def proxy_idle(self, pane):
+    def _dismiss_menu(self, reader, pane, draft):
+        try:
+            sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
+                                        '--text', '\x1b').get('send'))
+            if sent.get('accepted') is True:
+                probe = self._proxy_input(reader, pane, expected=draft)
+                if probe.state == 'idle':
+                    return probe
+        except (CommandError, OSError, SwitchError, UnicodeError):
+            pass
+        return InputProbe('menu_open', None, 'menu_open')
+
+    def proxy_idle(self, pane, *, close_menu=None):
         try:
             reader = self.reader()
-            probe = self._proxy_input(reader, pane)
+            probe = self._proxy_input(reader, pane, close_menu=close_menu)
             if probe.state == 'idle' and probe.draft:
                 if not draft_fits(probe.draft):
                     return ProxyCheck('draft_unreadable', 'draft_unreadable')
@@ -877,11 +896,11 @@ class LocalHost:
             time.sleep(0.1)
         return 'exit_review' if exited else 'exit_unknown'
 
-    def exit(self, pane, *, remember=None, attested=False):
+    def exit(self, pane, *, remember=None, attested=False, close_menu=None):
         if pane.home != 'default':
             return 'operator_exit'
         reader = self.reader()
-        probe = self._proxy_input(reader, pane, attested=attested)
+        probe = self._proxy_input(reader, pane, attested=attested, close_menu=close_menu)
         if probe.state != 'idle':
             return probe.state
         if probe.cursor is None:
@@ -894,7 +913,8 @@ class LocalHost:
                 draft_cli(reader)
             except SwitchError as error:
                 return str(error)
-            probe = self._proxy_input(reader, pane, expected=probe.draft, attested=attested)
+            probe = self._proxy_input(reader, pane, expected=probe.draft, attested=attested,
+                                      close_menu=close_menu)
             if probe.state != 'idle':
                 return probe.state
             if probe.cursor is None:

@@ -13,6 +13,11 @@ opena2a agy switch --to '<agy-free>' --plan --json
 
 Confirm with Human which HOME scope is intended. Use `default-home` for the default CLI account. `all-agy` also concerns isolated sessions and their P3 routing. Refer to `P-agy-global-switch` for the version and observation requirements. This procedure uses a maintenance window in which operators stop starting affected agy processes.
 
+If Human already switched the default HOME manually while old sessions are
+open, those sessions can write the original account back on refresh. Check
+`agy-auth status --json` and verify the current account before creating a
+plan. Leave the account in place for the planned switch.
+
 For all agy work, add `--scope all-agy --pause-until <YYYY-MM-DD>` to the preview and the foreground plan. Review the old and proposed pause dates. Preserve profile mappings, tracking, and any longer existing pauses. On the selected date, P3 reevaluates the accounts under its usual rules. After checkpoint A and preparation, call `--step exit --tab <tab-ref>` for each affected isolated session and wait for `operator_exit`. The authorized operator then closes or migrates the session. Use `--step check-exit --tab <tab-ref>` to confirm the old process is gone. Target-account isolated sessions can stay. Rootorc handles cross-HOME migration and any isolated recovery.
 
 Remove `--plan` to keep a plan executor open. If the initiating terminal will also issue step commands, run the executor as a background job in that same shell and keep it running. Refer to sessions using the returned anonymous tab references. Map those references through an approved local operator. Keep raw argv, paths, conversation IDs and rendered screen contents in the local verification environment.
@@ -27,10 +32,15 @@ For D48 proxy approval, include `--operator-proxy` in the preview, the
 foreground plan, and the Human confirmation command. Rootorc notifies Human
 through Feishu before the first Human tab exits. Review the anonymous count
 and preflight codes. `sessions_unmanaged` blocks the entire switch.
-`menu_open`, `folded_paste`, `draft_unreadable`, and
-`draft_input_unavailable` identify tabs that need Human attention before
-exit. Human closes the menu in the reported tab. `waiting_idle` means the
-executor is waiting for an idle TUI with no queued input, running background
+The read-only preview reports `menu_closable` when it recognizes a menu
+that the tool can close. After approval, the executor can send one Esc to
+that tab at the first check or before exit. It verifies that the normal
+composer and status bar return with the exact same draft or empty composer
+and no confirmation prompt. If verification fails, `menu_open` reports the
+handle for Human review. `folded_paste`, `draft_unreadable`, and
+`draft_input_unavailable` identify other tabs that need Human attention
+before exit. `waiting_idle` means the executor is waiting for an idle TUI
+with no queued input, running background
 task, or confirmation. The executor rechecks the group and each tab. Human
 handles pending confirmations.
 
@@ -42,8 +52,8 @@ The active plan writes a private mapping and restore manifest under the OpenA2A 
 
 Use `exit` and `check-exit` in order for each tab. For a proxied tab or
 eligible Dispatch, the executor saves the complete readable draft in memory
-and sends SIGTERM once to the verified agy process. The composer receives
-no keys during exit. Keep the executor running through recovery.
+and sends SIGTERM once to the verified agy process. Keep the executor
+running through recovery.
 
 1. At checkpoint A, run `--step exit --tab <tab-ref>`. On `operator_exit`,
    have the tab's authorized operator confirm idle and preserve any draft
@@ -60,6 +70,12 @@ no keys during exit. Keep the executor running through recovery.
    deadline. Use `status` to check recovery.
 
 ## Account steps and rollback
+
+With agy-auth 0.5.0, the executor identifies the current account by the
+`data.current.id` in `agy-auth list --json` and requires one active registry
+match. It checks the email case-insensitively against
+`agy-auth current --json`, requires an unexpired credential and compares
+the ID when supplied.
 
 After checkpoint A and before the first exit, call `--step prepare`. The executor checks the isolated credential's identity, tool versions and available quota. After all exits are verified, use `--step import` when preparation reports `import_required`. The import leaves activation alone and checks that the registry set is unchanged.
 

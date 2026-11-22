@@ -384,6 +384,104 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(view['menu_open_handles'], [handle])
         self.assertEqual(self.host.writes, [])
 
+    def test_proxy_preview_reports_menu_and_first_approved_check_closes_it_once(self):
+        plan = self.proxy_plan()
+        handle = plan.tabs['tab-2'].handle
+        self.host.proxy_states[handle] = 'menu_closable'
+        self.assertEqual(plan.request('check-idle', pid=8, tab='tab-1')['code'], 'menu_open')
+        self.assertEqual(self.host.writes, [])
+        with (patch('opena2a.cli_agy.LocalHost', return_value=self.host),
+              patch.object(self.host, 'require_target', create=True),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(main(['agy', 'switch', '--to', plan.target, '--plan',
+                                   '--operator-proxy', '--json']), 0)
+        preview = json.loads(out.getvalue())
+        self.assertEqual((preview['tabs'][1]['state'], preview['tabs'][1]['reason']),
+                         ('menu_open', 'menu_closable'))
+        self.assertTrue(preview['ready'])
+        self.assertEqual(self.host.writes, [])
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.assertEqual(self.host.writes, [('escape', handle)])
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'exit_sent')
+
+    def test_proxy_menu_failure_stops_exits_and_cannot_repeat_escape(self):
+        for outcome in ('still_open', 'draft_changed'):
+            with self.subTest(outcome=outcome):
+                plan = self.proxy_plan()
+                self.host.writes.clear()
+                self.host.proxy_states.clear()
+                self.assertEqual(self.approve_proxy(plan), 'confirmed')
+                handle = plan.tabs['tab-2'].handle
+                self.host.proxy_states[handle] = 'menu_closable'
+                self.host.menu_outcome = outcome
+                plan.request('status', pid=7)
+                self.assertEqual(self.host.writes, [])
+                view = plan.request('exit', pid=7, tab='tab-1')
+                self.assertEqual(view['code'], 'menu_open')
+                self.assertEqual(view['menu_open_handles'], [handle])
+                other = plan.tabs['tab-1'].handle
+                self.host.proxy_states[other] = 'menu_closable'
+                view = plan.request('exit', pid=7, tab='tab-1')
+                self.assertEqual(view['code'], 'menu_open')
+                self.assertEqual(view['menu_open_handles'], [other, handle])
+                self.assertEqual(self.host.writes, [('escape', handle)])
+
+    def test_proxy_closes_only_a_bound_menu_and_checks_exact_draft(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        pane = self.make_plan().tabs['tab-1']
+        host = object.__new__(LocalHost)
+        shell = Process(100, 1, 100, 100, 15, 102, 80, 'shell')
+        process = Process(102, 100, 102, 100, 15, 102, 500, 'agy')
+        endpoint = SimpleNamespace(incarnation=pane.incarnation, handle=pane.handle, workspace='fixture',
+                                   path='/fixture', agent='antigravity', waiting=False, writable=True,
+                                   last_output_at='fixture-time', output_revision=1000)
+        reader = SimpleNamespace(version='1.4.263', capabilities={'terminal.send-approval-guard.v1'},
+                                 query=Mock(return_value={'send': {'accepted': True}}))
+        suffix = ('fixture option', '↑/↓')
+        menu = composer_screen(pane, '> draft', '  continued', suffix=suffix)
+        normal = composer_screen(pane, '> draft', '  continued', latestCursor='10')
+        menu['tailRows'][1]['trailingSpaces'] = normal['tailRows'][1]['trailingSpaces'] = 2
+        menu['tailRows'][2]['wrapped'] = normal['tailRows'][2]['wrapped'] = True
+        with (patch.object(host, 'reader', return_value=reader),
+              patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})),
+              patch.object(host, '_agy_version', return_value='1.5.13'),
+              patch.object(host, '_read_screen') as read,
+              patch('opena2a.ops.agy_switch_host.draft_cli')):
+            authorize = lambda action: action()
+            read.return_value = menu
+            self.assertEqual(host.proxy_idle(pane), ('menu_open', 'menu_closable'))
+            self.assertEqual(host.exit(pane), 'menu_open')
+            reader.query.assert_not_called()
+            for before, after, state in (
+                (menu, normal, 'idle'),
+                (menu, menu, 'menu_open'),
+                (menu, composer_screen(pane, '> different'), 'menu_open'),
+                (menu, composer_screen(pane, '> draft', '  continued',
+                                       prefix=('Do you want to run this command?',)), 'menu_open'),
+                (composer_screen(pane, '>', suffix=suffix), composer_screen(pane, '>'), 'idle'),
+            ):
+                with self.subTest(state=state, after=after):
+                    reader.query.reset_mock()
+                    read.side_effect = [before, after]
+                    self.assertEqual(host.proxy_idle(pane, close_menu=authorize).state, state)
+                    reader.query.assert_called_once_with('terminal', 'send', '--terminal',
+                                                         pane.handle, '--text', '\x1b')
+            reader.query.reset_mock()
+            read.side_effect = [menu, dict(normal, latestCursor=None)]
+            self.assertEqual(host.exit(pane, close_menu=authorize), 'exit_unverified')
+            reader.query.assert_called_once_with('terminal', 'send', '--terminal', pane.handle, '--text', '\x1b')
+            read.side_effect = None
+            for unsafe in (
+                composer_screen(pane, '> [Pasted text #1 +9 lines]', suffix=suffix),
+                composer_screen(pane, '>', suffix=('Press Esc to dismiss',)),
+                composer_screen(pane, '>', prefix=('Do you want to run this command?',), suffix=suffix),
+            ):
+                reader.query.reset_mock()
+                read.return_value = unsafe
+                self.assertNotEqual(host.proxy_idle(pane, close_menu=authorize).state, 'idle')
+                reader.query.assert_not_called()
+
     def test_proxy_batch_rechecks_unprojected_idle_tab(self):
         plan = self.proxy_plan()
         first, second, isolated = self.host.census.panes
@@ -600,7 +698,7 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(parse(screen), ('draft', 'fixture  continuation \nnext  '))
 
         menu = composer_screen(pane, '>', suffix=('fixture option', '↑/↓  ←/→', '? [fixture]'))
-        self.assertEqual(parse(menu), ('menu_open', None))
+        self.assertEqual(parse(menu), ('menu_open', ''))
 
         for screen in (
             composer_screen(pane, '>', suffix=('? [fixture]', 'fixture later output')),
@@ -1223,6 +1321,43 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(plan.request('rollback', pid=8)['code'], 'rolled_back')
         self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
 
+    def test_active_account_cross_checks_list_current_with_live_credential(self):
+        from opena2a.ops.agy_switch import SwitchError
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+
+        entry = {'id': 'fixture-account', 'active': True, 'email': 'a@example.com'}
+        listed = {'accounts': [entry], 'current': dict(entry)}
+        live = {'email': 'A@example.com', 'expired': False, 'number': 0}
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+
+            def runner(argv, **kwargs):
+                command = argv[1]
+                return json.dumps({'schema_version': 1, 'command': command, 'data': data[command]})
+
+            accounts = AgyAccounts(home, home / 'accounts.toml', runner)
+            configured = [SimpleNamespace(id='<agy-pro>', source_key=entry['id'])]
+            with patch.object(accounts, '_configured', return_value=configured):
+                data = {'list': listed, 'current': live}
+                self.assertEqual(accounts.active_account(), '<agy-pro>')
+                data['current'] = dict(live, id=entry['id'])
+                self.assertEqual(accounts.active_account(), '<agy-pro>')
+                for list_data, current_data in (
+                    ({'accounts': [entry]}, live),
+                    (dict(listed, current={'email': entry['email']}), live),
+                    (dict(listed, accounts=[entry, entry]), live),
+                    (dict(listed, accounts=[dict(entry, active=False)]), live),
+                    (dict(listed, accounts=[dict(entry, email='b@example.com')]), live),
+                    (listed, dict(live, email='b@example.com')),
+                    (listed, dict(live, expired=True)),
+                    (listed, {'email': live['email']}),
+                    (listed, dict(live, id='fixture-different')),
+                ):
+                    with self.subTest(list_data=list_data, current_data=current_data):
+                        data = {'list': list_data, 'current': current_data}
+                        with self.assertRaisesRegex(SwitchError, '^identity_unverified$'):
+                            accounts.active_account()
+
     def test_account_tool_refuses_an_overridden_credential_path(self):
         from opena2a.ops.agy_switch import SwitchError
         from opena2a.ops.agy_switch_accounts import AgyAccounts
@@ -1540,16 +1675,32 @@ class FakeHost:
         self.sampled_at = []
         self.holds = []
         self.proxy_states = {}
+        self.menu_outcome = 'closed'
         self.readable_drafts = {}
         self.draft_result = 'draft_restored'
 
     def scan(self, *, scope=None, target=None, operator_proxy=False):
         return self.census
 
-    def proxy_idle(self, pane):
+    def proxy_idle(self, pane, *, close_menu=None):
         from opena2a.ops.agy_switch import ProxyCheck
+        from opena2a.ops.agy_switch_host import InputProbe
 
         state = self.proxy_states.get(pane.handle, 'idle' if pane.proxy_idle_candidate else 'waiting_idle')
+        if state == 'menu_closable':
+            if close_menu is None:
+                return ProxyCheck('menu_open', 'menu_closable')
+
+            def press_escape():
+                self.writes.append(('escape', pane.handle))
+                if self.menu_outcome != 'still_open':
+                    self.proxy_states.pop(pane.handle)
+                if self.menu_outcome == 'closed':
+                    return InputProbe('idle', '', 'idle')
+                return InputProbe('menu_open', None, 'menu_open')
+
+            probe = close_menu(press_escape) or InputProbe('menu_open', None, 'menu_open')
+            return ProxyCheck(probe.state, probe.reason)
         reason = {'waiting_idle': 'agent_state'}.get(state, state)
         if state == 'idle' and pane.agent_unprojected:
             reason = 'idle_without_agent_state'
@@ -1568,7 +1719,7 @@ class FakeHost:
     def record(self, plan):
         self.calls.append(plan.view())
 
-    def exit(self, pane, *, remember=None, attested=False):
+    def exit(self, pane, *, remember=None, attested=False, close_menu=None):
         self.writes.append(('exit', pane))
         if remember and pane.handle in self.readable_drafts:
             remember(self.readable_drafts.pop(pane.handle))

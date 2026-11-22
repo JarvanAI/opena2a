@@ -149,7 +149,11 @@ class AgyAccounts:
         return matches[0]
 
     def registry(self):
-        entries = self._json('list').get('accounts')
+        return self._registry_entries(self._json('list'))
+
+    @staticmethod
+    def _registry_entries(listed):
+        entries = listed.get('accounts')
         if not isinstance(entries, list):
             raise SwitchError('account_schema')
         result = {}
@@ -170,11 +174,30 @@ class AgyAccounts:
         return value.get('account') if isinstance(value.get('account'), dict) else value
 
     def active_account(self):
-        registry, live = self.registry(), self._current()
-        matches = [entry for entry in registry.values() if _same_identity(entry, live)]
-        if len(matches) != 1:
+        try:
+            listed = self._json('list')
+            registry = self._registry_entries(listed)
+            live = self._current()
+        except json.JSONDecodeError:
+            raise SwitchError('identity_unverified') from None
+        except SwitchError as error:
+            if str(error) == 'account_schema':
+                raise SwitchError('identity_unverified') from None
+            raise
+        current = listed.get('current')
+        if not isinstance(current, dict) or not isinstance(current.get('id'), str) or not current['id']:
             raise SwitchError('identity_unverified')
-        entry, = matches
+        current_id = current['id']
+        entry = registry.get(current_id)
+        email, live_email = current.get('email'), live.get('email')
+        if (entry is None or entry.get('active') is not True
+                or not isinstance(email, str) or not email.strip()
+                or not isinstance(live_email, str) or live_email.casefold() != email.casefold()
+                or live.get('expired') is not False or ('id' in live and live['id'] != current_id)):
+            raise SwitchError('identity_unverified')
+        if 'email' in entry and (not isinstance(entry['email'], str)
+                                 or entry['email'].casefold() != email.casefold()):
+            raise SwitchError('identity_unverified')
         aliases = [account.id for account in self._configured()
                    if account.source_key in (entry.get('id'), entry.get('alias'))]
         if len(aliases) != 1:

@@ -137,6 +137,7 @@ class Plan:
         self.watch_stage = None
         self.launches_held = False
         self.proxy_checks = {}
+        self.menu_attempts = {}
         self.proxy_review = None
         self.recovery_only = False
         self.proxy_drafts = {}
@@ -215,11 +216,33 @@ class Plan:
     def has_drafts(self):
         return bool(self.proxy_drafts)
 
-    def _check_proxy_batch(self, *, recheck=True):
+    def _dismiss_menu(self, pane, dismiss):
+        if (pane.home != 'default' or not self._proxy_active or self.recovery_only
+                or self.clock() >= self.deadline or pane.handle in self.menu_attempts):
+            return None
+        # An uncertain send or changed draft blocks this pane for the plan.
+        self.menu_attempts[pane.handle] = False
+        probe = dismiss()
+        self.menu_attempts[pane.handle] = probe.state == 'idle'
+        return probe
+
+    def _check_proxy_batch(self, *, recheck=True, allow_menu=False, close_menus=False):
         pending = tuple(self.current[pane.handle] for tab, pane in self.tabs.items()
                         if pane.home == 'default' and tab not in self.exits)
-        self.proxy_checks = {pane.handle: self.host.proxy_idle(pane) for pane in pending}
-        states = {check.state for check in self.proxy_checks.values()}
+        attempts = set(self.menu_attempts)
+        close_menus = close_menus and self._proxy_active and self.proxy_review is None
+        self.proxy_checks = {}
+        for pane in pending:
+            if self.menu_attempts.get(pane.handle) is False:
+                check = ProxyCheck('menu_open', 'menu_open')
+            elif close_menus and False not in self.menu_attempts.values():
+                check = self.host.proxy_idle(
+                    pane, close_menu=lambda dismiss: self._dismiss_menu(pane, dismiss))
+            else:
+                check = self.host.proxy_idle(pane)
+            self.proxy_checks[pane.handle] = check
+        states = {check.state for check in self.proxy_checks.values()
+                  if not (allow_menu and check.reason == 'menu_closable')}
         for blocker in PROXY_INPUT_BLOCKERS:
             if blocker in states:
                 return blocker
@@ -235,7 +258,9 @@ class Plan:
             self._refresh()
             for pane in pending:
                 latest = self.current[pane.handle]
-                if not latest.proxy_idle_candidate or latest.observation != pane.observation:
+                # A verified Esc redraw changes the pane's output timestamp.
+                closed_menu = self.menu_attempts.get(pane.handle) is True and pane.handle not in attempts
+                if not latest.proxy_idle_candidate or (not closed_menu and latest.observation != pane.observation):
                     reason = 'agent_state' if not latest.proxy_idle_candidate else 'observation_changed'
                     self.proxy_checks[pane.handle] = ProxyCheck('waiting_idle', reason)
                     return 'waiting_idle'
@@ -243,6 +268,7 @@ class Plan:
 
     def view(self, code='plan', *, preview=False):
         tabs = []
+        closable_menus = set()
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
             state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
@@ -253,7 +279,9 @@ class Plan:
             if self.operator_proxy and state is None:
                 if check is not None:
                     row['state'] = check.state
-                    if preview:
+                    if check.reason == 'menu_closable' and not self.confirmed:
+                        closable_menus.add(pane.handle)
+                    if preview or check.reason == 'menu_closable':
                         row['reason'] = check.reason
                 elif preview and pane.home == 'isolated':
                     row['reason'] = 'operator_required'
@@ -263,8 +291,9 @@ class Plan:
         blocking = list(self.census.codes)
         proxy = {}
         menus = [pane.handle for tab, pane in self.tabs.items()
-                 if 'menu_open' in (self.reexits.get(tab), self.exits.get(tab))
-                 or (pane.handle in self.proxy_checks and self.proxy_checks[pane.handle].state == 'menu_open')]
+                 if pane.handle not in closable_menus and (
+                     'menu_open' in (self.reexits.get(tab), self.exits.get(tab))
+                     or (pane.handle in self.proxy_checks and self.proxy_checks[pane.handle].state == 'menu_open'))]
         if menus:
             blocking.append('menu_open')
             proxy['menu_open_handles'] = menus
@@ -286,7 +315,8 @@ class Plan:
                 reviews.update(self.proxy_drafts)
             if reviews:
                 proxy['draft_restore_review_handles'] = [self.tabs[tab].handle for tab in sorted(reviews)]
-        ready = not blocking and all(row['state'] == 'idle' for row in tabs)
+        ready = not blocking and all(row['state'] == 'idle' or (
+            not self.confirmed and row.get('reason') == 'menu_closable') for row in tabs)
         steps = [step for step in (*STEPS, 'release-hold')
                  if step != 'routes' or self.scope == 'all-agy']
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
@@ -336,7 +366,7 @@ class Plan:
             return 'already_confirmed'
         self._refresh()
         if self.operator_proxy:
-            state = self._check_proxy_batch()
+            state = self._check_proxy_batch(allow_menu=True)
             if state not in ('idle', 'waiting_idle'):
                 raise SwitchError(state)
         elif not all(self._idle(key, self.current[pane.handle]) for key, pane in self.tabs.items()):
@@ -362,6 +392,10 @@ class Plan:
             raise
         if source == 'human':
             self.human_requester = terminal
+        if any(check.reason == 'menu_closable' for check in self.proxy_checks.values()):
+            state = self._check_proxy_batch(close_menus=True)
+            if state not in ('idle', 'waiting_idle'):
+                return state
         return 'confirmed'
 
     def _require_approval(self, step):
@@ -440,7 +474,7 @@ class Plan:
             if pane is None:
                 raise SwitchError('tab_exited')
             if self.operator_proxy and original.home == 'default':
-                result = self._check_proxy_batch()
+                result = self._check_proxy_batch(close_menus=True)
                 if result == 'idle' and pane.handle not in self.proxy_checks:
                     return 'waiting_idle'
                 return result
@@ -506,13 +540,13 @@ class Plan:
             if any(state == 'exit_sent' and self.tabs[key].home == 'default'
                    for key, state in self.exits.items()):
                 return 'exit_unverified'
-            state = self._check_proxy_batch()
+            state = self._check_proxy_batch(close_menus=True)
             if state != 'idle':
                 return state
             if self.original is None:
                 self._prepare()
                 self._refresh()
-                state = self._check_proxy_batch()
+                state = self._check_proxy_batch(close_menus=True)
                 if state != 'idle':
                     return state
             self._require_live()
@@ -543,7 +577,14 @@ class Plan:
             self.drafts.add(tab)
 
         try:
-            result = self.host.exit(current, remember=remember, attested=self._idle(tab, current))
+            if self.menu_attempts.get(current.handle) is False:
+                result = 'menu_open'
+            else:
+                close_menu = None
+                if self._proxy_active and current.home == 'default':
+                    close_menu = lambda dismiss: self._dismiss_menu(current, dismiss)
+                result = self.host.exit(current, remember=remember, attested=self._idle(tab, current),
+                                        close_menu=close_menu)
         except (CommandError, OSError):
             result = 'exit_unknown'
         except SwitchError as error:

@@ -52,6 +52,11 @@ approved operator and record which tool versions and evidence are available.
 3. Confirm the target's needed quota pools. If the saved snapshot returns
    `forbidden`, confirm the target is usable in its isolated HOME and include
    the conditional import in the plan review.
+   When Human has manually switched the default HOME while original agy
+   sessions are still open, those sessions can refresh and write back the
+   original account. Check `agy-auth status --json` and verify the active
+   identity before creating a plan. Leave the account in place for the
+   planned switch.
 4. Wait up to 30 minutes for live work to finish. A quota-stopped turn at an
    idle prompt can proceed. An idle prompt with an agent timer such as
    `1h timer running` can also proceed when there is evidence that no turn or
@@ -81,12 +86,18 @@ rechecks each tab before exit. The proxy preview reports a per-tab reason
 code such as `agent_state`, `activity_marker`, or `output_changed`.
 `idle_without_agent_state` means the pinned composer and a stable output
 timestamp establish idle when the pane is absent from Orca's agent list.
-Open menus, folded pastes and unreadable drafts block exit.
+A preview reason of `menu_closable` reports a menu the tool can close after
+Human approval. During the first approved check or before exit, the tool
+sends one Esc to the verified tab and rereads its screen. It proceeds when
+the normal composer and status bar return with the exact same draft or
+empty composer and no confirmation prompt. Failed verification reports
+`menu_open` and the tab handle. Folded pastes, unreadable drafts and pending
+confirmations require operator attention.
 
 For proxied tabs and eligible Dispatches, OpenA2A stores the complete draft
-in executor memory and sends one SIGTERM to the verified agy process. The
-composer receives no keystrokes. Exit verification requires the process
-to disappear, its shell to regain the foreground and fresh output to show
+in executor memory and sends one SIGTERM to the verified agy process.
+Exit verification requires the process to disappear, its shell to regain
+the foreground and fresh output to show
 the planned conversation in an `agy --conversation=<id>` hint. Stop on
 `exit_review` or `exit_unknown` and coordinate recovery with rootorc.
 
@@ -122,9 +133,8 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
    children, the output timestamp to match the verified exit, and its
    prompt to follow the matching resume hint. The tool sends Ctrl+U by
    itself, then sends the resume command with Enter. Those are the only
-   shell inputs. Draft refill is the only input sent to a proxied agy
-   composer. agy's own soft wraps can become actual line breaks in the
-   refilled draft.
+   shell inputs. After restore, draft refill uses bracketed paste.
+   agy's own soft wraps can become actual line breaks in the refilled draft.
 3. For a stale snapshot, the approved operator uses
    `agy-auth import <isolated-credential-path>` without `--activate`.
    Compare the account count and set from `agy-auth list --json` before and
@@ -143,10 +153,13 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
 
 ### Post-switch verification
 
-- Confirm the activation with `agy-auth current`. Have the operator compare
-  the default-HOME credential identity with the target in memory and
-  report only whether they match. Compare remaining percentages per pool
-  for same-period agy `/usage` and `agy-auth usage --all --json` readings.
+- Verify activation against `agy-auth list --json` on agy-auth 0.5.0. Its
+  `data.current.id` must name one active registry entry. Cross-check the email
+  case-insensitively and require an unexpired credential in
+  `agy-auth current --json`. If that output supplies an ID, it must agree.
+  Report only whether the default-HOME identity matches the target. Compare
+  remaining percentages per pool for same-period agy `/usage` and
+  `agy-auth usage --all --json` readings.
   Verify future reset times and model availability with `agy models`.
   An unused window reports the query time plus the window length. Use
   fresh readings to compare remaining percentages and future reset status.
