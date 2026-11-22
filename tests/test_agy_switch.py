@@ -17,6 +17,7 @@ from opena2a.__main__ import main
 
 COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
 COMPOSER_RULE = '─' * 32
+AGY_STATUS_FOOTER = '[Model (XHigh)] [/project] [main] [21%] [title] [id:00000000]'
 
 
 def composer_screen(pane, *body, prefix=(), suffix=('? [fixture]',), **updates):
@@ -777,6 +778,29 @@ class AgySwitchTests(unittest.TestCase):
             screen['tail'] = [*prefix, *screen['tail'][1:]]
             screen['tailRows'] = [{'wrapped': False, 'trailingSpaces': 0} for _ in screen['tail']]
             self.assertEqual(parse(screen), ('input_unknown', None))
+
+    def test_composer_footer_classification(self):
+        from opena2a.ops.agy_draft_input import composer_frame
+
+        pane = SimpleNamespace(handle='term_fixture')
+        for prompt, suffix, expected in (
+            ('>', ('? for shortcuts',), ('empty', '')),
+            ('>', (AGY_STATUS_FOOTER,), ('empty', '')),
+            ('> fixture draft', (AGY_STATUS_FOOTER,), ('draft', 'fixture draft')),
+            ('>', ('[main]',), ('empty', '')),
+            ('>', ('[↑/↓ to navigate]',), ('menu_open', '')),
+            ('> fixture draft', ('? ←/→ to navigate',), ('menu_open', 'fixture draft')),
+            ('>', ('[option one]', '[option two]'), ('menu_open', None)),
+            ('>', ('fixture later output',), ('input_unknown', None)),
+            ('>', ('? for shortcuts', 'fixture later output'), ('input_unknown', None)),
+            ('>', ('[main]  [21%]',), ('input_unknown', None)),
+            ('>', ('[main][21%]',), ('input_unknown', None)),
+            ('>', ('[[main]]',), ('input_unknown', None)),
+            ('>', ('[main] extra output',), ('input_unknown', None)),
+        ):
+            with self.subTest(prompt=prompt, suffix=suffix):
+                frame = composer_frame(composer_screen(pane, prompt, suffix=suffix))
+                self.assertEqual((frame.state, frame.draft), expected)
 
     def test_proxy_host_requires_positive_idle_and_never_submits_drafts(self):
         from opena2a.ops.agy_switch_host import LocalHost, Process

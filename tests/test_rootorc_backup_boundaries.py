@@ -575,7 +575,7 @@ class BackupBoundaries(unittest.TestCase):
 
     def test_wake_backup_rechecks_agy_composer_before_requesting_submission(self):
         from opena2a.ops.rootorc_handoff import RootorcHost
-        from test_agy_switch import composer_screen
+        from test_agy_switch import AGY_STATUS_FOOTER, composer_screen
 
         host = object.__new__(RootorcHost)
         host.reader = Mock()
@@ -595,7 +595,8 @@ class BackupBoundaries(unittest.TestCase):
         )]}
 
         def screen(prompt):
-            return {'terminal': composer_screen(endpoint, prompt, prefix=('fixture output',) * 76)}
+            return {'terminal': composer_screen(endpoint, prompt, prefix=('fixture output',) * 76,
+                                                suffix=(AGY_STATUS_FOOTER,))}
 
         empty, draft = screen('>'), screen('> fixture draft')
         runs = {'runs': [], 'nextCursor': None}

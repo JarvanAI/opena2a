@@ -36,6 +36,7 @@ _LIMIT = 65_536
 AGY_PROMPTS = frozenset(('>', '›'))
 FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
 _AGY_RULE = re.compile(r'─+')
+_STATUS_FOOTER = re.compile(r'\[[^\[\]\r\n]*\](?: \[[^\[\]\r\n]*\])*')
 _MENU_NAVIGATION = ('↑/↓', '←/→')
 
 
@@ -93,12 +94,15 @@ def composer_frame(screen):
     draft = ''.join(fragments)
     if 'draft' in screen and screen['draft'] != draft:
         return unknown
-    if len(suffix) != 1 or not suffix[0].startswith('? '):
-        menu_controls = any(marker in line for line in suffix for marker in _MENU_NAVIGATION)
-        if suffix[0].startswith('? ') and not menu_controls:
+    stock_footer = suffix[0].startswith('? ')
+    menu_controls = any(marker in line for line in suffix for marker in _MENU_NAVIGATION)
+    if len(suffix) != 1 or menu_controls:
+        if stock_footer and not menu_controls:
             return unknown  # Historical frame followed by unrelated output.
         readable = menu_controls and not FOLDED_PASTE.search(draft)
         return ComposerFrame('menu_open', draft if readable else None, top)
+    if not stock_footer and not _STATUS_FOOTER.fullmatch(suffix[0]):
+        return unknown
     if FOLDED_PASTE.search(draft):
         return ComposerFrame('folded_paste', draft, top)
     return ComposerFrame('draft' if draft else 'empty', draft, top)

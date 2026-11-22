@@ -55,7 +55,7 @@ class Transport:
 class ReadyScreenTests(unittest.TestCase):
     def test_agy_infers_empty_draft_from_the_current_composer(self):
         from opena2a.daemon.delivery import ready_screen
-        from test_agy_switch import composer_screen
+        from test_agy_switch import AGY_STATUS_FOOTER, composer_screen
 
         endpoint = SimpleNamespace(handle='term_fixture', incarnation='fixture-inc', agent='antigravity')
         reader = Mock()
@@ -64,6 +64,8 @@ class ReadyScreenTests(unittest.TestCase):
             (('>',), {}, True),
             (('›',), {}, True),
             (('> fixture draft',), {}, False),
+            (('>',), {'suffix': (AGY_STATUS_FOOTER,)}, True),
+            (('> fixture draft',), {'suffix': (AGY_STATUS_FOOTER,)}, False),
             (('>', '  fixture draft'), {}, False),
             (('>',), {'tailRows': None}, False),
             (('>',), {'draft': None}, False),
