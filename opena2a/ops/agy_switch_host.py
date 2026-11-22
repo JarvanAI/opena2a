@@ -1,5 +1,6 @@
 """Local Linux process evidence and Orca adapter for an agy switch."""
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 from contextlib import closing, contextmanager
 from functools import cache
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+from typing import NamedTuple
 from uuid import UUID
 
 from ..daemon.delivery import atomic_private_text
@@ -25,12 +27,20 @@ from ..quota.accounts import load_accounts
 from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, run_command
 from ..store import open_db_readonly
 from ..timeutil import format_utc
-from .agy_switch import Census, Pane, SwitchError, conversation_arg
+from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
+from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
 
-_FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+\d+ lines?\]')
+_FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
+_AGY_COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
+_AGY_RULE = re.compile(r'─+')
+_MENU_NAVIGATION = ('↑/↓', '←/→')
+_AGY_DISCLOSURE = re.compile(r'^▸\s+(?:Thought\b|.*\s+\(ctrl\+o to expand\)$)')
+_PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
+                             r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
+_PROXY_INPUT = 'terminal.send-approval-guard.v1'
 
 
 @dataclass(frozen=True)
@@ -171,23 +181,78 @@ def default_home():
     return Path(getpwuid(os.getuid()).pw_dir).resolve()
 
 
-def composer_state(screen, handle):
-    if (screen.get('handle') != handle or screen.get('source') != 'screen'
-            or screen.get('status') != 'running' or screen.get('truncated') is not False
-            or screen.get('limited') is True):
-        return 'input_unknown'
-    tail = screen.get('tail')
-    draft = screen.get('draft')
-    if not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail):
-        return 'input_unknown'
-    recent = tail[-8:]
-    if any(_FOLDED_PASTE.search(line) for line in recent) or isinstance(draft, str) and _FOLDED_PASTE.search(draft):
-        return 'folded_paste'
-    if not isinstance(draft, str) or match_screen('antigravity', recent, waiting=True):
-        return 'input_unknown'
-    if draft:
-        return 'draft'
-    return 'empty' if any(line.strip() == '›' for line in recent) else 'input_unknown'
+class ComposerFrame(NamedTuple):
+    state: str
+    draft: str | None = None
+    top: int | None = None
+
+
+def composer_state(screen, pane, versions):
+    unknown = ComposerFrame('input_unknown')
+    if (versions != _AGY_COMPOSER_VERSIONS or screen.get('handle') != pane.handle
+            or screen.get('source') != 'screen' or screen.get('status') != 'running'
+            or screen.get('incarnationId', pane.incarnation) != pane.incarnation):
+        return unknown
+    lines, rows = screen.get('tail'), screen.get('tailRows')
+    if (not isinstance(lines, list) or not 4 <= len(lines) <= 80
+            or any(not isinstance(line, str) for line in lines)
+            or not isinstance(rows, list) or len(rows) != len(lines)):
+        return unknown
+    rules = [i for i, line in enumerate(lines) if _AGY_RULE.fullmatch(line)]
+    if len(rules) < 2:
+        return unknown
+    top, bottom = rules[-2:]
+    width = len(lines[bottom])
+    if bottom <= top + 1 or len(lines[top]) != width:
+        return unknown
+    for row in rows[top:bottom + 1]:
+        if (not isinstance(row, dict) or type(row.get('wrapped')) is not bool
+                or type(row.get('trailingSpaces')) is not int or not 0 <= row['trailingSpaces'] <= width):
+            return unknown
+    if (rows[top]['wrapped'] or rows[top + 1]['wrapped'] or rows[bottom]['wrapped']
+            or rows[top]['trailingSpaces'] or rows[bottom]['trailingSpaces']):
+        return unknown
+
+    fragments = []
+    for i in range(top + 1, bottom):
+        line = lines[i] + ' ' * rows[i]['trailingSpaces']
+        prefix = '> ' if i == top + 1 else '  '
+        if i == top + 1 and i + 1 == bottom and line == '>':
+            break
+        if not line.startswith(prefix):
+            return unknown
+        # Orca copies xterm's isWrapped onto the continuation row.
+        if fragments and not rows[i]['wrapped']:
+            fragments.append('\n')
+        fragments.append(line[len(prefix):])
+
+    suffix = lines[bottom + 1:]
+    if not suffix:
+        return unknown
+    if len(suffix) != 1 or not suffix[0].startswith('? '):
+        if suffix[0].startswith('? ') and not any(
+                marker in line for line in suffix[1:] for marker in _MENU_NAVIGATION):
+            return unknown  # Historical frame followed by unrelated output.
+        return ComposerFrame('menu_open', top=top)
+    draft = ''.join(fragments)
+    if 'draft' in screen and screen['draft'] != draft:
+        return unknown
+    if _FOLDED_PASTE.search(draft):
+        return ComposerFrame('folded_paste', draft, top)
+    return ComposerFrame('draft' if draft else 'empty', draft, top)
+
+
+def _proxy_activity(screen, top):
+    if not top:
+        return False
+    # The queue and activity display abut the composer, so a separate
+    # transcript row ends the search. Include any physical wrap of this row.
+    start = top - 1
+    rows = screen['tailRows']
+    while start and isinstance(rows[start], dict) and rows[start].get('wrapped') is True:
+        start -= 1
+    line = ' '.join(screen['tail'][start:top]).strip()
+    return not _AGY_DISCLOSURE.match(line) and bool(_PROXY_ACTIVITY.search(line))
 
 
 class LocalHost:
@@ -199,6 +264,7 @@ class LocalHost:
             raise SwitchError('default_home_required')
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
+        self.agy_versions = {}
         self.routing = AgyRouting(self.account_path, runner=self.accounts.tool)
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
@@ -311,7 +377,15 @@ class LocalHost:
             raise SwitchError('orca_endpoint_changed')
         return detail, current
 
-    def scan(self, *, scope, target):
+    @staticmethod
+    def _agent_states(reader):
+        agents = reader.query('agent', 'list')
+        if agents.get('truncated') is not False:
+            raise SwitchError('orca_terminal_incomplete')
+        return {(row.get('worktreeId'), row.get('paneKey')): _activity(row.get('state'))
+                for row in _rows(agents.get('agents')) if row.get('kind') == 'terminal'}
+
+    def scan(self, *, scope, target, operator_proxy=False):
         reader = self.reader()
         revision = sha256(self.account_path.read_bytes()).hexdigest()
         accounts = load_accounts(self.account_path)
@@ -322,11 +396,7 @@ class LocalHost:
                 if home.resolve() == home:
                     agyw_homes[home] = item.id
         terminals = self._terminals(reader)
-        agents = reader.query('agent', 'list')
-        if agents.get('truncated') is not False:
-            raise SwitchError('orca_terminal_incomplete')
-        states = {(row.get('worktreeId'), row.get('paneKey')): _activity(row.get('state'))
-                  for row in _rows(agents.get('agents')) if row.get('kind') == 'terminal'}
+        states = self._agent_states(reader)
         codes = set()
         runs = _runs(reader)
         coordinators = {run.get('coordinator_handle') for run in runs.values()}
@@ -344,35 +414,64 @@ class LocalHost:
                     dispatched[handle] = resource.get('endpointIncarnation'), dispatch
         processes = self.processes()
         panes = []
+        unmanaged = set()
         for process in sorted(processes.values(), key=lambda value: value.pid):
             if process.name != 'agy':
                 continue
+            home = None
             try:
                 raw_home = self.environment(process).get('HOME')
                 actual_home = Path(raw_home).resolve() if raw_home and Path(raw_home).is_absolute() else None
                 account = agyw_homes.get(actual_home)
                 home = 'default' if actual_home == self.home else 'isolated' if account is not None else None
                 if home is None:
-                    codes.add('account_home_unknown')
+                    if operator_proxy:
+                        unmanaged.add(process.key)
+                    else:
+                        codes.add('account_home_unknown')
                     continue
                 if home == 'isolated' and (scope == 'default-home' or account == target):
                     continue
-                chain = process_chain(process, processes)
-                matching = [row for row in terminals if chain and self._shell_matches(chain[-1], row)]
-                if len(matching) != 1 or process.foreground <= 0:
-                    codes.add('orca_process_unbound')
-                    continue
-                row, endpoint = self._verify_pane(reader, matching[0])
+                if operator_proxy and home == 'default':
+                    bound = self._pane_binding(process.pid, processes, terminals)
+                    if bound is None:
+                        unmanaged.add(process.key)
+                        continue
+                    listed, binding = bound
+                    root, shell = binding.root, binding.shell
+                    row, endpoint = self._verify_pane(reader, listed)
+                    if (shell == process or process.tty != root.tty or process.session != root.session
+                            or process.foreground <= 0 or endpoint.agent != 'antigravity'
+                            or row.get('rootProcessId') not in (None, shell.pid)
+                            or not self._pane_binding_unchanged(binding)):
+                        unmanaged.add(process.key)
+                        continue
+                else:
+                    chain = process_chain(process, processes)
+                    matching = [row for row in terminals if chain and self._shell_matches(chain[-1], row)]
+                    if len(matching) != 1 or process.foreground <= 0:
+                        codes.add('orca_process_unbound')
+                        continue
+                    root = shell = chain[-1]
+                    row, endpoint = self._verify_pane(reader, matching[0])
                 if endpoint.home is not None and endpoint.home != home:
-                    codes.add('account_home_unknown')
+                    if operator_proxy and home == 'default':
+                        unmanaged.add(process.key)
+                    else:
+                        codes.add('account_home_unknown')
                     continue
                 path = self.proc / str(process.pid)
                 argv = tuple(os.fsdecode(part) for part in (path / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0'))
                 cwd = os.readlink(path / 'cwd')
                 if read_process(path) != process:
-                    codes.add('orca_process_changed')
+                    if operator_proxy and home == 'default':
+                        unmanaged.add(process.key)
+                    else:
+                        codes.add('orca_process_changed')
                     continue
-                activity = states.get((endpoint.workspace, f"{row.get('tabId')}:{row.get('leafId')}"))
+                pane_key = endpoint.workspace, f"{row.get('tabId')}:{row.get('leafId')}"
+                activity = states.get(pane_key)
+                agent_unprojected = operator_proxy and home == 'default' and pane_key not in states
                 state = 'idle' if activity == 'idle' and endpoint.waiting is False else 'observe'
                 if endpoint.waiting is True and not (row.get('agentWait') or {}).get('source') == 'hook':
                     state = 'blocked'
@@ -382,21 +481,44 @@ class LocalHost:
                 if conversation is None and home == 'default':
                     state = 'conversation_unknown'
                 if (activity == 'running' or process.foreground != process.group
-                        or chain[-1].foreground != process.group):
+                        or root.foreground != process.group):
                     state = 'busy'
                 observation = (activity, endpoint.waiting, endpoint.last_output_at)
                 worker_incarnation, dispatch = dispatched.get(endpoint.handle, (None, None))
                 permitted = endpoint.handle not in coordinators and worker_incarnation == endpoint.incarnation
-                panes.append(Pane(endpoint.handle, endpoint.incarnation, chain[-1].key, process.key, home,
+                panes.append(Pane(endpoint.handle, endpoint.incarnation, shell.key, process.key, home,
                                   state, repr(observation), permitted, argv, cwd, conversation,
-                                  dispatch if permitted else None, account))
+                                  dispatch if permitted else None, account, agent_unprojected=agent_unprojected))
             except (FileNotFoundError, ProcessLookupError):
-                codes.add('orca_process_changed')
-        if len({pane.handle for pane in panes}) != len(panes):
-            codes.add('orca_process_unbound')
+                if operator_proxy and home != 'isolated':
+                    unmanaged.add(process.key)
+                else:
+                    codes.add('orca_process_changed')
+            except SwitchError as error:
+                if not operator_proxy or home != 'default' or str(error) != 'orca_endpoint_changed':
+                    raise
+                unmanaged.add(process.key)
+            except CommandError as error:
+                if not operator_proxy or home != 'default' or error.code != 'orca_endpoint_unknown':
+                    raise
+                unmanaged.add(process.key)
+            except (OSError, ValueError, RuntimeError):
+                if not operator_proxy or home == 'isolated':
+                    raise
+                unmanaged.add(process.key)
+        duplicates = {handle for handle, count in Counter(pane.handle for pane in panes).items() if count > 1}
+        if duplicates:
+            for pane in panes:
+                if pane.handle in duplicates:
+                    if operator_proxy and pane.home == 'default':
+                        unmanaged.add(pane.process)
+                    else:
+                        codes.add('orca_process_unbound')
+            if operator_proxy:
+                panes = [pane for pane in panes if pane.handle not in duplicates]
         if revision != sha256(self.account_path.read_bytes()).hexdigest():
             codes.add('accounts_changed')
-        return Census(reader.runtime_id, revision, tuple(panes), tuple(sorted(codes)))
+        return Census(reader.runtime_id, revision, tuple(panes), tuple(sorted(codes)), len(unmanaged))
 
     def _pane_binding(self, pid, processes, terminals):
         chain = _parent_chain(processes.get(pid), processes)
@@ -496,7 +618,7 @@ class LocalHost:
             return None
         return None
 
-    def _bound_terminal(self, reader, pane):
+    def _bound_terminal(self, reader, pane, *, require_foreground=False):
         listed = [row for row in self._terminals(reader) if row.get('handle') == pane.handle]
         if len(listed) != 1:
             raise SwitchError('orca_endpoint_changed')
@@ -506,6 +628,16 @@ class LocalHost:
         if (endpoint.incarnation != pane.incarnation or shell is None or shell.key != pane.shell
                 or not self._shell_matches(shell, row)):
             raise SwitchError('orca_endpoint_changed')
+        if require_foreground:
+            bound = self._pane_binding(pane.process[0], processes, listed)
+            process = processes.get(pane.process[0])
+            if (bound is None or process is None or process.key != pane.process
+                    or bound[1].shell != shell or process.tty != bound[1].root.tty
+                    or process.session != bound[1].root.session
+                    or not self._pane_binding_unchanged(bound[1])):
+                raise SwitchError('orca_endpoint_changed')
+            if bound[1].root.foreground != process.group or process.foreground != process.group:
+                raise SwitchError('waiting_idle')
         return endpoint, shell, processes
 
     def exited(self, pane):
@@ -521,7 +653,155 @@ class LocalHost:
         return _object(reader.query('terminal', 'read', '--terminal', pane.handle,
                                     '--screen', '--limit', '80').get('terminal'))
 
-    def exit(self, pane, nonce):
+    def _agy_version(self, pane):
+        proc = self.proc / str(pane.process[0])
+        executable = proc / 'exe'
+        try:
+            if read_process(proc).key != pane.process:
+                return None
+            stat = executable.stat()
+            key = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+            if key not in self.agy_versions:
+                version = self.accounts.tool([str(executable), '--version'], timeout=5).strip()
+                current = executable.stat()
+                if (read_process(proc).key != pane.process or not os.path.samestat(stat, current)
+                        or (current.st_size, current.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns)):
+                    return None
+                self.agy_versions[key] = version
+            return self.agy_versions[key]
+        except (CommandError, OSError, SwitchError, ValueError):
+            return None
+
+    def _composer(self, reader, pane, screen):
+        # Orca 1.4.263 omits the screen incarnation. Callers bracket any
+        # terminal write with the D44 endpoint and process checks.
+        frame = composer_state(screen, pane, (self._agy_version(pane), reader.version))
+        if frame.state in ('empty', 'draft', 'folded_paste') and match_screen(
+                'antigravity', screen['tail'][-8:], waiting=True):
+            return ComposerFrame('waiting_confirmation', top=frame.top)
+        return frame
+
+    def _proxy_input(self, reader, pane, *, expected=None, restored=False):
+        foreground = True
+        try:
+            endpoint, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
+        except SwitchError as error:
+            if str(error) != 'waiting_idle':
+                raise
+            # A busy process still may have a visible folded paste or draft.
+            foreground = False
+            endpoint, _, processes = self._bound_terminal(reader, pane)
+        process = processes.get(pane.process[0])
+        if process is None or process.key != pane.process or endpoint.agent != 'antigravity':
+            return 'waiting_idle', None, 'process_binding'
+        screen = self._read_screen(reader, pane)
+        frame = self._composer(reader, pane, screen)
+        state, draft = frame.state, frame.draft
+        if state == 'menu_open' or state == 'folded_paste' and not restored:
+            return state, None, state
+        if endpoint.waiting is True:
+            return 'waiting_confirmation', None, 'endpoint_waiting'
+        if state == 'waiting_confirmation':
+            return state, None, 'confirmation_marker'
+        if state == 'input_unknown':
+            return 'waiting_idle', None, state
+        if not foreground:
+            return 'waiting_idle', None, 'not_foreground'
+        if not pane.proxy_idle_candidate:
+            return 'waiting_idle', None, 'agent_state'
+        if endpoint.waiting is not False:
+            return 'waiting_idle', None, 'endpoint_waiting'
+        if not endpoint.writable:
+            return 'waiting_idle', None, 'endpoint_unwritable'
+        if _PROXY_INPUT not in reader.capabilities:
+            return 'waiting_idle', None, 'capability_missing'
+        if any(child.parent == process.pid for child in processes.values()):
+            return 'waiting_idle', None, 'child_process'
+        if _proxy_activity(screen, frame.top):
+            return 'waiting_idle', None, 'activity_marker'
+        # Orca can omit a live agy pane from agent list. Require a known
+        # output timestamp to corroborate the pinned composer in that case.
+        if pane.agent_unprojected and endpoint.last_output_at is None:
+            return 'waiting_idle', None, 'output_unavailable'
+        # An expected folded paste is accepted only for the current composer
+        # and with the same line count as the bracketed paste.
+        fold = _FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
+        matching_fold = (restored and fold and expected is not None and '\n' in expected
+                         and int(fold[1]) in (expected.count('\n'), expected.count('\n') + 1))
+        if expected is not None and draft != expected and not matching_fold:
+            return 'waiting_idle', None, 'draft_mismatch'
+        if not matching_fold and state not in ('empty', 'draft'):
+            return 'waiting_idle', None, 'input_unknown'
+        current, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
+        if not _same_endpoint(endpoint, current):
+            return 'waiting_idle', None, 'endpoint_changed'
+        if current.waiting is not False:
+            return 'waiting_idle', None, 'endpoint_waiting'
+        if not current.writable:
+            return 'waiting_idle', None, 'endpoint_unwritable'
+        if current.last_output_at != endpoint.last_output_at:
+            return 'waiting_idle', None, 'output_changed'
+        if processes.get(process.pid) != process:
+            return 'waiting_idle', None, 'process_changed'
+        if any(child.parent == process.pid for child in processes.values()):
+            return 'waiting_idle', None, 'child_process'
+        reason = 'idle_without_agent_state' if pane.agent_unprojected else 'idle'
+        return 'idle', draft, reason
+
+    def proxy_idle(self, pane):
+        try:
+            reader = self.reader()
+            state, draft, reason = self._proxy_input(reader, pane)
+            if state == 'idle' and draft:
+                if not draft_fits(draft):
+                    return ProxyCheck('draft_unreadable', 'draft_unreadable')
+                try:
+                    draft_cli(reader)
+                except SwitchError as error:
+                    return ProxyCheck(str(error), str(error))
+            return ProxyCheck(state, reason)
+        except SwitchError as error:
+            reason = {'waiting_idle': 'not_foreground', 'orca_endpoint_changed': 'endpoint_changed'}.get(
+                str(error), 'probe_unavailable')
+            return ProxyCheck('waiting_idle', reason)
+        except (CommandError, OSError, UnicodeError):
+            return ProxyCheck('waiting_idle', 'probe_unavailable')
+
+    def exit(self, pane, nonce, *, operator_proxy=False, remember=None):
+        if operator_proxy:
+            reader = self.reader()
+            state, draft, _ = self._proxy_input(reader, pane)
+            if state != 'idle':
+                return state
+            if draft:
+                if not draft_fits(draft) or remember is None:
+                    return 'draft_unreadable'
+                try:
+                    draft_cli(reader)
+                except SwitchError as error:
+                    return str(error)
+                state, _, _ = self._proxy_input(reader, pane, expected=draft)
+                if state != 'idle':
+                    return state
+                remember(clean_draft(draft))
+            try:
+                # Raw sends have no idempotent retry on this Orca version.
+                if draft:
+                    cleared = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
+                                                   '--text', '\x1b').get('send'))
+                    if (cleared.get('accepted') is not True
+                            or self._proxy_input(reader, pane, expected='')[0] != 'idle'):
+                        return 'exit_unknown'
+                typed = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
+                                             '--text', '/exit').get('send'))
+                if (typed.get('accepted') is not True
+                        or self._proxy_input(reader, pane, expected='/exit')[0] != 'idle'):
+                    return 'exit_unknown'
+                sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
+                                            '--enter').get('send'))
+            except (CommandError, OSError, SwitchError):
+                return 'exit_unknown'
+            return 'exit_sent' if sent.get('accepted') is True else 'exit_unknown'
         reader = self.reader()
         endpoint, shell, processes = self._bound_terminal(reader, pane)
         process = processes.get(pane.process[0])
@@ -531,7 +811,7 @@ class LocalHost:
         if endpoint.waiting is not False or 'terminal.prompt-delivery.v1' not in reader.capabilities:
             return 'operator_exit'
         screen = self._read_screen(reader, pane)
-        input_status = composer_state(screen, pane.handle)
+        input_status = self._composer(reader, pane, screen).state
         if input_status != 'empty':
             return input_status
         current, current_shell, now = self._bound_terminal(reader, pane)
@@ -550,6 +830,26 @@ class LocalHost:
                 and prompt.get('provider') != 'old-host' and prompt.get('processIncarnation') == pane.incarnation):
             return 'exit_sent'
         return 'exit_unknown'
+
+    def restore_draft(self, pane, draft, *, send):
+        try:
+            reader = self.reader()
+            if send and draft:
+                transport = draft_cli(reader)
+                if self._proxy_input(reader, pane, expected='')[0] != 'idle':
+                    return 'draft_restore_review'
+                # Always verify; a transport failure may still have delivered the paste.
+                send_draft(reader, pane, draft, transport)
+            listed = next(row for row in self._terminals(reader) if row.get('handle') == pane.handle)
+            key = listed.get('worktreeId'), f"{listed.get('tabId')}:{listed.get('leafId')}"
+            states = self._agent_states(reader)
+            if states.get(key) == 'idle' or (pane.agent_unprojected and key not in states):
+                state, _, _ = self._proxy_input(reader, pane, expected=draft, restored=True)
+                if state == 'idle':
+                    return 'draft_restored'
+        except (CommandError, OSError, StopIteration, SwitchError, UnicodeError):
+            pass
+        return 'draft_restore_review'
 
     def restore(self, pane, argv, nonce):
         reader = self.reader()
@@ -608,7 +908,7 @@ class LocalHost:
             if sender != coordinator:
                 return 'mail_coordinator_required'
             screen = self._read_screen(reader, current)
-            state = composer_state(screen, current.handle)
+            state = self._composer(reader, current, screen).state
             if state != 'empty' and not (attested and state == 'input_unknown' and 'draft' not in screen):
                 return 'mail_input_review'
             _, coordinator = self._continuation_target(reader, original, current)
@@ -636,7 +936,7 @@ class LocalHost:
         try:
             self._continuation_target(reader, original, current)
             screen = self._read_screen(reader, current)
-            state = composer_state(screen, current.handle)
+            state = self._composer(reader, current, screen).state
             if state == 'empty' and 'terminal.prompt-delivery.v1' not in reader.capabilities:
                 return 'input_unknown'
             return 'input_blocked' if state == 'input_unknown' and 'draft' in screen else state
@@ -648,7 +948,7 @@ class LocalHost:
         try:
             first, _ = self._continuation_target(reader, original, current)
             if ('terminal.prompt-delivery.v1' not in reader.capabilities
-                    or composer_state(self._read_screen(reader, current), current.handle) != 'empty'):
+                    or self._composer(reader, current, self._read_screen(reader, current)).state != 'empty'):
                 return 'terminal_unverified'
             later, _ = self._continuation_target(reader, original, current)
             if later.last_output_at != first.last_output_at:
@@ -674,7 +974,7 @@ class LocalHost:
             if observation == 'writeback':
                 state = 'writeback'
             elif plan.finished:
-                state = 'rolled_back' if 'rollback' in plan.account_steps else 'restored'
+                state = 'rolled_back' if 'rollback' in plan.account_steps or plan.recovery_only else 'restored'
             else:
                 state = 'in_progress'
             event_id = plan.event['id']

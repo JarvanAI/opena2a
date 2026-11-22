@@ -15,6 +15,17 @@ from unittest.mock import Mock, patch
 from opena2a.__main__ import main
 
 
+COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
+COMPOSER_RULE = '─' * 32
+
+
+def composer_screen(pane, *body, prefix=(), suffix=('? [fixture]',), **updates):
+    lines = [*prefix, COMPOSER_RULE, *body, COMPOSER_RULE, *suffix]
+    return {'handle': pane.handle, 'source': 'screen', 'status': 'running',
+            'truncated': True, 'limited': True, 'tail': lines,
+            'tailRows': [{'wrapped': False, 'trailingSpaces': 0} for _ in lines], **updates}
+
+
 class AgySwitchTests(unittest.TestCase):
     def test_public_command_is_available_and_invalid_values_are_redacted(self):
         out, err = io.StringIO(), io.StringIO()
@@ -192,8 +203,23 @@ class AgySwitchTests(unittest.TestCase):
                     self.assertEqual(census.codes, ())
                     self.assertEqual([pane.state for pane in census.panes], ['busy'])
                 self.assertIn('orca_process_unbound', host.scan(scope='all-agy', target='<agy-pro>').codes)
+                processes[100] = replace(shell, foreground=101)
+                processes[101] = idle = replace(default, foreground=101)
+                del processes[102]
+                agents = reader.query.return_value['agents']
+                agents[0]['state'] = 'waiting'
+                with (patch.object(host, '_pane_binding_unchanged', return_value=True),
+                      patch('opena2a.ops.agy_switch_host.read_process', return_value=idle)):
+                    projected, = host.scan(scope='default-home', target='<agy-free>', operator_proxy=True).panes
+                    agents.clear()
+                    unprojected, = host.scan(scope='default-home', target='<agy-free>', operator_proxy=True).panes
+                    manual, = host.scan(scope='default-home', target='<agy-free>').panes
+                self.assertEqual([projected.state, unprojected.state, manual.state], ['observe'] * 3)
+                self.assertEqual([projected.proxy_idle_candidate, unprojected.proxy_idle_candidate,
+                                  manual.proxy_idle_candidate], [False, True, False])
                 homes[103] = home / 'unknown'
-                self.assertIn('account_home_unknown', host.scan(scope='default-home', target='<agy-pro>').codes)
+                with patch('opena2a.ops.agy_switch_host.read_process', return_value=idle):
+                    self.assertIn('account_home_unknown', host.scan(scope='default-home', target='<agy-pro>').codes)
 
     def test_visual_idle_check_is_bound_to_tab_and_observation(self):
         plan = self.make_plan()
@@ -247,6 +273,224 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(reply['plan_id'], plan.id)
         self.assertEqual(reply['code'], 'confirmed')
 
+    def proxy_plan(self, *, scope='default-home', unmanaged=0):
+        plan = self.make_plan()
+        first = replace(plan.tabs['tab-1'], dispatched=False, dispatch=None)
+        second = replace(first, handle='fixture-second-tab', process=(155, 510))
+        isolated = replace(plan.census.panes[1], account='<agy-pro>')
+        self.host.census = replace(self.host.census, panes=(first, second, isolated),
+                                   unmanaged=unmanaged)
+        return type(plan)(self.host, plan.target, scope, clock=plan.clock, operator_proxy=True,
+                          pause_until=date(2099, 1, 1) if scope == 'all-agy' else None)
+
+    def approve_proxy(self, plan):
+        return plan.request('confirm', pid=7, approved_by='human', operator_proxy=True)['code']
+
+    def proxy_step(self, plan, step, tab=None, evidence=None):
+        return plan.request(step, pid=7, tab=tab, evidence=evidence)['code']
+
+    def exit_proxy_first(self, plan):
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'exit_sent')
+        self.host.census = replace(self.host.census, panes=self.host.census.panes[1:])
+        self.host.shell_foreground = True
+        self.assertEqual(self.proxy_step(plan, 'check-exit', 'tab-1'), 'exited')
+
+    def test_proxy_flag_requires_matching_plan_and_human_confirmation(self):
+        from opena2a.cli_agy import _request_valid
+
+        self.assertFalse(_request_valid({'step': 'confirm', 'operator_proxy': True}))
+        self.assertFalse(_request_valid({'step': 'exit', 'operator_proxy': True}))
+        self.assertFalse(_request_valid({'step': 'confirm', 'approved_by': 'human', 'operator_proxy': 1}))
+        self.assertTrue(_request_valid({'step': 'confirm', 'approved_by': 'human', 'operator_proxy': True}))
+        self.assertEqual(self.approve_proxy(self.make_plan()), 'invalid_arguments')
+        plan = self.proxy_plan()
+        self.assertEqual(plan.request('confirm', pid=8)['code'], 'invalid_arguments')
+        self.assertEqual(plan.request('confirm', pid=7, approved_by='human')['code'], 'invalid_arguments')
+        with (patch('opena2a.cli_agy.send_request',
+                    side_effect=lambda _, request: plan.request(pid=7, **request)),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(main(['agy', 'switch', '--confirm', plan.id, '--approved-by',
+                                   'human', '--operator-proxy', '--json']), 0)
+        self.assertEqual(json.loads(out.getvalue())['operator_proxy_tabs'], 2)
+
+    def test_proxy_preview_and_first_check_report_every_draft_handle_without_input(self):
+        plan = self.proxy_plan()
+        self.host.proxy_states = {'fixture-private-tab': 'draft_unreadable',
+                                  'fixture-second-tab': 'folded_paste'}
+        with (patch('opena2a.cli_agy.LocalHost', return_value=self.host),
+              patch.object(self.host, 'require_target', create=True),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(main(['agy', 'switch', '--to', plan.target, '--plan',
+                                   '--operator-proxy', '--json']), 0)
+        view = json.loads(out.getvalue())
+        self.assertFalse(view['ready'])
+        self.assertTrue(view['operator_proxy'])
+        self.assertEqual(view['operator_proxy_tabs'], 2)
+        self.assertEqual(view['draft_unreadable_handles'], ['fixture-private-tab'])
+        self.assertEqual(view['folded_paste_handles'], ['fixture-second-tab'])
+        self.assertEqual([(row['state'], row['reason']) for row in view['tabs']],
+                         [('draft_unreadable', 'draft_unreadable'), ('folded_paste', 'folded_paste')])
+        self.assertEqual(self.approve_proxy(plan), 'folded_paste')
+        self.host.proxy_states.clear()
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.host.proxy_states['fixture-second-tab'] = 'draft_unreadable'
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'draft_unreadable')
+        self.assertEqual(self.host.writes, [])
+
+    def test_proxy_waits_for_all_tabs_and_refuses_unmanaged_processes(self):
+        plan = self.proxy_plan()
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.host.proxy_states['fixture-second-tab'] = 'waiting_idle'
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'waiting_idle')
+        self.assertEqual([(row['state'], row['reason']) for row in plan.view(preview=True)['tabs']],
+                         [('idle', 'idle'), ('waiting_idle', 'agent_state')])
+        self.assertEqual(self.host.writes, [])
+        self.host.census = replace(self.host.census, unmanaged=2)
+        view = plan.request('exit', pid=7, tab='tab-1')
+        self.assertEqual(view['code'], 'sessions_unmanaged')
+        self.assertEqual(view['sessions_unmanaged_count'], 2)
+        self.assertNotIn('fixture-private', json.dumps(view))
+        self.assertEqual(self.host.writes, [])
+
+    def test_proxy_menu_blocks_every_exit_and_reports_its_handle(self):
+        plan = self.proxy_plan()
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        handle = plan.tabs['tab-2'].handle
+        self.host.proxy_states[handle] = 'menu_open'
+        view = plan.request('exit', pid=7, tab='tab-1')
+        self.assertEqual(view['code'], 'menu_open')
+        self.assertEqual(view['menu_open_handles'], [handle])
+        self.assertEqual(self.host.writes, [])
+
+    def test_proxy_batch_rechecks_unprojected_idle_tab(self):
+        plan = self.proxy_plan()
+        first, second, isolated = self.host.census.panes
+        unprojected = replace(second, state='observe', agent_unprojected=True)
+        self.host.census = replace(self.host.census, panes=(first, unprojected, isolated))
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.assertEqual(self.proxy_step(plan, 'check-idle', 'tab-2'), 'idle')
+        self.assertEqual(plan.view(preview=True)['tabs'][1]['reason'], 'idle_without_agent_state')
+        self.assertEqual(self.host.writes, [])
+
+    def test_proxy_exits_switches_and_restores_in_order_without_continuation(self):
+        plan = self.proxy_plan(scope='all-agy')
+        self.host.readable_drafts[plan.tabs['tab-1'].handle] = 'fixture held draft'
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-3'), 'notify_only')
+        self.exit_proxy_first(plan)
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-2'), 'exit_sent')
+        self.host.census = replace(self.host.census, panes=())
+        for tab in ('tab-2', 'tab-3'):
+            self.assertEqual(self.proxy_step(plan, 'check-exit', tab), 'exited')
+        self.assertEqual(self.proxy_step(plan, 'routes'), 'routes_applied')
+        self.assertEqual(self.proxy_step(plan, 'switch'), 'switched')
+        self.assertEqual(self.proxy_step(plan, 'verify'), 'verified')
+        self.host.active = '<agy-pro>'
+        self.assertEqual(self.proxy_step(plan, 'restore', 'tab-1'), 'restore_unverified')
+        self.host.active = plan.target
+        for i, tab in enumerate(('tab-1', 'tab-2'), 200):
+            self.assertEqual(self.proxy_step(plan, 'restore', tab), 'restore_sent')
+            replacement = replace(plan.tabs[tab], process=(i, 800))
+            self.host.census = replace(self.host.census, panes=(*self.host.census.panes, replacement))
+            self.assertEqual(self.proxy_step(plan, 'check-restore', tab, 'history-ready'), 'restored')
+            self.assertEqual(self.proxy_step(plan, 'continue', tab), 'notify_only')
+        self.assertEqual(self.proxy_step(plan, 'restore', 'tab-3'), 'notify_only')
+        self.assertEqual([call[0] for call in self.host.writes],
+                         ['exit', 'exit', 'dates', 'switch', 'restore', 'paste', 'restore'])
+        self.assertFalse(plan.has_drafts)
+        self.assertNotIn('fixture held draft', json.dumps(self.host.calls))
+        self.assertTrue(self.host.sampled_at)
+
+    def test_executor_recovers_partial_exit_on_original_account_without_a_client(self):
+        from opena2a.cli_agy import _serve
+        from opena2a.ops.agy_switch import IDLE_TIMEOUT
+
+        plan = self.proxy_plan()
+        self.host.readable_drafts[plan.tabs['tab-1'].handle] = 'fixture held draft'
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.exit_proxy_first(plan)
+        self.host.proxy_states['fixture-second-tab'] = 'waiting_idle'
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-2'), 'waiting_idle')
+        replacement = replace(plan.tabs['tab-1'], process=(200, 800))
+        self.clock[0] = IDLE_TIMEOUT
+
+        def no_client(*args):
+            if any(write[0] == 'restore' for write in self.host.writes):
+                panes = self.host.census.panes
+                if replacement not in panes:
+                    self.host.census = replace(self.host.census, panes=(*panes, replacement))
+            self.clock[0] += 1
+            if self.clock[0] > IDLE_TIMEOUT + 10:
+                self.fail('executor did not settle a verified recovery')
+            raise TimeoutError
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            self.host.root = Path(directory)
+            with patch('opena2a.cli_agy.receive_request', side_effect=no_client):
+                self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: None), 0)
+        self.assertEqual(plan.restores, {'tab-1': 'restored'})
+        self.assertEqual(plan.verified_account, '<agy-pro>')
+        self.assertEqual([write[0] for write in self.host.writes], ['exit', 'restore', 'paste'])
+        self.assertFalse(plan.has_drafts)
+
+    def test_proxy_revocation_and_unknown_delivery_stop_human_tab_input(self):
+        plan = self.proxy_plan()
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.host.exit_result = 'exit_unknown'
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'exit_unknown')
+        self.assertEqual(self.proxy_step(plan, 'exit', 'tab-2'), 'exit_unknown')
+        self.assertEqual(len(self.host.writes), 1)
+
+        plan = self.proxy_plan()
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.exit_proxy_first(plan)
+        self.assertEqual(self.proxy_step(plan, 'revoke'), 'revoked')
+        self.assertEqual(self.proxy_step(plan, 'verify-original'), 'verified')
+        self.assertEqual(self.proxy_step(plan, 'restore', 'tab-1'), 'operator_restore')
+        self.assertEqual([write[0] for write in self.host.writes], ['exit'])
+
+    def test_readable_draft_is_preserved_and_uncertain_refill_is_never_resent(self):
+        from opena2a.cli_agy import _serve
+        from opena2a.quota.accounts import AccountError
+
+        plan = self.proxy_plan()
+        self.host.readable_drafts[plan.tabs['tab-1'].handle] = 'fixture private draft'
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.exit_proxy_first(plan)
+        self.assertTrue(plan.has_drafts)
+        self.assertNotIn('fixture private draft', json.dumps(self.host.calls))
+        self.assertEqual(self.proxy_step(plan, 'verify-original'), 'verified')
+        self.assertEqual(self.proxy_step(plan, 'restore', 'tab-1'), 'restore_sent')
+        replacement = replace(plan.tabs['tab-1'], process=(200, 800))
+        self.host.census = replace(self.host.census, panes=(*self.host.census.panes, replacement))
+        self.host.draft_result = 'draft_restore_review'
+        for _ in range(2):
+            self.assertEqual(self.proxy_step(plan, 'check-restore', 'tab-1', 'history-ready'),
+                             'draft_restore_review')
+        self.assertEqual([write[0] for write in self.host.writes], ['exit', 'restore', 'paste'])
+        self.assertTrue(plan.has_drafts)
+        self.assertEqual(plan.view()['draft_restore_review_handles'], [replacement.handle])
+        self.assertEqual(self.proxy_step(plan, 'revoke'), 'revoked')
+        self.clock[0] = plan.deadline + 1
+        self.assertEqual(self.proxy_step(plan, 'status'), 'status')
+
+        def inspect_pending(listener, active):
+            self.assertTrue(active.has_drafts)
+            if self.host.draft_result != 'draft_restored':
+                self.host.draft_result = 'draft_restored'
+                raise KeyboardInterrupt
+            self.assertEqual(self.proxy_step(active, 'check-restore', 'tab-1', 'history-ready'), 'restored')
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as out:
+            self.host.root = Path(directory)
+            with (patch('opena2a.cli_agy.receive_request', side_effect=inspect_pending) as receive,
+                  patch.object(plan, 'poll_recovery', side_effect=(AccountError('missing'), None, None))):
+                self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: None), 1)
+        self.assertEqual(receive.call_count, 2)
+        self.assertNotIn('fixture private draft', out.getvalue())
+        self.assertFalse(plan.has_drafts)
+        self.assertEqual([write[0] for write in self.host.writes], ['exit', 'restore', 'paste'])
+
     def approved_plan(self, *, protected=False):
         plan = self.make_plan()
         if protected:
@@ -280,21 +524,211 @@ class AgySwitchTests(unittest.TestCase):
             self.assertEqual(plan.request('exit', pid=8, tab='tab-1')['code'], 'exit_unknown')
         self.assertEqual([item[0] for item in self.host.writes], ['exit'])
 
-    def test_only_composer_status_crosses_the_process_boundary(self):
+    def test_composer_uses_complete_bottom_frame_with_orca_row_metadata(self):
         from opena2a.ops.agy_switch_host import composer_state
 
-        screen = {'handle': 'fixture-pane', 'source': 'screen', 'status': 'running',
-                  'truncated': False, 'tail': ['›']}
-        for draft, expected in (('', 'empty'), ('fixture private draft', 'draft'),
-                                ('[Pasted text #1 +9 lines]', 'folded_paste')):
-            with self.subTest(expected=expected):
-                self.assertEqual(composer_state(dict(screen, draft=draft), 'fixture-pane'), expected)
-        self.assertEqual(composer_state(screen, 'fixture-pane'), 'input_unknown')
-        self.assertEqual(composer_state(dict(screen, draft='', tail=['Do you trust the files in this folder?', '›']),
-                                        'fixture-pane'), 'input_unknown')
-        for screen_with_paste in (dict(screen, draft='', tail=['› [Pasted text #1 +9 lines]', '›']),
-                                  dict(screen, tail=['› [Pasted text #1 +9 lines]', '›'])):
-            self.assertEqual(composer_state(screen_with_paste, 'fixture-pane'), 'folded_paste')
+        pane = self.make_plan().tabs['tab-1']
+
+        def parse(screen, versions=COMPOSER_VERSIONS):
+            frame = composer_state(screen, pane, versions)
+            return frame.state, frame.draft
+
+        self.assertEqual(parse(composer_screen(pane, '>')), ('empty', ''))
+        self.assertEqual(parse(composer_screen(pane, '> fixture')), ('draft', 'fixture'))
+        self.assertEqual(parse(composer_screen(pane, '> [Pasted text #1 +9 lines]'))[0], 'folded_paste')
+        self.assertEqual(parse(composer_screen(pane, '> fixture', draft='fixture')), ('draft', 'fixture'))
+
+        # Orca labels the continuation row as wrapped. Padding is attached to
+        # the row where it was removed, including before a hard line break.
+        screen = composer_screen(pane, '> fixture', '  continuation', '  next')
+        screen['tailRows'][1]['trailingSpaces'] = 2
+        screen['tailRows'][2].update(wrapped=True, trailingSpaces=1)
+        screen['tailRows'][3]['trailingSpaces'] = 2
+        self.assertEqual(parse(screen), ('draft', 'fixture  continuation \nnext  '))
+
+        menu = composer_screen(pane, '>', suffix=('fixture option', '↑/↓  ←/→', '? [fixture]'))
+        self.assertEqual(parse(menu), ('menu_open', None))
+
+        for screen in (
+            composer_screen(pane, '>', suffix=('? [fixture]', 'fixture later output')),
+            composer_screen(pane, '>', incarnationId='different'),
+            composer_screen(pane, '> fixture', draft='different'),
+            composer_screen(pane, '>', source='stream'),
+        ):
+            self.assertEqual(parse(screen), ('input_unknown', None))
+        self.assertEqual(parse(composer_screen(pane, '>'), ('1.5.14', '1.4.263')), ('input_unknown', None))
+        self.assertEqual(parse(composer_screen(pane, '>'), ('1.5.13', '1.4.264')), ('input_unknown', None))
+
+        for prefix in ([], ['─' * 12, 'fixture conversation']):
+            screen = composer_screen(pane, '  continuation')
+            screen['tail'] = [*prefix, *screen['tail'][1:]]
+            screen['tailRows'] = [{'wrapped': False, 'trailingSpaces': 0} for _ in screen['tail']]
+            self.assertEqual(parse(screen), ('input_unknown', None))
+
+    def test_proxy_host_requires_positive_idle_and_never_submits_drafts(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        pane = self.make_plan().tabs['tab-1']
+        host = object.__new__(LocalHost)
+        shell = Process(100, 1, 100, 100, 15, 102, 80, 'shell')
+        process = Process(102, 100, 102, 100, 15, 102, 500, 'agy')
+        endpoint = SimpleNamespace(incarnation=pane.incarnation, handle=pane.handle, workspace='fixture',
+                                   path='/fixture', agent='antigravity', waiting=False, writable=True,
+                                   last_output_at='fixture-time')
+        reader = SimpleNamespace(version='1.4.263',
+                                 capabilities={'terminal.send-approval-guard.v1', 'terminal.prompt-delivery.v1'},
+                                 query=Mock(return_value={'send': {'accepted': True}}))
+        screen = composer_screen(pane, '>')
+        with (patch.object(host, 'reader', return_value=reader),
+              patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})) as bound,
+              patch.object(host, '_agy_version', return_value='1.5.13'),
+              patch.object(host, '_read_screen') as read,
+              patch('opena2a.ops.agy_switch_host.draft_cli')):
+            for prefix, reason in (
+                (('▸ fixture pending input',), 'activity_marker'),
+                (('▸ first input', '▸ second input'), 'activity_marker'),
+                (('1h timer running',), 'activity_marker'),
+                (('1 background task running',), 'activity_marker'),
+                (('Do you want to run this command?',), 'confirmation_marker'),
+                (('▸ Thought for 2.1s', *('fixture transcript' for _ in range(27))), 'idle'),
+                (('▸ fixture historical marker', 'fixture transcript'), 'idle'),
+                (('1 background task running', '', 'fixture transcript'), 'idle'),
+                (('▸ Thought for 2.1s',), 'idle'),
+                (('▸ 2 commands (ctrl+o to expand)',), 'idle'),
+                (('▸ Thought for 2.1s', '▸ fixture pending input'), 'activity_marker'),
+            ):
+                with self.subTest(prefix=prefix):
+                    read.return_value = composer_screen(pane, '>', prefix=prefix)
+                    self.assertEqual(host.proxy_idle(pane)[1], reason)
+            read.return_value = composer_screen(pane, '>', prefix=('▸ fixture pending', 'input continuation'))
+            read.return_value['tailRows'][1]['wrapped'] = True
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'activity_marker'))
+            read.return_value = dict(screen, tail=screen['tail'][1:], tailRows=screen['tailRows'][1:])
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'input_unknown'))
+            read.return_value = screen
+            self.assertEqual(host.proxy_idle(replace(pane, state='observe')), ('waiting_idle', 'agent_state'))
+            unprojected = replace(pane, state='observe', agent_unprojected=True)
+            self.assertEqual(host.proxy_idle(unprojected), ('idle', 'idle_without_agent_state'))
+            with patch.object(endpoint, 'last_output_at', None):
+                self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'output_unavailable'))
+            read.return_value = composer_screen(pane, '>', prefix=('▸ fixture queued input',))
+            self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'activity_marker'))
+            read.return_value = screen
+            for waiting, state in ((True, 'waiting_confirmation'), (None, 'waiting_idle')):
+                endpoint.waiting = waiting
+                self.assertEqual(host.proxy_idle(pane), (state, 'endpoint_waiting'))
+            endpoint.waiting = False
+            with patch.object(reader, 'capabilities', set()):
+                self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'capability_missing'))
+            child = Process(103, 102, 102, 100, 15, 102, 600, 'tool')
+            binding = endpoint, shell, {102: process}
+            bound.side_effect = (binding, (endpoint, shell, {102: process, 103: child}))
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'child_process'))
+            later = SimpleNamespace(**(vars(endpoint) | {'last_output_at': 'fixture-later'}))
+            bound.side_effect = (binding, (later, shell, {102: process}))
+            self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'output_changed'))
+            bound.side_effect = None
+            draft_screen = composer_screen(pane, '> fixture private draft')
+            paste = composer_screen(pane, '> [Pasted text #1 +9 lines]')
+            menu = composer_screen(pane, '>', suffix=('fixture option', '↑/↓'))
+            for sample, state in ((paste, 'folded_paste'), (menu, 'menu_open')):
+                read.return_value = sample
+                self.assertEqual(host.exit(pane, 'fixture-nonce'), state)
+                self.assertEqual(host.exit(pane, 'fixture-nonce', operator_proxy=True), state)
+            read.return_value = draft_screen
+            self.assertEqual(host.exit(pane, 'fixture-nonce'), 'draft')
+            reader.query.assert_not_called()
+            read.return_value = screen
+            reader.query.return_value = {'send': {'accepted': True, 'prompt': {
+                'provider': 'fixture', 'processIncarnation': pane.incarnation}}}
+            self.assertEqual(host.exit(pane, 'fixture-nonce'), 'exit_sent')
+            reader.query.reset_mock()
+            read.side_effect = (draft_screen, draft_screen, screen, composer_screen(pane, '> /exit'))
+            remember = Mock()
+            self.assertEqual(host.exit(pane, 'fixture-nonce', operator_proxy=True, remember=remember), 'exit_sent')
+            remember.assert_called_once_with('fixture private draft')
+            self.assertEqual([call.args[4:] for call in reader.query.call_args_list],
+                             [('--text', '\x1b'), ('--text', '/exit'), ('--enter',)])
+
+    def test_bracketed_paste_strips_control_sequences_and_keeps_draft_out_of_os_argv(self):
+        from shutil import which
+        from subprocess import run
+        from opena2a.ops.agy_draft_input import PRELOAD, paste_payload
+
+        node = which('node')
+        if node is None or not Path('/proc/self/cmdline').is_file():
+            self.skipTest('requires Node and a Linux procfs')
+        secret = 'fixture private draft'
+        payload = paste_payload(secret + '\x00\x1b[201~\x85\n\t')
+        self.assertEqual(payload, '\x1b[200~' + secret + '[201~\n\t\x1b[201~')
+        with TemporaryDirectory() as root:
+            script = Path(root) / 'cli.cjs'
+            script.write_text("const fs = require('fs');\n"
+                              "if (fs.readFileSync('/proc/self/cmdline').includes('fixture private draft')) "
+                              "process.exit(2);\n"
+                              "process.stdout.write(process.argv[process.argv.indexOf('--text') + 1]);\n")
+            completed = run([node, '--import', PRELOAD, str(script), 'terminal', 'send',
+                             '--terminal', 'fixture-tab', '--text', '@stdin', '--environment', 'local', '--json'],
+                            text=True, input=payload, capture_output=True, check=True)
+        self.assertEqual(completed.stdout, payload)
+
+    def test_proxy_draft_readback_requires_an_idle_process_and_checks_folded_line_count(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        pane = self.make_plan().tabs['tab-1']
+        host = object.__new__(LocalHost)
+        shell = Process(100, 1, 100, 100, 15, 102, 80, 'shell')
+        process = Process(102, 100, 102, 100, 15, 102, 500, 'agy')
+        endpoint = SimpleNamespace(incarnation=pane.incarnation, handle=pane.handle, workspace='fixture',
+                                   path='/fixture', agent='antigravity', waiting=False, writable=True,
+                                   last_output_at='fixture-time')
+        reader = SimpleNamespace(version='1.4.263', capabilities={'terminal.send-approval-guard.v1'})
+        row = {'handle': pane.handle, 'worktreeId': 'fixture', 'tabId': 't', 'leafId': 'l'}
+        screen = composer_screen(pane, '>')
+        draft = 'fixture\nfixture\nfixture'
+        with (patch.object(host, 'reader', return_value=reader),
+              patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})),
+              patch.object(host, '_agy_version', return_value='1.5.13'),
+              patch.object(host, '_terminals', return_value=[row]),
+              patch.object(host, '_agent_states', return_value={('fixture', 't:l'): 'idle'}) as activity,
+              patch.object(host, '_read_screen') as read,
+              patch('opena2a.ops.agy_switch_host.draft_cli') as transport,
+              patch('opena2a.ops.agy_switch_host.send_draft') as send):
+            read.side_effect = (screen, composer_screen(pane, '> [Pasted text #1 +3 lines]'))
+            self.assertEqual(host.restore_draft(pane, draft, send=True), 'draft_restored')
+            send.assert_called_once_with(reader, pane, draft, transport.return_value)
+            read.side_effect = None
+            read.return_value = composer_screen(pane, '> [Pasted text #2 +9 lines]')
+            self.assertEqual(host.restore_draft(pane, draft, send=False), 'draft_restore_review')
+            read.return_value = composer_screen(pane, '> fixture', '  fixture', '  fixture')
+            unprojected = replace(pane, state='observe', agent_unprojected=True)
+            activity.return_value = {}
+            self.assertEqual(host.restore_draft(unprojected, draft, send=False), 'draft_restored')
+            activity.return_value = {('fixture', 't:l'): 'running'}
+            self.assertEqual(host.restore_draft(unprojected, draft, send=False), 'draft_restore_review')
+            send.assert_called_once()
+
+    def test_proxy_scan_counts_unbound_default_processes_without_mapping_them(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        with TemporaryDirectory() as directory, patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': directory}):
+            home = Path(directory)
+            host = LocalHost(home=home, proc=home / 'proc', account_path=home / 'accounts.toml')
+            host.account_path.write_text('')
+            process = Process(101, 50, 101, 101, 0, -1, 81, 'agy')
+            reader = SimpleNamespace(runtime_id='fixture-runtime',
+                                     query=Mock(return_value={'truncated': False, 'agents': []}))
+            with (patch.object(host, 'reader', return_value=reader),
+                  patch.object(host, '_terminals', return_value=[]),
+                  patch.object(host, 'processes', return_value={101: process}),
+                  patch.object(host, 'environment', return_value={'HOME': str(home)}),
+                  patch.object(host, '_pane_binding', return_value=None) as binding,
+                  patch('opena2a.ops.agy_switch_host._runs', return_value={}),
+                  patch('opena2a.ops.agy_switch_host._paged_workers', return_value=[])):
+                census = host.scan(scope='default-home', target='<agy-free>', operator_proxy=True)
+            binding.assert_called_once()
+            self.assertEqual(census.unmanaged, 1)
+            self.assertEqual(census.panes, ())
 
     def test_exited_distinguishes_a_reused_pid_from_the_original_process(self):
         from opena2a.ops.agy_switch_host import LocalHost, Process
@@ -518,8 +952,7 @@ class AgySwitchTests(unittest.TestCase):
                   'observation': {'exactWorker': True, 'agentWait': None},
                   'dispatch': {'id': dispatch_id, 'taskId': task_id, 'runId': run_id,
                                'assigneeHandle': original.handle, 'processIncarnation': original.incarnation}}
-        screen = {'handle': original.handle, 'source': 'screen', 'status': 'running',
-                  'truncated': False, 'tail': ['›'], 'draft': ''}
+        screen = composer_screen(original, '>')
         mail = Mock(side_effect=CommandError('sender_not_assignee'))
 
         def query(group, command, *args):
@@ -533,10 +966,18 @@ class AgySwitchTests(unittest.TestCase):
 
         host = object.__new__(LocalHost)
         self.host.continue_mail = host.continue_mail
-        with (patch.object(host, 'reader', return_value=SimpleNamespace(query=query)),
+        with (patch.object(host, 'reader', return_value=SimpleNamespace(query=query, version='1.4.263')),
+              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_bound_terminal', return_value=(_endpoint(row), shell, {pid: process})),
               patch.object(host, '_read_screen', return_value=screen),
               patch.object(self.host, 'continuation_input', wraps=self.host.continuation_input) as input_probe):
+            screen['tail'].insert(0, 'Do you want to run this command?')
+            screen['tailRows'].insert(0, {'wrapped': False, 'trailingSpaces': 0})
+            self.assertEqual(host.continue_mail(original, current, 'fixture-root-8', 'fixture',
+                                               'fixture-nonce', attested=True), 'mail_input_review')
+            screen['tail'].pop(0)
+            screen['tailRows'].pop(0)
+            mail.assert_not_called()
             for _ in range(2):
                 reply = plan.request('continue', pid=9, tab='tab-1')
                 self.assertEqual(reply['code'], 'mail_coordinator_required')
@@ -579,19 +1020,21 @@ class AgySwitchTests(unittest.TestCase):
         self.host.claim_terminal_continuation = Mock(return_value=True)
         host = object.__new__(LocalHost)
         self.host.continuation_input = host.continuation_input
-        screen = {'handle': plan.tabs['tab-1'].handle, 'source': 'screen', 'status': 'running',
-                  'truncated': False, 'tail': ['›'], 'draft': ''}
-        with (patch.object(host, 'reader', return_value=SimpleNamespace(capabilities=())),
+        screen = composer_screen(plan.tabs['tab-1'], '>')
+        with (patch.object(host, 'reader', return_value=SimpleNamespace(capabilities=(), version='1.4.263')),
+              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_continuation_target'),
               patch.object(host, '_read_screen', return_value=screen)):
             self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
             self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'terminal_review')
             self.host.claim_terminal_continuation.assert_not_called()
             self.assertIsNone(plan.terminal_claim)
+            screen['tail'][1] = '> fixture draft'
             screen['draft'] = 'fixture draft'
             self.assertEqual(plan.request('continue', pid=8, tab='tab-1',
                                           evidence='composer-empty')['code'], 'terminal_review')
             self.host.claim_terminal_continuation.assert_not_called()
+            screen['tail'][1] = '>'
             screen['draft'] = ''
             self.assertEqual(plan.request('continue', pid=8, tab='tab-1',
                                           evidence='composer-empty')['code'], 'terminal_operator')
@@ -925,9 +1368,21 @@ class FakeHost:
         self.restored_args = []
         self.sampled_at = []
         self.holds = []
+        self.proxy_states = {}
+        self.readable_drafts = {}
+        self.draft_result = 'draft_restored'
 
-    def scan(self, *, scope=None, target=None):
+    def scan(self, *, scope=None, target=None, operator_proxy=False):
         return self.census
+
+    def proxy_idle(self, pane):
+        from opena2a.ops.agy_switch import ProxyCheck
+
+        state = self.proxy_states.get(pane.handle, 'idle' if pane.proxy_idle_candidate else 'waiting_idle')
+        reason = {'waiting_idle': 'agent_state'}.get(state, state)
+        if state == 'idle' and pane.agent_unprojected:
+            reason = 'idle_without_agent_state'
+        return ProxyCheck(state, reason)
 
     def operator(self, pid, runtime):
         if pid in (8, 9) and runtime == self.census.runtime:
@@ -942,9 +1397,16 @@ class FakeHost:
     def record(self, plan):
         self.calls.append(plan.view())
 
-    def exit(self, pane, nonce):
+    def exit(self, pane, nonce, *, operator_proxy=False, remember=None):
         self.writes.append(('exit', pane, nonce))
+        if operator_proxy and pane.handle in self.readable_drafts:
+            remember(self.readable_drafts.pop(pane.handle))
         return self.exit_result
+
+    def restore_draft(self, pane, draft, *, send):
+        if send:
+            self.writes.append(('paste', pane))
+        return self.draft_result
 
     def exited(self, pane):
         return self.shell_foreground and all(item.process != pane.process for item in self.census.panes)

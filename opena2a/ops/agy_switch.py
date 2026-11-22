@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
+from typing import NamedTuple
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from ..daemon.orca import _identifier
@@ -30,11 +31,16 @@ class Pane:
     conversation: str | None = None
     dispatch: tuple[str, str, str] | None = None
     account: str | None = None
+    agent_unprojected: bool = False
 
     @property
     def binding(self):
         return (self.handle, self.incarnation, self.shell, self.process, self.home,
                 self.dispatched, self.argv, self.cwd, self.conversation, self.dispatch, self.account)
+
+    @property
+    def proxy_idle_candidate(self):
+        return self.state == 'idle' or (self.state == 'observe' and self.agent_unprojected)
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,12 @@ class Census:
     revision: str = field(repr=False)
     panes: tuple[Pane, ...] = field(repr=False)
     codes: tuple[str, ...] = ()
+    unmanaged: int = 0
+
+
+class ProxyCheck(NamedTuple):
+    state: str
+    reason: str
 
 
 STEPS = ('status', 'check-idle', 'exit', 'check-exit',
@@ -51,6 +63,8 @@ STEPS = ('status', 'check-idle', 'exit', 'check-exit',
          'observe', 'stop-observation', 'finish')
 RESTORE_EVIDENCE = ('history-ready', 'history-unfinished', 'history-timer', 'draft-restored')
 IDLE_TIMEOUT = 1800
+RESTORE_IDLE_TIMEOUT = 30
+PROXY_INPUT_BLOCKERS = ('menu_open', 'folded_paste', 'draft_unreadable', 'draft_input_unavailable')
 
 
 def conversation_arg(argv):
@@ -80,14 +94,17 @@ def restore_argv(pane):
 
 
 class Plan:
-    def __init__(self, host, target, scope, *, pause_until=None, event=None, pid=None, clock=time.monotonic):
+    def __init__(self, host, target, scope, *, pause_until=None, event=None, pid=None, clock=time.monotonic,
+                 operator_proxy=False):
         self.host = host
         self.id = uuid4().hex
         self.target = target
         self.scope = scope
         self.clock = clock
         self.deadline = clock() + IDLE_TIMEOUT
-        self.census = host.scan(scope=scope, target=target)
+        self.operator_proxy = operator_proxy
+        self.census = self._scan()
+        self.unmanaged = self.census.unmanaged
         self.executor = host.terminal(pid, self.census.runtime) if pid is not None else None
         self.revision = self.census.revision
         self.pause_until = pause_until
@@ -119,6 +136,20 @@ class Plan:
         self.watch = None
         self.watch_stage = None
         self.launches_held = False
+        self.proxy_checks = {}
+        self.proxy_review = None
+        self.recovery_only = False
+        self.proxy_drafts = {}
+        self.draft_attempts = set()
+        self.draft_reviews = set()
+        self.restore_idle_deadline = None
+        if self.operator_proxy:
+            self._check_proxy_batch(recheck=False)
+
+    def _scan(self):
+        if self.operator_proxy:
+            return self.host.scan(scope=self.scope, target=self.target, operator_proxy=True)
+        return self.host.scan(scope=self.scope, target=self.target)
 
     def _selected(self, census):
         return tuple(pane for pane in census.panes if pane.home == 'default'
@@ -129,11 +160,16 @@ class Plan:
                                               for pane in census.panes)
 
     def _refresh(self):
+        if self.census.unmanaged:
+            raise SwitchError('sessions_unmanaged')
         if self.census.codes:
             raise SwitchError('inventory_blocked')
-        observed = self.host.scan(scope=self.scope, target=self.target)
+        observed = self._scan()
         if (observed.runtime, observed.revision) != (self.census.runtime, self.revision):
             raise SwitchError('inventory_changed')
+        self.unmanaged = observed.unmanaged
+        if self.unmanaged:
+            raise SwitchError('sessions_unmanaged')
         if observed.codes or self._scope_unknown(observed):
             raise SwitchError('inventory_blocked')
         current = {pane.handle: pane for pane in self._selected(observed)}
@@ -170,22 +206,98 @@ class Plan:
     def confirmed(self):
         return self.approval is not None
 
+    @property
+    def _proxy_active(self):
+        return (self.operator_proxy and self.confirmed and self.approval['by'] == 'human'
+                and self.revocation is None and not self.finished)
+
+    @property
+    def has_drafts(self):
+        return bool(self.proxy_drafts)
+
+    def _check_proxy_batch(self, *, recheck=True):
+        pending = tuple(self.current[pane.handle] for tab, pane in self.tabs.items()
+                        if pane.home == 'default' and tab not in self.exits)
+        self.proxy_checks = {pane.handle: self.host.proxy_idle(pane) for pane in pending}
+        states = {check.state for check in self.proxy_checks.values()}
+        for blocker in PROXY_INPUT_BLOCKERS:
+            if blocker in states:
+                return blocker
+        if states - {'idle'}:
+            return 'waiting_idle'
+        for pane in pending:
+            try:
+                restore_argv(pane)
+            except SwitchError as error:
+                self.proxy_checks[pane.handle] = ProxyCheck(str(error), str(error))
+                return str(error)
+        if recheck and pending:
+            self._refresh()
+            for pane in pending:
+                latest = self.current[pane.handle]
+                if not latest.proxy_idle_candidate or latest.observation != pane.observation:
+                    reason = 'agent_state' if not latest.proxy_idle_candidate else 'observation_changed'
+                    self.proxy_checks[pane.handle] = ProxyCheck('waiting_idle', reason)
+                    return 'waiting_idle'
+        return 'idle'
+
     def view(self, code='plan', *, preview=False):
         tabs = []
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
             state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
+            check = self.proxy_checks.get(pane.handle)
             row = {'tab': tab, 'home': pane.home, 'state': state or ('idle' if self._idle(tab, pane) else pane.state),
-                   'operator_required': not pane.dispatched or pane.home == 'isolated'}
+                   'operator_required': pane.home == 'isolated' or (
+                       not original.dispatched and (not self.operator_proxy or self.revocation is not None))}
+            if self.operator_proxy and state is None:
+                if check is not None:
+                    row['state'] = check.state
+                    if preview:
+                        row['reason'] = check.reason
+                elif preview and pane.home == 'isolated':
+                    row['reason'] = 'operator_required'
             if pane.account is not None:
                 row['account'] = pane.account
             tabs.append(row)
-        ready = not self.census.codes and all(row['state'] == 'idle' for row in tabs)
+        blocking = list(self.census.codes)
+        proxy = {}
+        menus = [pane.handle for tab, pane in self.tabs.items()
+                 if 'menu_open' in (self.reexits.get(tab), self.exits.get(tab))
+                 or (pane.handle in self.proxy_checks and self.proxy_checks[pane.handle].state == 'menu_open')]
+        if menus:
+            blocking.append('menu_open')
+            proxy['menu_open_handles'] = menus
+        if self.operator_proxy:
+            if self.unmanaged:
+                blocking.append('sessions_unmanaged')
+            for blocker in PROXY_INPUT_BLOCKERS:
+                if blocker == 'menu_open':
+                    continue
+                handles = [handle for handle, check in self.proxy_checks.items() if check.state == blocker]
+                if handles:
+                    blocking.append(blocker)
+                    proxy[blocker + '_handles'] = handles
+            if code == 'plan' and blocking:
+                code = next((item for item in ('sessions_unmanaged', *PROXY_INPUT_BLOCKERS)
+                             if item in blocking), code)
+            reviews = set(self.draft_reviews)
+            if self.revocation is not None or self.clock() >= self.deadline:
+                reviews.update(self.proxy_drafts)
+            if reviews:
+                proxy['draft_restore_review_handles'] = [self.tabs[tab].handle for tab in sorted(reviews)]
+        ready = not blocking and all(row['state'] == 'idle' for row in tabs)
         steps = [step for step in (*STEPS, 'release-hold')
                  if step != 'routes' or self.scope == 'all-agy']
         return {'code': code, 'plan_id': None if preview else self.id, 'target': self.target,
                 'scope': self.scope, 'tabs': tabs, 'ready': ready,
-                'blocking': list(self.census.codes), 'confirmed': self.confirmed,
+                'blocking': blocking, 'confirmed': self.confirmed,
+                'operator_proxy': self.operator_proxy,
+                'operator_proxy_active': self._proxy_active and self.clock() < self.deadline,
+                'operator_proxy_tabs': sum(pane.home == 'default' and not pane.dispatched
+                                          for pane in self.tabs.values()) if self.operator_proxy else 0,
+                'sessions_unmanaged_count': self.unmanaged, 'recovery_only': self.recovery_only,
+                'proxy_review': self.proxy_review, **proxy,
                 'approved_by': self.approval['by'] if self.confirmed else None,
                 'revoked': self.revocation is not None, 'steps': steps,
                 'operations': ['confirm', 'revoke'],
@@ -213,15 +325,21 @@ class Plan:
                 return registered[1:]
         raise SwitchError('operator_required')
 
-    def _confirm(self, pid, approved_by, asked_at):
+    def _confirm(self, pid, approved_by, asked_at, operator_proxy):
         source = 'human' if approved_by == 'human' else 'rootorc'
+        if operator_proxy is not self.operator_proxy or operator_proxy and source != 'human':
+            raise SwitchError('invalid_arguments')
         terminal = self._operator(pid, approval=source)
         if self.revocation is not None:
             raise SwitchError('approval_required')
         if self.confirmed:
             return 'already_confirmed'
         self._refresh()
-        if not all(self._idle(key, self.current[pane.handle]) for key, pane in self.tabs.items()):
+        if self.operator_proxy:
+            state = self._check_proxy_batch()
+            if state not in ('idle', 'waiting_idle'):
+                raise SwitchError(state)
+        elif not all(self._idle(key, self.current[pane.handle]) for key, pane in self.tabs.items()):
             raise SwitchError('waiting_idle')
         now = format_utc()
         approval = {'by': source, 'terminal': terminal[0], 'approved_at': now}
@@ -247,12 +365,20 @@ class Plan:
         return 'confirmed'
 
     def _require_approval(self, step):
+        recovery_steps = ('verify-original', 'restore', 'check-restore', 'check-exit', 'finish')
+        if self.recovery_only and step not in recovery_steps:
+            raise SwitchError('recovery_only')
+        if (self.proxy_review and step not in (*recovery_steps, 'exit-restored', 'rollback')
+                and not (step == 'routes' and self.route_state in ('restored', 'rollback_verified'))):
+            raise SwitchError(self.proxy_review)
         if self.confirmed and self.revocation is None:
             return
         if self.confirmed:
             # Revocation stops the forward path. The same approved plan can
             # still leave the target and verify or restore the original state.
             if step in ('rollback', 'verify-original', 'exit-restored', 'check-exit', 'check-continue'):
+                return
+            if step == 'check-restore' and self.has_drafts:
                 return
             if step == 'routes' and self.route_state in ('restored', 'rollback_verified'):
                 return
@@ -266,25 +392,30 @@ class Plan:
         if self.clock() >= self.deadline:
             raise SwitchError('plan_expired')
 
-    def request(self, step, *, pid, tab=None, evidence=None, approved_by=None, asked_at=None):
+    def request(self, step, *, pid, tab=None, evidence=None, approved_by=None, asked_at=None,
+                operator_proxy=False):
         try:
             if self.finished:
                 if step not in ('status', 'observe', 'stop-observation', 'revoke'):
                     raise SwitchError('plan_finished')
-            else:
+            elif not (self.has_drafts and step in ('status', 'observe', 'revoke', 'check-exit', 'check-restore')):
                 self._require_live()
-            code = self._request(step, pid, tab, evidence, approved_by, asked_at)
+            if step != 'confirm' and operator_proxy is not False:
+                raise SwitchError('invalid_arguments')
+            code = self._request(step, pid, tab, evidence, approved_by, asked_at, operator_proxy)
         except SwitchError as error:
             code = str(error)
         return self.view(code)
 
-    def _request(self, step, pid, tab, evidence, approved_by, asked_at):
+    def _request(self, step, pid, tab, evidence, approved_by, asked_at, operator_proxy):
         if step == 'status':
             if not self.finished:
                 self._refresh()
+                if self.operator_proxy and not self.recovery_only:
+                    self._check_proxy_batch()
             return 'status'
         if step == 'confirm':
-            return self._confirm(pid, approved_by, asked_at)
+            return self._confirm(pid, approved_by, asked_at, operator_proxy)
         operator = self._operator(pid)
         if step == 'observe':
             return self.poll_observation(force=True)
@@ -306,6 +437,11 @@ class Plan:
             pane = self.current.get(original.handle)
             if pane is None:
                 raise SwitchError('tab_exited')
+            if self.operator_proxy and original.home == 'default':
+                result = self._check_proxy_batch()
+                if result == 'idle' and pane.handle not in self.proxy_checks:
+                    return 'waiting_idle'
+                return result
             if pane.state == 'observe' and evidence in ('idle', 'timer', 'stalled'):
                 self.idle_checks[tab] = pane.observation
             return 'idle' if self._idle(tab, pane) else 'waiting_idle'
@@ -324,19 +460,7 @@ class Plan:
         if step == 'routes':
             return self._routes()
         if step == 'finish':
-            routing_ready = (self.route_state in (None, 'verified', 'rollback_verified')
-                             or self.route_state == 'pending' and 'switch' not in self.account_steps)
-            if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
-                    or not routing_ready
-                    or self.reexits or any(self.restores.get(key) != 'restored'
-                                          and (self.exits[key] == 'exited' or self.tabs[key].handle not in self.current)
-                                          for key in self.exits if self.tabs[key].home == 'default')):
-                return 'recovery_incomplete'
-            if self.poll_observation(force=True) == 'writeback':
-                return 'writeback'
-            self.finished = True
-            self.host.record(self)
-            return 'finished'
+            return self._finish()
         raise SwitchError('step_unavailable')
 
     def _tab(self, tab):
@@ -369,6 +493,24 @@ class Plan:
         pane = self._tab(tab)
         if tab in self.exits:
             return self.exits[tab]
+        if self._proxy_active:
+            if pane.home == 'isolated':
+                self._record_exit(tab, 'notify_only')
+                return 'notify_only'
+            if any(state == 'exit_sent' and self.tabs[key].home == 'default'
+                   for key, state in self.exits.items()):
+                return 'exit_unverified'
+            state = self._check_proxy_batch()
+            if state != 'idle':
+                return state
+            if self.original is None:
+                self._prepare()
+                self._refresh()
+                state = self._check_proxy_batch()
+                if state != 'idle':
+                    return state
+            self._require_live()
+            return self._proxy_exit(tab, self.current[pane.handle])
         current = self.current.get(pane.handle)
         if current is None or not self._idle(tab, current):
             raise SwitchError('waiting_idle')
@@ -384,6 +526,38 @@ class Plan:
         result = self.host.exit(current, self._nonce('exit', tab))
         self._record_exit(tab, result)
         return result
+
+    def _proxy_exit(self, tab, current, *, reexit=False):
+        receipts = self.reexits if reexit else self.exits
+        previous_review = self.proxy_review
+        receipts[tab] = self.proxy_review = 'exit_unknown'
+        self.host.record(self)
+        nonce = self._nonce('exit-restored' if reexit else 'exit', tab)
+
+        def remember(draft):
+            if tab in self.proxy_drafts and self.proxy_drafts[tab] != draft:
+                raise SwitchError('draft_restore_review')
+            self.proxy_drafts[tab] = draft
+            self.drafts.add(tab)
+
+        try:
+            result = self.host.exit(current, nonce, operator_proxy=True, remember=remember)
+        except (CommandError, OSError):
+            result = 'exit_unknown'
+        except SwitchError as error:
+            result = str(error) if str(error) in ('waiting_idle', 'draft_restore_review') else 'exit_unknown'
+        if result in ('waiting_idle', 'waiting_confirmation', 'draft_restore_review', *PROXY_INPUT_BLOCKERS):
+            state = 'waiting_idle' if result == 'waiting_confirmation' else result
+            self.proxy_checks[current.handle] = ProxyCheck(state, result)
+            del receipts[tab]
+            if result == 'draft_restore_review':
+                self.draft_reviews.add(tab)
+        else:
+            receipts[tab] = result
+        if result != 'exit_unknown':
+            self.proxy_review = previous_review
+        self.host.record(self)
+        return 'waiting_idle' if result == 'waiting_confirmation' else result
 
     def _prepare(self):
         if self.original is None:
@@ -487,6 +661,7 @@ class Plan:
             self.restored.clear()
             self.history.clear()
             self.reexits.clear()
+            self.proxy_review = None
         return self._record_account('rollback', 'rolled_back' if result == 'verified' else result)
 
     def _write_account(self, step):
@@ -526,11 +701,36 @@ class Plan:
         pane = self._tab(tab)
         if pane.home == 'isolated':
             return 'notify_only'
+        current = self.current.get(pane.handle)
+        if (step == 'check-restore' and tab in self.proxy_drafts and current is not None
+                and current.process == pane.process and self.original is not None
+                and self.host.accounts.active_account() == self.original):
+            return self._check_draft(tab, current, send=self._proxy_active and self.clock() < self.deadline)
         if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
                 or self.exits.get(tab) != 'exited' or self.reexits):
             return 'restore_unverified'
+        proxy = self._proxy_active and not self.proxy_review
         if step == 'check-restore':
-            current = self.current.get(pane.handle)
+            if self.operator_proxy and self.restores.get(tab) == 'restored':
+                return 'restored'
+            if self._proxy_active and tab in self.restores:
+                state = self.host.proxy_idle(current).state if current is not None else 'waiting_idle'
+                verifying_draft = (tab in self.proxy_drafts and current is not None
+                                   and (tab, current.process) in self.draft_attempts)
+                if state != 'idle' and not verifying_draft:
+                    if (state == 'waiting_idle' and self.restore_idle_deadline is not None
+                            and self.clock() < self.restore_idle_deadline):
+                        return 'restore_pending'
+                    if tab in self.proxy_drafts:
+                        return self._draft_review(tab)
+                    self.proxy_review = 'restore_review'
+                    self.host.record(self)
+                    return 'restore_review'
+            if tab in self.proxy_drafts and current is not None and tab in self.restores:
+                result = self._check_draft(tab, current, send=proxy and self.clock() < self.deadline)
+                if result != 'draft_restored':
+                    return result
+                evidence = 'draft-restored'
             if (tab not in self.restores or current is None or current.state not in ('idle', 'observe')
                     or evidence not in RESTORE_EVIDENCE or tab in self.drafts and evidence != 'draft-restored'):
                 return 'restore_review'
@@ -553,20 +753,51 @@ class Plan:
             return 'restored'
         if tab in self.restores:
             return self.restores[tab]
+        if self.proxy_review and self.verified_account != self.original:
+            return self.proxy_review
+        if proxy and 'restore_sent' in self.restores.values():
+            return 'restore_pending'
         if pane.handle in self.current or not self.host.exited(pane):
             return 'restore_unverified'
         argv = restore_argv(pane)
         result = 'operator_restore'
-        if pane.dispatched:
+        if proxy or pane.dispatched and not self.proxy_review:
             self.restores[tab] = 'restore_unknown'
+            if proxy:
+                self.proxy_review = 'restore_unknown'
             self.host.record(self)
             try:
                 result = self.host.restore(pane, argv, self._nonce('restore:' + self.verified_account, tab))
-            except CommandError:
-                return 'restore_unknown'
+            except (CommandError, SwitchError, OSError):
+                result = 'restore_unknown'
+            if proxy:
+                self.proxy_review = None if result == 'restore_sent' else result
+                if result == 'restore_sent':
+                    self.restore_idle_deadline = min(self.deadline, self.clock() + RESTORE_IDLE_TIMEOUT)
         self.restores[tab] = result
         self.host.record(self)
         return result
+
+    def _draft_review(self, tab):
+        self.draft_reviews.add(tab)
+        self.proxy_review = 'draft_restore_review'
+        self.host.record(self)
+        return 'draft_restore_review'
+
+    def _check_draft(self, tab, current, *, send):
+        attempt = tab, current.process
+        send = send and attempt not in self.draft_attempts
+        if send:
+            self.draft_attempts.add(attempt)
+        if self.host.restore_draft(current, self.proxy_drafts[tab], send=send) != 'draft_restored':
+            return self._draft_review(tab)
+        del self.proxy_drafts[tab]
+        self.draft_reviews.discard(tab)
+        self.draft_attempts = {item for item in self.draft_attempts if item[0] != tab}
+        if self.proxy_review == 'draft_restore_review' and not self.draft_reviews:
+            self.proxy_review = None
+        self.host.record(self)
+        return 'draft_restored'
 
     def _routes(self):
         if self.route_state is None:
@@ -598,6 +829,10 @@ class Plan:
                 or current is None or tab not in self.restores or not self._idle(tab, current)):
             return 'exit_unverified'
         self.restored[tab] = current
+        if self._proxy_active and original.home == 'default':
+            if any(result in ('exit_sent', 'exit_unknown') for result in self.reexits.values()):
+                return 'exit_unverified'
+            return self._proxy_exit(tab, current, reexit=True)
         dispatched = original.dispatched and current.dispatched
         self.reexits[tab] = 'exit_unknown' if dispatched else 'operator_exit'
         self.host.record(self)
@@ -608,6 +843,8 @@ class Plan:
 
     def _continue(self, step, tab, sender, evidence):
         original = self._tab(tab)
+        if self.operator_proxy and not original.dispatched:
+            return 'notify_only'
         current = self.current.get(original.handle)
         if (self.verified_account != self.target or self.host.accounts.active_account() != self.target
                 or current is None or tab not in self.restored or self.reexits):
@@ -651,6 +888,56 @@ class Plan:
         self.continuations[tab] = result
         self.host.record(self)
         return result
+
+    def _finish(self):
+        routing_ready = (self.route_state in (None, 'verified', 'rollback_verified')
+                         or self.route_state == 'pending' and 'switch' not in self.account_steps)
+        if (self.verified_account is None or self.host.accounts.active_account() != self.verified_account
+                or not routing_ready or self.reexits or self.has_drafts
+                or any(self.restores.get(key) != 'restored'
+                       and (self.exits[key] == 'exited' or self.tabs[key].handle not in self.current)
+                       for key in self.exits if self.tabs[key].home == 'default')):
+            return 'recovery_incomplete'
+        if self.poll_observation(force=True) == 'writeback':
+            return 'writeback'
+        self.finished = True
+        self.host.record(self)
+        return 'finished'
+
+    def poll_recovery(self):
+        if not self._proxy_active:
+            return
+        exits = [key for key in self.exits if self.tabs[key].home == 'default']
+        if not self.recovery_only:
+            if (self.clock() < self.deadline or not exits or 'switch' in self.account_steps
+                    or self.route_state not in (None, 'pending')):
+                return
+            self.recovery_only = True
+            self.deadline = self.clock() + IDLE_TIMEOUT
+            self.host.record(self)
+        if self.proxy_review or self.clock() >= self.deadline:
+            return
+        try:
+            self._refresh()
+            for key in exits:
+                if self.exits[key] != 'exited' and self._check_exit(key) != 'exited':
+                    return
+            if 'verify-original' not in self.account_steps:
+                self._account_step('verify-original', None)
+            if self.verified_account != self.original:
+                return
+            for key in exits:
+                if key not in self.restores:
+                    self._restore('restore', key, None)
+                    return
+                if self.restores[key] != 'restored':
+                    if self.restores[key] == 'restore_sent':
+                        self._restore('check-restore', key, 'history-ready')
+                    return
+            self._finish()
+        except (CommandError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.proxy_review = 'recovery_incomplete'
+            self.host.record(self)
 
     def _start_observation(self, account, stage):
         if self.watch_stage != stage:

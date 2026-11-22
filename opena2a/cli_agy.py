@@ -60,14 +60,17 @@ def _credentials(connection):
 
 
 def _request_valid(request):
-    if not isinstance(request, dict) or request.keys() - {'step', 'tab', 'evidence', 'approved_by', 'asked_at'}:
+    fields = {'step', 'tab', 'evidence', 'approved_by', 'asked_at', 'operator_proxy'}
+    if not isinstance(request, dict) or request.keys() - fields:
         return False
     step, tab, evidence, approved_by, asked_at = (request.get(key) for key in (
         'step', 'tab', 'evidence', 'approved_by', 'asked_at'))
     if step == 'confirm':
+        if 'operator_proxy' in request and (request['operator_proxy'] is not True or approved_by != 'human'):
+            return False
         return (tab is None and evidence is None and approved_by in (None, 'human')
                 and (asked_at is None or approved_by == 'human' and isinstance(asked_at, str) and len(asked_at) == 20))
-    if approved_by is not None or asked_at is not None:
+    if approved_by is not None or asked_at is not None or 'operator_proxy' in request:
         return False
     if step == 'revoke':
         return tab is None and evidence is None
@@ -125,18 +128,30 @@ def _serve(host, plan, *, machine, release_launches):
         _emit(plan.view(), machine)
         launches_released = False
         try:
-            while plan.finished or plan.clock() < plan.deadline:
-                state = plan.poll_observation()
-                if plan.finished:
-                    if not launches_released:
-                        release_launches()
-                        launches_released = True
-                    if state != 'observing':
-                        break
+            while True:
                 try:
+                    try:
+                        plan.poll_recovery()
+                        state = plan.poll_observation()
+                    except (AccountError, CommandError, OSError, StoreError, sqlite3.Error, ValueError):
+                        if not plan.has_drafts:
+                            raise
+                        plan.proxy_review = plan.proxy_review or 'recovery_incomplete'
+                        state = None
+                    if not plan.finished and not plan.has_drafts and plan.clock() >= plan.deadline:
+                        break
+                    if plan.finished:
+                        if not launches_released:
+                            release_launches()
+                            launches_released = True
+                        if state != 'observing':
+                            break
                     receive_request(listener, plan)
                 except TimeoutError:
                     pass
+                except KeyboardInterrupt:
+                    if not plan.has_drafts:
+                        raise
         finally:
             plan.interrupt_observation()
     state = plan.watch.state if plan.watch else 'not_started'
@@ -177,6 +192,8 @@ def main(argv=None):
     switch.add_argument('--step', choices=(*STEPS, 'release-hold'))
     switch.add_argument('--tab')
     switch.add_argument('--approved-by', choices=('human',), help='record explicit Human approval for --confirm')
+    switch.add_argument('--operator-proxy', action='store_true',
+                        help='request or confirm Human-approved input to idle default-HOME tabs')
     switch.add_argument('--asked-at', metavar='UTC_TIMESTAMP', help='when the terminal asked Human for approval')
     switch.add_argument('--evidence', choices=_EVIDENCE)
     switch.add_argument('--event-id')
@@ -199,13 +216,16 @@ def main(argv=None):
             if (scope == 'all-agy') != (until is not None) or until and until.isoformat() != args.pause_until:
                 raise SwitchError('pause_date_required')
             if args.plan:
-                _emit(Plan(host, args.to, scope, pause_until=until, event=event).view(preview=True), machine)
+                plan = Plan(host, args.to, scope, pause_until=until, event=event,
+                            operator_proxy=args.operator_proxy)
+                _emit(plan.view(preview=True), machine)
                 return 0
             with switch_fence(host.home), ExitStack() as stack:
                 stack.enter_context(launch_fence(host.home, maintenance=True))
                 if scope == 'all-agy':
                     stack.enter_context(launch_fence(host.home, isolated=True, maintenance=True))
-                plan = Plan(host, args.to, scope, pause_until=until, event=event, pid=os.getpid())
+                plan = Plan(host, args.to, scope, pause_until=until, event=event, pid=os.getpid(),
+                            operator_proxy=args.operator_proxy)
                 return _serve(host, plan, machine=machine, release_launches=stack.close)
         plan_id = args.confirm or args.revoke or args.plan_id
         if (not plan_id or not _PLAN.fullmatch(plan_id) or args.plan or args.scope or args.pause_until or args.event_id
@@ -213,7 +233,8 @@ def main(argv=None):
             raise SwitchError('invalid_arguments')
         root = data_dir() / 'agy-switch'
         if args.step == 'release-hold':
-            if args.tab or args.evidence or args.approved_by is not None or args.asked_at is not None:
+            if (args.tab or args.evidence or args.approved_by is not None or args.asked_at is not None
+                    or args.operator_proxy):
                 raise SwitchError('invalid_arguments')
             code = LocalHost().release_launches(_archived_status(root, plan_id), os.getpid())
             _emit({'plan_id': plan_id, 'code': code}, machine)
@@ -221,6 +242,8 @@ def main(argv=None):
         step = 'confirm' if args.confirm else 'revoke' if args.revoke else args.step
         request = {'step': step, 'tab': args.tab, 'evidence': args.evidence,
                    'approved_by': args.approved_by, 'asked_at': args.asked_at}
+        if args.operator_proxy:
+            request['operator_proxy'] = True
         if not _request_valid(request):
             raise SwitchError('invalid_arguments')
         try:
