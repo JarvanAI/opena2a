@@ -76,9 +76,15 @@ def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
             ]
             if entry.kind == 'prefer_when_present':
                 # Quota-limited alternatives can remain in the shortlist in save posture.
-                if not any(candidate.posture != 'save' for candidate in matching):
+                defaults = rules.preferred_combos(request.role, request.task_kind)
+                if entry.require_default and (not defaults or not entry.models[0].matches(defaults[0])):
+                    ok = False
+                elif not any(candidate.posture != 'save' and not any(
+                    reason.fact == 'human_reserved_pool' for reason in candidate.reasons
+                ) for candidate in matching):
                     continue
-                ok = ranked[0] in matching
+                else:
+                    ok = ranked[0] in matching
             elif entry.kind == 'exclude':
                 ok = not matching
             elif entry.kind == 'allow_only':
@@ -116,7 +122,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
     expectations, expectations_digest = load_expectations(rules, expectations_path)
     accounts, quota_rules = load_accounts(), load_quota_rules()
     now, today = _clock() if at is None else (at, utc_now(at).astimezone().date())
-    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.task_kinds)]
+    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
     requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
     routes, ranked_routes = [], []
     connect = open_db if initialize else open_db_readonly

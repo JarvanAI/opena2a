@@ -1,4 +1,4 @@
-version = 6
+version = 7
 
 [rootorc]
 chain = [
@@ -27,20 +27,22 @@ task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
 
 [worker]
 agents = ["grok", "cursor", "dsh", "codex"]
+tasks = ["implement"]
 tiers = ["low", "medium"]
 models = [
-  "codex/gpt-6.2-sol/medium",
+  "codex/gpt-6.2-sol/high",
   "grok/grok-4.5", "grok/grok-4.6", "grok/grok-4.7",
   "cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5",
   "cursor/cursor-grok-4.5-high", "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
   "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
   "dsh/deepseek-flash", "dsh/deepseek-v4-pro",
 ]
-defaults = ["codex/gpt-6.2-sol/medium"]
+defaults = ["codex/gpt-6.2-sol/high"]
 exclude_models = ["codex/gpt-6-luna"]
 cursor_models = ["cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5"]
 
 [tasks]
+implement = "实现与编码，按已批准的方案改代码和测试"
 design = "方案设计，包括系统架构、接口和实现取舍。"
 review = "审查代码、设计或交付物，找出问题与风险。"
 investigation = "日常调研，例如读代码、查资料、比较工具。"
@@ -137,7 +139,7 @@ premise = "Antigravity Orchestrator cache behavior requires review after the too
 
 [rules.R-worker-order]
 basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Workers prefer Codex Sol medium and exclude Luna. Quota-saving fallbacks use Grok, Cursor, then DSH."
+premise = "Human 2026-11-22. 实现与编码，按已批准的方案改代码和测试。implement 由 worker 执行，首选 Codex Sol high，排除 Luna，额度紧张时依次回退到 Grok、Cursor、DSH。"
 confirm_with_human = true
 
 [rules.R-cursor-composer]

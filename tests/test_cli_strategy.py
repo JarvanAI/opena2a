@@ -91,6 +91,21 @@ summary = "Fixture private rule summary"
         self.assertEqual(self.conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 0)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM quota_runs').fetchone()[0], 0)
 
+    def test_worker_expectation_detects_a_changed_default_without_full_inventory(self):
+        path = self.expectation()
+        example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
+        path.write_bytes(example.read_bytes())
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        proposed = self.root / 'old-default.toml'
+        proposed.write_text(RULES_PATH.read_text().replace('codex/gpt-6.2-sol/high', 'codex/gpt-6.2-sol/medium'),
+                            encoding='utf-8')
+        code, out, err = self.invoke('check', '--rules', str(proposed), '--json')
+        self.assertEqual((code, err), (1, ''))
+        report = json.loads(out)
+        failure, = (row for row in report['results'] if row['status'] == 'fail')
+        self.assertEqual(failure['id'], 'worker-sol-high')
+        self.assertIn({'role': 'worker', 'task_kind': 'implement', 'specialty': None}, failure['routes'])
+
     def test_expectation_file_validation_rejects_unknown_fields_and_invalid_selectors(self):
         path = self.expectation('claude/fixture-invalid')
         self.assertEqual(self.invoke('check'), (2, '', 'strategy_expectation_selector\n'))
@@ -166,7 +181,8 @@ summary = "Fixture private rule summary"
         path = self.snapshot('--rules', str(RULES_PATH), '--label', 'baseline')
         raw = path.read_text()
         data = json.loads(raw)
-        expected = {(role, task, None) for role in ROLES for task in rules.task_kinds}
+        expected = {(role, task, None) for role in ROLES for task in rules.daily_tasks | rules.super_tasks}
+        expected.add(('worker', 'implement', None))
         expected.update(('suborc', task, 'security') for task in rules.super_tasks)
         actual = {(row['role'], row['task_kind'], row['specialty']) for row in data['routes']}
         self.assertEqual(actual, expected)
@@ -195,7 +211,7 @@ summary = "Fixture private rule summary"
         self.assertEqual(diff['from'], old.name)
         self.assertEqual(diff['to'], new.name)
         self.assertEqual(diff['summary'], {
-            'total': 24, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 13,
+            'total': 25, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 14,
         })
         row = next(row for row in diff['comparisons'] if (row['role'], row['task_kind']) == ('rootorc', 'design'))
         self.assertEqual(row['before']['primary']['model'], 'opus')
@@ -207,7 +223,7 @@ summary = "Fixture private rule summary"
         self.assertEqual((code, err), (0, ''))
         self.assertIn('opus/xhigh <claude-test> → —', out)
         self.assertIn('R-account-paused account_paused', out)
-        self.assertIn('11/24 combinations changed', out)
+        self.assertIn('11/25 combinations changed', out)
 
     def test_identical_strategies_ignore_snapshot_identity(self):
         self.snapshot('--label', 'one')

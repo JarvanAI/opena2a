@@ -11,6 +11,15 @@ origin = "Human 2030-01-01"
 summary = "示例要求 Claude Pro 的候选里排除 Fable"
 
 [[expectation]]
+id = "worker-sol-high"
+kind = "prefer_when_present"
+role = "worker"
+model = "codex/gpt-6.2-sol/high"
+require_default = true
+origin = "Human 2030-01-01"
+summary = "示例要求 worker 首选 Sol high，额度紧张时允许回退"
+
+[[expectation]]
 id = "worker-no-luna"
 kind = "exclude"
 role = "worker"
