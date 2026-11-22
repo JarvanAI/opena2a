@@ -226,6 +226,8 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/strategy.py',
         'opena2a/strategy_version.py',
         'opena2a/strategy_view.py',
+        'opena2a/strategy_review.py',
+        'opena2a/strategy_review_diff.py',
         'opena2a/router/__init__.py',
         'opena2a/router/rules.py',
         'opena2a/router/records.py',
@@ -283,6 +285,8 @@ def _check_playbooks(members, entrypoint, *, cwd, env):
         'opena2a/ops/a2aops.py',
         'opena2a/data/a2aops/patch.yml',
         'opena2a/data/a2aops/harness.mjs',
+        'opena2a/data/strategy_review/patch.yml',
+        'opena2a/data/strategy_review/harness.mjs',
         resource_dir + 'index.toml',
         *(resource_dir + path.name for path in source_dir.glob('P-*.md')),
     }

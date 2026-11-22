@@ -1,17 +1,24 @@
 """Run advisory strategy reviews with private caching and bounded provider use."""
 
 from datetime import timedelta
+from importlib.resources import files
 import json
 import os
 from pathlib import Path
 import re
 import stat
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
 from .daemon.delivery import atomic_private_text
+from .ops.dsh import require_version, run_dsh, valid_session_id
+from .paths import read_secret
+from .quota.deepseek import read_dsh_key
+from .quota.model import QuotaSourceError
 from .router.rules import RouteRulesError
+from .runner import CommandError, run_command
 from .strategy_config import LlmReviewSettings
 from .strategy_review_diff import PROMPT_VERSION, ReviewDiff, compact_json, guard_private_text
 from .timeutil import format_utc, utc_now
@@ -243,3 +250,95 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return {**record, 'status': 'failed', 'error_code': 'review_storage_error', 'result': None}
     return record
+
+
+def _credential():
+    name = 'DEEPSEEK_API_KEY'
+    if key := os.environ.get(name):
+        return key
+    try:
+        if key := read_secret(name, file_only=True):
+            return key
+    except (OSError, UnicodeError):
+        pass
+    try:
+        if key := read_dsh_key():
+            return key
+    except QuotaSourceError:
+        pass
+    raise ReviewError('review_credential_missing', attempted=False)
+
+
+class DshStrategyReviewer:
+    """Use a fresh isolated DSH home with a single narrowly scoped tool."""
+
+    name = 'dsh'
+
+    def __init__(self, root: Path, model: str, *, runner=run_command):
+        if model not in ('deepseek-flash', 'deepseek-v4-pro'):
+            raise ReviewError('review_provider_unavailable', attempted=False)
+        self.model = model
+        self.folder = Path(root).resolve() / 'strategy'
+        self.runner = runner
+
+    def probe(self) -> str:
+        self._turn({'schema': 'opena2a.strategy_diff.v1'}, timeout=15, probe=True)
+        return 'strategy_review_harness_verified'
+
+    def review(self, payload: dict, *, timeout: int, stop=None) -> dict:
+        return self._turn(payload, timeout=timeout, stop=stop)
+
+    def _turn(self, payload, *, timeout, stop=None, probe=False):
+        text = compact_json(payload)
+        if not probe:
+            try:
+                guard_private_text(text)
+                if len(text.encode()) > 12000:
+                    raise RouteRulesError('review_payload_rejected')
+            except RouteRulesError:
+                raise ReviewError('review_payload_rejected', attempted=False) from None
+        key = None if probe else _credential()
+        home = self.folder / 'review-dsh'
+        attempted = False
+        try:
+            private_directory(self.folder, create=True)
+            private_directory(home, create=True)
+            with TemporaryDirectory(prefix='turn-', dir=home) as name:
+                turn = Path(name)
+                env = {
+                    'PATH': os.environ.get('PATH', os.defpath), 'HOME': name, 'DSH_HOME': name,
+                    'DSH_TELEMETRY_MODE': 'OFF', 'OPENA2A_STRATEGY_REVIEW_TURN': name,
+                }
+                require_version(self.runner, env, stop=stop)
+                if probe:
+                    env['OPENA2A_STRATEGY_REVIEW_PROBE'] = '1'
+                else:
+                    env['DEEPSEEK_API_KEY'] = key
+                resources = files('opena2a').joinpath('data', 'strategy_review')
+                patch = resources.joinpath('patch.yml').read_text(encoding='utf-8')
+                atomic_private_text(turn / 'patch.yml', patch.replace('__STRATEGY_REVIEW_MODEL__', self.model))
+                atomic_private_text(turn / 'harness.mjs', resources.joinpath('harness.mjs').read_text(encoding='utf-8'))
+                atomic_private_text(turn / 'input.json', text)
+                argv = ['dsh', '--profile', 'headless', '--patch', str(turn / 'patch.yml'),
+                        '--json', 'opena2a-strategy-review']
+                attempted = not probe
+                run_dsh(self.runner, argv, env, timeout=timeout, max_bytes=1024 * 1024, stop=stop)
+                proof = _read_private(turn / 'session.json')
+                if (proof is None or proof.get('ready') is not True
+                        or not valid_session_id(proof.get('session_id'))):
+                    raise ReviewError('review_provider_unavailable', attempted=attempted)
+                if probe:
+                    return None
+                try:
+                    return validate_result(_read_private(turn / 'review.json'))
+                except (OSError, ValueError):
+                    raise ReviewError('review_invalid_output') from None
+        except CommandError as error:
+            if probe or not attempted or error.code == 'not_installed':
+                raise ReviewError('review_provider_unavailable', attempted=False) from None
+            code = 'review_timeout' if error.code == 'timeout' else 'review_provider_error'
+            raise ReviewError(code) from None
+        except ReviewError:
+            raise
+        except (OSError, ValueError):
+            raise ReviewError('review_provider_unavailable', attempted=attempted) from None
