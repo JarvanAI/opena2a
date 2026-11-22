@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -39,12 +40,13 @@ from ..store import open_db
 from ..timeutil import format_utc, utc_now
 from .delivery import FEISHU_FAILED, HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
 from .events import (
-    ACCOUNT_OPERATIONS, CONTINUATION_STATES, DetectionRules, _close, _open, detect_events, event_view, playbook_for,
-    prune_closed_events, valid_event_id,
+    ACCOUNT_OPERATIONS, CONTINUATION_STATES, DAEMON_CODE_STALE, DetectionRules, _close, _open, detect_events,
+    event_view, playbook_for, prune_closed_events, valid_event_id,
 )
 from .orca import ObservationCursor, RegistryConfig, _identifier, _key, observe_runtime, recipients_for
 
-_DATA = Path(__file__).resolve().parents[1] / 'data'
+_PACKAGE = Path(__file__).resolve().parents[1]
+_DATA = _PACKAGE / 'data'
 _NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}')
 _TOOL_VERSION = re.compile(r'(?:^|\s)[vV]?([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)')
 _TOOLS = ('agy', 'agy-auth', 'agyw', 'codex', 'codex-auth', 'grok', 'grok-switch', 'orca')
@@ -69,7 +71,7 @@ _DEGRADED = frozenset({
     'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
     'a2aops_invalid_intent', 'a2aops_no_result',
     'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified', FEISHU_FAILED,
-    'strategy_watch_failed', 'strategy_notice_failed',
+    'strategy_watch_failed', 'strategy_notice_failed', DAEMON_CODE_STALE,
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
@@ -273,6 +275,24 @@ def _read_json(path):
     if not isinstance(value, dict):
         raise ValueError('invalid_state')
     return value
+
+
+def _package_fingerprint():
+    digest = sha256()
+    for folder, directories, names in os.walk(_PACKAGE):
+        directories.sort()
+        relative = Path(folder).relative_to(_PACKAGE)
+        in_data = relative.parts[:1] == ('data',)
+        for name in sorted(names):
+            if not in_data and not name.endswith('.py'):
+                continue
+            try:
+                meta = (Path(folder) / name).stat()
+            except FileNotFoundError:  # A deployment can remove a file during the walk.
+                continue
+            if stat.S_ISREG(meta.st_mode):
+                digest.update(json.dumps((str(relative / name), meta.st_size, meta.st_mtime_ns)).encode())
+    return digest.hexdigest()
 
 
 def catalog_check(conn, secret, now, previous):
@@ -573,7 +593,7 @@ def run_cycle(
     for event in events:
         if stop is not None and stop.is_set():
             break
-        targets = recipients_for(event, snapshot, active_accounts=active)
+        targets = () if event.code == DAEMON_CODE_STALE else recipients_for(event, snapshot, active_accounts=active)
         result = advance_delivery(conn, event, targets, now=now, transport=transport, dry_run=dry_run,
                                   notify_only=True, disposition_recipients=_result_targets(conn, event, snapshot, targets))
         delivery.extend(result.codes)
@@ -686,6 +706,7 @@ def _health_payload(payload):
         'event_count': max(0, int(payload.get('event_count', 0))),
         'delivery': [code for code in payload.get('delivery', ()) if code in _DELIVERY_RESULT],
         'degraded': sorted({code for code in payload.get('degraded', ()) if code in _DEGRADED}),
+        **{key: format_utc(payload[key]) for key in ('code_loaded_at', 'code_changed_at') if key in payload},
     }
 
 
@@ -752,10 +773,15 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
             ops_harness = NativeDsh(root, stop=stop)
         registry = RegistryConfig(config.directory, config.environment, config.runtime_id, _service_secret(root),
                                   config.recipients)
-        state = {'mode': mode, 'degraded': list(initial_codes)}
+        loaded_fingerprint = _package_fingerprint()
+        state = {'mode': mode, 'degraded': list(initial_codes), 'code_loaded_at': format_utc(clock())}
+        code_key = _key(registry.secret, 'daemon-code')
+        code_alert_opened = False
         summary_channel = HumanChannel(root, mode=config.human_channel or 'file', transport=config.transport,
                                        runner=managed)
         if not dry_run:
+            with conn:
+                _close(conn, 'local', code_key, DAEMON_CODE_STALE, state['code_loaded_at'], 'daemon_reloaded')
             for event_id, operation, decision in config.account_authorizations:
                 if record_account_authorization(conn, event_id, operation, decision, clock()) == 'approval_invalid':
                     initial_codes = (*initial_codes, 'playbook_review_required')
@@ -798,6 +824,16 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                     try:
                         now = format_utc(clock())
                         state['last_iteration_at'] = now
+                        if _package_fingerprint() != loaded_fingerprint:
+                            state.setdefault('code_changed_at', now)
+                        if 'code_changed_at' in state:
+                            codes.add(DAEMON_CODE_STALE)
+                            state['degraded'] = sorted({*state['degraded'], DAEMON_CODE_STALE})
+                            if not dry_run and not code_alert_opened:
+                                with conn:
+                                    _open(conn, DAEMON_CODE_STALE, 'local', code_key, 'package_code_changed',
+                                          now, severity='human')
+                                code_alert_opened = True
                         if future is not None and future.done():
                             try:
                                 batch_result = future.result()

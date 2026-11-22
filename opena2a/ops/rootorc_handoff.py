@@ -13,7 +13,7 @@ from ..catalog.build import build_catalog, load_mapping
 from ..catalog.labels import load_labels
 from ..catalog.tiers import load_tier_rules
 from ..daemon.delivery import ready_screen
-from ..daemon.events import _close, _open
+from ..daemon.events import BACKUP_REVIEW_CODE, _close, _open, _stored_session_ref
 from ..daemon.orca import _activity, _identifier, _key, _object, _paged_workers, _runs, _same_endpoint
 from ..paths import config_dir
 from ..quota.accounts import AccountError, is_agyw_profile, load_accounts
@@ -45,6 +45,8 @@ THRESHOLD = 'rootorc_backup_threshold'
 READY = 'rootorc_backup_ready'
 REVIEW = 'rootorc_backup_review'
 _BACKUP_EVENTS = (STALE, THRESHOLD, READY, REVIEW)
+_REVIEW_ERRORS = (PlanError, RelocateError, CoordinationError, CommandError, SwitchError,
+                  AccountError, LaunchError, QuotaSourceError)
 _TRANSFER_ERRORS = (CommandError, CoordinationError, PlanError, RelocateError, SwitchError,
                     AccountError, OSError, ValueError, TypeError, KeyError, QuotaSourceError)
 _RESERVED = frozenset({'launch_pending', 'launched', 'handoff_ready', 'transfer_pending'})
@@ -630,6 +632,7 @@ def start_backup(store, plan_id, host, route):
         prepared = host.prepare_launch(record['spec'], plan_id, route, operation_id)
         store.require(record)
         record.update(route=route, phase='launch_pending', launch_operation=operation_id)
+        record.pop('last_review', None)
         store.save(record)
         record.update(host.launch_backup(record['spec'], plan_id, prepared), phase='launched')
         store.save(record)
@@ -659,9 +662,41 @@ def _active_plan(record, now):
             and utc_now(now) < utc_now(record['expires_at']))
 
 
-def _source_key(snapshot, spec):
-    return _key(snapshot.registry_config.secret, snapshot.runtime_id,
-                'terminal', spec['handle'], spec['incarnation'])
+def _source_key(secret, spec):
+    return _key(secret, spec['runtime'], 'terminal', spec['handle'], spec['incarnation'])
+
+
+def open_backup_events(conn, secret, spec):
+    if conn.execute('PRAGMA user_version').fetchone()[0] < 11:
+        return []
+    source = _source_key(secret, spec)
+    runtime = _key(secret, spec['runtime'], 'runtime')
+    codes = set()
+    for row in conn.execute("""
+        SELECT e.code, e.scope_key, h.session_ref FROM daemon_events AS e
+        LEFT JOIN daemon_session_health AS h ON e.scope_key = h.scope_key
+        WHERE e.scope = 'session' AND e.code IN (?, ?, ?, ?)
+            AND e.closed_at IS NULL AND e.resolved_at IS NULL
+            AND (e.scope_key = ? OR h.runtime_key = ?)
+    """, (*_BACKUP_EVENTS, source, runtime)):
+        if row['scope_key'] == source:
+            codes.add(row['code'])
+            continue
+        ref = _stored_session_ref(row)
+        dispatch = ref.get('dispatch_id')
+        if (dispatch and spec.get('run') and ref.get('terminal_handle') == spec['handle']
+                and row['scope_key'] == _key(secret, spec['runtime'], 'dispatch', spec['run'],
+                                             dispatch, spec['incarnation'])):
+            codes.add(row['code'])
+    return sorted(codes)
+
+
+def _review_code(error):
+    code = getattr(error, 'code', None) if isinstance(error, _REVIEW_ERRORS) else None
+    if isinstance(code, str) and BACKUP_REVIEW_CODE.fullmatch(code):
+        return code
+    name = re.sub(r'([A-Z])([A-Z][a-z])', r'\1_\2', type(error).__name__)
+    return re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name).lower()
 
 
 def _backup_event(conn, snapshot, session_key, handle, code, evidence, now, condition):
@@ -692,10 +727,10 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
         return
     local = [record for record in records if record['spec']['runtime'] == snapshot.runtime_id]
     active = [record for record in local if _active_plan(record, now)]
-    live_keys = {_source_key(snapshot, record['spec']) for record in active}
+    live_keys = {_source_key(configured.secret, record['spec']) for record in active}
     for record in local:
         spec = record['spec']
-        key = _source_key(snapshot, spec)
+        key = _source_key(configured.secret, spec)
         if key not in live_keys:
             for code in _BACKUP_EVENTS:
                 _backup_event(conn, snapshot, key, spec['handle'], code, '', now, False)
@@ -712,23 +747,41 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
         session = next((item for item in snapshot.sessions if item.owner == owner and item.agent == 'claude'
                         and item.session_ref.get('terminal_handle') == spec['handle']), None)
         if session is None:
-            _backup_event(conn, snapshot, _source_key(snapshot, spec), spec['handle'], READY, '', now, False)
+            _backup_event(conn, snapshot, _source_key(configured.secret, spec), spec['handle'], READY, '', now, False)
             continue
 
         def event(code, evidence, condition):
             _backup_event(conn, snapshot, session.key, spec['handle'], code, evidence, now, condition)
+
+        def review(reason):
+            event(REVIEW, f'backup_needs_review:{reason}', True)
+            if not pending_threshold:
+                return
+            try:
+                with store.locked(plan_id) as current:
+                    store.require(current)
+                    if current['phase'] != 'planned':
+                        return
+                    previous = current.get('last_review') or {}
+                    if previous.get('code') != reason or previous.get('at', '')[:10] != now[:10]:
+                        current['last_review'] = {'code': reason, 'at': now}
+                        store.save(current)
+            except (LockBusy, PlanError, OSError):
+                pass
 
         attributed = len(claude_accounts) == 1 and claude_accounts[0].id == spec['account']
         state = quota_threshold(rows, spec['account'], now, quota_rules.age_minutes('orca')) if attributed else 'unverified'
         event(STALE, 'claude_quota_unusable' if attributed else 'claude_quota_unattributed',
               state in ('stale', 'unverified'))
         pending_threshold = state in ('threshold', 'exhausted') and record['phase'] == 'planned'
-        event(THRESHOLD, 'claude_threshold', pending_threshold and not record['approval'])
+        if not pending_threshold or not record['approval']:
+            event(THRESHOLD, 'claude_threshold', pending_threshold)
         if not record['approval']:
             continue
         if not pending_threshold and record['phase'] not in ('launch_pending', 'launched', 'handoff_ready'):
             continue
         host = None
+        threshold_verified = False
         try:
             host = RootorcHost(runner=runner)
             host.runtime = snapshot.runtime_id
@@ -744,31 +797,36 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
                     live = host.verify_claude(spec, claude_accounts, now, quota_rules.age_minutes('orca'))
                     if live not in ('threshold', 'exhausted'):
                         event(STALE, 'claude_quota_unusable', live == 'stale')
-                        event(REVIEW, 'backup_needs_review', False)
+                        event(THRESHOLD, '', False)
+                        event(REVIEW, '', False)
                         continue
                     event(THRESHOLD, 'claude_threshold', True)
+                    threshold_verified = True
                     if live == 'exhausted':
                         with store.locked(plan_id) as updated:
                             store.require(updated)
-                            updated['takeover_due'] = True
-                            store.save(updated)
+                            if not updated.get('takeover_due'):
+                                updated['takeover_due'] = True
+                                store.save(updated)
                     # Rebuild from the current labels and account configuration, preserving the
                     # approved candidate order. A paused route can fall through to an approved one.
                     current_accounts = load_accounts(host.account_path)
                     available = catalog_routes(conn, current_accounts, now)
                     route = select_route(conn, current, tuple(store.records()), rows, current_accounts,
                                          quota_rules, now, eligible_routes=available)
-                    if route is not None:
+                    if route is None:
+                        review('no_eligible_route')
+                    else:
                         start_backup(store, plan_id, host, route)
-                        event(THRESHOLD, 'claude_threshold', False)
-                    event(REVIEW, 'backup_needs_review', route is None)
+                        event(THRESHOLD, '', False)
+                        event(REVIEW, '', False)
                 continue
             if record['phase'] == 'launch_pending':
                 record = _recover_launch(store, plan_id, host)
                 if record['phase'] == 'launch_pending':
                     if state == 'exhausted':
                         notify_backup(store, plan_id, host)
-                    event(REVIEW, 'backup_needs_review', True)
+                    review('backup_launch_unknown')
                     continue
             endpoint = host.ready_backup(record)
             with store.locked(plan_id) as updated:
@@ -778,14 +836,15 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
                     store.save(updated)
                 record = updated
             event(READY, 'backup_handoff_ready', record['phase'] == 'handoff_ready')
-            event(REVIEW, 'backup_needs_review', False)
+            event(REVIEW, '', False)
             if state == 'exhausted' and not record.get('activation_notice'):
                 notify_backup(store, plan_id, host)
         except LockBusy:
             continue
-        except (PlanError, RelocateError, CoordinationError, CommandError, SwitchError, AccountError,
-                LaunchError, OSError, QuotaSourceError, ValueError, KeyError, TypeError):
-            event(REVIEW, 'backup_needs_review', True)
+        except (*_REVIEW_ERRORS, OSError, ValueError, KeyError, TypeError) as error:
+            if pending_threshold and not threshold_verified:
+                event(THRESHOLD, '', False)
+            review(_review_code(error))
             if not pending_threshold:
                 event(READY, 'backup_handoff_ready', False)
                 if state == 'exhausted' and host is not None:

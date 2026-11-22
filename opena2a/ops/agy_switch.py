@@ -15,6 +15,10 @@ from .agy_switch_watch import CredentialWatch
 class SwitchError(ValueError):
     """A fixed, public diagnostic for a blocked transition."""
 
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
 
 @dataclass(frozen=True, repr=False)
 class Pane:
