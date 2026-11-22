@@ -166,6 +166,8 @@ The [opena2a-web.service](opena2a/data/systemd/opena2a-web.service) user unit se
 
 The quota page groups accounts by provider. Set optional display names in the private `~/.config/opena2a/account-labels.toml` file (mode `0600`), for example `"<codex-plus>" = "fixture@example.com"` under `[labels]`. Anyone with access to the Web UI can also read those names through its quota API. The CLI and collector continue to use stable account IDs.
 
+Each quota window shows its latest usage, projected exhaustion or remaining quota at reset, and recent usage history when available. The page summarizes pools at risk of running out before reset and pools already exhausted. The compact CLI table (`opena2a quota show --compact`) includes an `exhaustion` column. Each `GET /api/quota` row includes up to 60 recent `[observed_at, used_percent]` points in chronological order from the forecast lookback window.
+
 ---
 
 ## Platform Support

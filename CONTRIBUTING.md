@@ -92,6 +92,12 @@ python3 tests/check_demo_browser.py
 
 These checks require the shared Windows Agent Edge bridge and `remote-browser`; they are separate from portable CI. The demo check returns exit code 2 and records `not-executed` when the bridge is unavailable. It captures only its own tab, uses synthetic data, and never accesses a real AO registry.
 
+The quota browser check uses a local Playwright installation with Chromium and a synthetic API fixture. Pass a directory as the first argument to save screenshots.
+
+```bash
+node tests/check_quota_browser.cjs
+```
+
 ---
 
 ## Platform Scope

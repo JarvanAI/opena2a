@@ -69,7 +69,7 @@ def _read_quota():
     from .timeutil import utc_now
 
     with closing(open_db_readonly()) as conn:
-        snapshot = read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
+        snapshot = read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now(), include_history=True)
     try:
         with (config_dir() / 'account-labels.toml').open('rb') as stream:
             labels = tomllib.load(stream).get('labels')
