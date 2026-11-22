@@ -44,7 +44,7 @@ file = "P-agy-global-switch.md"
 [playbooks.versions]
 agy-auth = { min = "0.5.0", max = "0.5.0" }
 agyw = { min = "0.3.0", max = "0.3.0" }
-agy = { min = "1.5.13", max = "1.5.13" }
+agy = { min = "1.5.13", max = "1.5.14" }
 orca = { min = "1.4.263", max = "1.4.263" }
 
 [[playbooks]]

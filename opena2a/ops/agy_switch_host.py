@@ -9,8 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
+import shutil
+import signal
 import sqlite3
+import time
 from typing import NamedTuple
 from uuid import UUID
 
@@ -28,19 +32,24 @@ from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, C
 from ..store import open_db_readonly
 from ..timeutil import format_utc
 from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
-from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg
+from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg, restore_argv
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
 
 _FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
-_AGY_COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
+_AGY_VERSIONS = ('1.5.13', '1.5.14')
+_ORCA_VERSION = '1.4.263'
+_COMPOSER_VERSIONS = tuple((version, _ORCA_VERSION) for version in _AGY_VERSIONS)
 _AGY_RULE = re.compile(r'─+')
 _MENU_NAVIGATION = ('↑/↓', '←/→')
 _AGY_DISCLOSURE = re.compile(r'^▸\s+(?:Thought\b|.*\s+\(ctrl\+o to expand\)$)')
 _PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
                              r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
 _PROXY_INPUT = 'terminal.send-approval-guard.v1'
+_RESUME = re.compile(r'agy --conversation=([^\s]+)')
+_SHELL_PROMPT = re.compile(r'.*[$#%>❯](?: {2,}[✓✗✘])? *')
+_EXIT_TIMEOUT = 10
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,26 @@ def read_process(path):
     pid, _, name = lead.partition(' (')
     fields = rest.split()
     return Process(int(pid), *(int(value) for value in fields[1:6]), int(fields[19]), name)
+
+
+def _process_argv(path):
+    return tuple(os.fsdecode(part) for part in (path / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0'))
+
+
+def _open_pidfd(pid):
+    if hasattr(os, 'pidfd_open'):
+        return os.pidfd_open(pid)
+    # Some Python distributions omit the binding even on Linux with pidfd support.
+    import ctypes
+
+    opener = ctypes.CDLL(None, use_errno=True).pidfd_open
+    opener.argtypes = (ctypes.c_int, ctypes.c_uint)
+    opener.restype = ctypes.c_int
+    fd = opener(pid, 0)
+    if fd < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return fd
 
 
 def process_chain(process, processes):
@@ -187,11 +216,34 @@ class ComposerFrame(NamedTuple):
     top: int | None = None
 
 
+class InputProbe(NamedTuple):
+    state: str
+    draft: str | None
+    reason: str
+    cursor: int | None = None
+
+
+class ExitShell(NamedTuple):
+    conversation: str
+    output_revision: str | int | None
+    cursor: int
+
+
+def _cursor(value):
+    if isinstance(value, str) and re.fullmatch(r'[0-9]{1,20}', value):
+        return int(value)
+    return None
+
+
+def _screen_bound(screen, pane):
+    return (screen.get('handle') == pane.handle and screen.get('status') == 'running'
+            and screen.get('incarnationId', pane.incarnation) == pane.incarnation)
+
+
 def composer_state(screen, pane, versions):
     unknown = ComposerFrame('input_unknown')
-    if (versions != _AGY_COMPOSER_VERSIONS or screen.get('handle') != pane.handle
-            or screen.get('source') != 'screen' or screen.get('status') != 'running'
-            or screen.get('incarnationId', pane.incarnation) != pane.incarnation):
+    if (versions not in _COMPOSER_VERSIONS
+            or screen.get('source') != 'screen' or not _screen_bound(screen, pane)):
         return unknown
     lines, rows = screen.get('tail'), screen.get('tailRows')
     if (not isinstance(lines, list) or not 4 <= len(lines) <= 80
@@ -217,8 +269,9 @@ def composer_state(screen, pane, versions):
     for i in range(top + 1, bottom):
         line = lines[i] + ' ' * rows[i]['trailingSpaces']
         prefix = '> ' if i == top + 1 else '  '
-        if i == top + 1 and i + 1 == bottom and line == '>':
-            break
+        if i == top + 1 and line == '>':
+            fragments.append('')
+            continue
         if not line.startswith(prefix):
             return unknown
         # Orca copies xterm's isWrapped onto the continuation row.
@@ -265,6 +318,7 @@ class LocalHost:
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
         self.agy_versions = {}
+        self.exit_shells = {}
         self.routing = AgyRouting(self.account_path, runner=self.accounts.tool)
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
@@ -349,7 +403,7 @@ class LocalHost:
         result = {}
         for item in (self.proc / str(process.pid) / 'environ').read_bytes().split(b'\0'):
             key, _, value = item.partition(b'=')
-            if key in (b'HOME', b'ORCA_TERMINAL_HANDLE', b'ORCA_PANE_KEY', b'ORCA_AGENT_PANE'):
+            if key in (b'HOME', b'PATH', b'ORCA_TERMINAL_HANDLE', b'ORCA_PANE_KEY', b'ORCA_AGENT_PANE'):
                 result[key.decode()] = os.fsdecode(value)
         return result
 
@@ -415,6 +469,7 @@ class LocalHost:
         processes = self.processes()
         panes = []
         unmanaged = set()
+        updaters = []
         for process in sorted(processes.values(), key=lambda value: value.pid):
             if process.name != 'agy':
                 continue
@@ -431,6 +486,12 @@ class LocalHost:
                         codes.add('account_home_unknown')
                     continue
                 if home == 'isolated' and (scope == 'default-home' or account == target):
+                    continue
+                path = self.proc / str(process.pid)
+                parent = processes.get(process.parent)
+                if (not process.tty and parent is not None and parent.name == 'agy'
+                        and _process_argv(path)[1:2] == ('--bg-updater',) and read_process(path) == process):
+                    updaters.append((process, parent.key, home))
                     continue
                 if operator_proxy and home == 'default':
                     bound = self._pane_binding(process.pid, processes, terminals)
@@ -460,8 +521,7 @@ class LocalHost:
                     else:
                         codes.add('account_home_unknown')
                     continue
-                path = self.proc / str(process.pid)
-                argv = tuple(os.fsdecode(part) for part in (path / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0'))
+                argv = _process_argv(path)
                 cwd = os.readlink(path / 'cwd')
                 if read_process(path) != process:
                     if operator_proxy and home == 'default':
@@ -516,6 +576,13 @@ class LocalHost:
                         codes.add('orca_process_unbound')
             if operator_proxy:
                 panes = [pane for pane in panes if pane.handle not in duplicates]
+        matched = {pane.process for pane in panes}
+        for updater, parent, home in updaters:
+            if parent not in matched:
+                if operator_proxy and home == 'default':
+                    unmanaged.add(updater.key)
+                else:
+                    codes.add('orca_process_unbound')
         if revision != sha256(self.account_path.read_bytes()).hexdigest():
             codes.add('accounts_changed')
         return Census(reader.runtime_id, revision, tuple(panes), tuple(sorted(codes)), len(unmanaged))
@@ -655,22 +722,27 @@ class LocalHost:
 
     def _agy_version(self, pane):
         proc = self.proc / str(pane.process[0])
-        executable = proc / 'exe'
         try:
             if read_process(proc).key != pane.process:
                 return None
-            stat = executable.stat()
-            key = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-            if key not in self.agy_versions:
-                version = self.accounts.tool([str(executable), '--version'], timeout=5).strip()
-                current = executable.stat()
-                if (read_process(proc).key != pane.process or not os.path.samestat(stat, current)
-                        or (current.st_size, current.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns)):
-                    return None
-                self.agy_versions[key] = version
-            return self.agy_versions[key]
+            version, _ = self._binary_version(proc / 'exe')
+            return version if read_process(proc).key == pane.process else None
         except (CommandError, OSError, SwitchError, ValueError):
             return None
+
+    @staticmethod
+    def _binary_key(executable):
+        stat = executable.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def _binary_version(self, executable):
+        key = self._binary_key(executable)
+        if key not in self.agy_versions:
+            version = self.accounts.tool([str(executable), '--version'], timeout=5).strip()
+            if self._binary_key(executable) != key:
+                raise SwitchError('agy_binary_changed')
+            self.agy_versions[key] = version
+        return self.agy_versions[key], key
 
     def _composer(self, reader, pane, screen):
         # Orca 1.4.263 omits the screen incarnation. Callers bracket any
@@ -681,7 +753,7 @@ class LocalHost:
             return ComposerFrame('waiting_confirmation', top=frame.top)
         return frame
 
-    def _proxy_input(self, reader, pane, *, expected=None, restored=False):
+    def _proxy_input(self, reader, pane, *, expected=None, restored=False, attested=False):
         foreground = True
         try:
             endpoint, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
@@ -693,73 +765,73 @@ class LocalHost:
             endpoint, _, processes = self._bound_terminal(reader, pane)
         process = processes.get(pane.process[0])
         if process is None or process.key != pane.process or endpoint.agent != 'antigravity':
-            return 'waiting_idle', None, 'process_binding'
+            return InputProbe('waiting_idle', None, 'process_binding')
         screen = self._read_screen(reader, pane)
         frame = self._composer(reader, pane, screen)
         state, draft = frame.state, frame.draft
         if state == 'menu_open' or state == 'folded_paste' and not restored:
-            return state, None, state
+            return InputProbe(state, None, state)
         if endpoint.waiting is True:
-            return 'waiting_confirmation', None, 'endpoint_waiting'
+            return InputProbe('waiting_confirmation', None, 'endpoint_waiting')
         if state == 'waiting_confirmation':
-            return state, None, 'confirmation_marker'
+            return InputProbe(state, None, 'confirmation_marker')
         if state == 'input_unknown':
-            return 'waiting_idle', None, state
+            return InputProbe('waiting_idle', None, state)
         if not foreground:
-            return 'waiting_idle', None, 'not_foreground'
-        if not pane.proxy_idle_candidate:
-            return 'waiting_idle', None, 'agent_state'
+            return InputProbe('waiting_idle', None, 'not_foreground')
+        if not (pane.proxy_idle_candidate or attested and pane.state == 'observe'):
+            return InputProbe('waiting_idle', None, 'agent_state')
         if endpoint.waiting is not False:
-            return 'waiting_idle', None, 'endpoint_waiting'
+            return InputProbe('waiting_idle', None, 'endpoint_waiting')
         if not endpoint.writable:
-            return 'waiting_idle', None, 'endpoint_unwritable'
+            return InputProbe('waiting_idle', None, 'endpoint_unwritable')
         if _PROXY_INPUT not in reader.capabilities:
-            return 'waiting_idle', None, 'capability_missing'
+            return InputProbe('waiting_idle', None, 'capability_missing')
         if any(child.parent == process.pid for child in processes.values()):
-            return 'waiting_idle', None, 'child_process'
+            return InputProbe('waiting_idle', None, 'child_process')
         if _proxy_activity(screen, frame.top):
-            return 'waiting_idle', None, 'activity_marker'
+            return InputProbe('waiting_idle', None, 'activity_marker')
         # Orca can omit a live agy pane from agent list. Require a known
         # output timestamp to corroborate the pinned composer in that case.
         if pane.agent_unprojected and endpoint.last_output_at is None:
-            return 'waiting_idle', None, 'output_unavailable'
+            return InputProbe('waiting_idle', None, 'output_unavailable')
         # An expected folded paste is accepted only for the current composer
         # and with the same line count as the bracketed paste.
         fold = _FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
         matching_fold = (restored and fold and expected is not None and '\n' in expected
                          and int(fold[1]) in (expected.count('\n'), expected.count('\n') + 1))
         if expected is not None and draft != expected and not matching_fold:
-            return 'waiting_idle', None, 'draft_mismatch'
+            return InputProbe('waiting_idle', None, 'draft_mismatch')
         if not matching_fold and state not in ('empty', 'draft'):
-            return 'waiting_idle', None, 'input_unknown'
+            return InputProbe('waiting_idle', None, 'input_unknown')
         current, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
         if not _same_endpoint(endpoint, current):
-            return 'waiting_idle', None, 'endpoint_changed'
+            return InputProbe('waiting_idle', None, 'endpoint_changed')
         if current.waiting is not False:
-            return 'waiting_idle', None, 'endpoint_waiting'
+            return InputProbe('waiting_idle', None, 'endpoint_waiting')
         if not current.writable:
-            return 'waiting_idle', None, 'endpoint_unwritable'
-        if current.last_output_at != endpoint.last_output_at:
-            return 'waiting_idle', None, 'output_changed'
+            return InputProbe('waiting_idle', None, 'endpoint_unwritable')
+        if current.output_revision != endpoint.output_revision:
+            return InputProbe('waiting_idle', None, 'output_changed')
         if processes.get(process.pid) != process:
-            return 'waiting_idle', None, 'process_changed'
+            return InputProbe('waiting_idle', None, 'process_changed')
         if any(child.parent == process.pid for child in processes.values()):
-            return 'waiting_idle', None, 'child_process'
+            return InputProbe('waiting_idle', None, 'child_process')
         reason = 'idle_without_agent_state' if pane.agent_unprojected else 'idle'
-        return 'idle', draft, reason
+        return InputProbe('idle', draft, reason, _cursor(screen.get('latestCursor')))
 
     def proxy_idle(self, pane):
         try:
             reader = self.reader()
-            state, draft, reason = self._proxy_input(reader, pane)
-            if state == 'idle' and draft:
-                if not draft_fits(draft):
+            probe = self._proxy_input(reader, pane)
+            if probe.state == 'idle' and probe.draft:
+                if not draft_fits(probe.draft):
                     return ProxyCheck('draft_unreadable', 'draft_unreadable')
                 try:
                     draft_cli(reader)
                 except SwitchError as error:
                     return ProxyCheck(str(error), str(error))
-            return ProxyCheck(state, reason)
+            return ProxyCheck(probe.state, probe.reason)
         except SwitchError as error:
             reason = {'waiting_idle': 'not_foreground', 'orca_endpoint_changed': 'endpoint_changed'}.get(
                 str(error), 'probe_unavailable')
@@ -767,76 +839,103 @@ class LocalHost:
         except (CommandError, OSError, UnicodeError):
             return ProxyCheck('waiting_idle', 'probe_unavailable')
 
-    def exit(self, pane, nonce, *, operator_proxy=False, remember=None):
-        if operator_proxy:
-            reader = self.reader()
-            state, draft, _ = self._proxy_input(reader, pane)
-            if state != 'idle':
-                return state
-            if draft:
-                if not draft_fits(draft) or remember is None:
-                    return 'draft_unreadable'
-                try:
-                    draft_cli(reader)
-                except SwitchError as error:
-                    return str(error)
-                state, _, _ = self._proxy_input(reader, pane, expected=draft)
-                if state != 'idle':
-                    return state
-                remember(clean_draft(draft))
-            try:
-                # Raw sends have no idempotent retry on this Orca version.
-                if draft:
-                    cleared = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
-                                                   '--text', '\x1b').get('send'))
-                    if (cleared.get('accepted') is not True
-                            or self._proxy_input(reader, pane, expected='')[0] != 'idle'):
-                        return 'exit_unknown'
-                typed = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
-                                             '--text', '/exit').get('send'))
-                if (typed.get('accepted') is not True
-                        or self._proxy_input(reader, pane, expected='/exit')[0] != 'idle'):
-                    return 'exit_unknown'
-                sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
-                                            '--enter').get('send'))
-            except (CommandError, OSError, SwitchError):
-                return 'exit_unknown'
-            return 'exit_sent' if sent.get('accepted') is True else 'exit_unknown'
-        reader = self.reader()
-        endpoint, shell, processes = self._bound_terminal(reader, pane)
-        process = processes.get(pane.process[0])
-        if (process is None or process.key != pane.process or shell.foreground != process.group
-                or endpoint.agent != 'antigravity' or not endpoint.writable):
-            return 'exit_unverified'
-        if endpoint.waiting is not False or 'terminal.prompt-delivery.v1' not in reader.capabilities:
+    @staticmethod
+    def _exit_shell_key(pane):
+        return pane.handle, pane.incarnation, pane.shell
+
+    def _verify_signal_exit(self, reader, pane, cursor, deadline):
+        expected = conversation_arg(restore_argv(pane))
+        exited = False
+        while time.monotonic() < deadline:
+            first, shell, processes = self._bound_terminal(reader, pane)
+            exited = not _process_present(processes, pane.process)
+            if exited and shell.foreground == shell.group:
+                output = _object(reader.query('terminal', 'read', '--terminal', pane.handle,
+                                              '--cursor', str(cursor), '--limit', '80').get('terminal'))
+                oldest = _cursor(output.get('oldestCursor'))
+                latest = _cursor(output.get('latestCursor'))
+                lines = output.get('tail')
+                if (not _screen_bound(output, pane) or output.get('source') != 'stream'
+                        or output.get('truncated') is not False or output.get('limited') is not False
+                        or oldest is None or latest is None or not oldest <= cursor <= latest
+                        or _cursor(output.get('nextCursor')) != latest
+                        or not isinstance(lines, list) or any(not isinstance(line, str) for line in lines)):
+                    return 'exit_review'
+                current, shell, processes = self._bound_terminal(reader, pane)
+                if (not _same_endpoint(first, current) or _process_present(processes, pane.process)
+                        or shell.foreground != shell.group):
+                    return 'exit_review'
+                if time.monotonic() >= deadline:
+                    break
+                if latest > cursor and current.output_revision == first.output_revision:
+                    hints = [hit[1] for line in lines if (hit := _RESUME.fullmatch(line.strip()))]
+                    if hints != [expected]:
+                        return 'exit_review'
+                    self.exit_shells[self._exit_shell_key(pane)] = ExitShell(
+                        expected, current.output_revision, latest)
+                    return 'exit_sent'
+            time.sleep(0.1)
+        return 'exit_review' if exited else 'exit_unknown'
+
+    def exit(self, pane, *, remember=None, attested=False):
+        if pane.home != 'default':
             return 'operator_exit'
-        screen = self._read_screen(reader, pane)
-        input_status = self._composer(reader, pane, screen).state
-        if input_status != 'empty':
-            return input_status
-        current, current_shell, now = self._bound_terminal(reader, pane)
-        if (not _same_endpoint(endpoint, current) or current.waiting is not False
-                or current.last_output_at != endpoint.last_output_at or not current.writable
-                or current_shell.foreground != process.group or now.get(process.pid) != process):
+        reader = self.reader()
+        probe = self._proxy_input(reader, pane, attested=attested)
+        if probe.state != 'idle':
+            return probe.state
+        if probe.cursor is None:
+            return 'exit_unverified'
+        restore_argv(pane)
+        if probe.draft:
+            if remember is None or not draft_fits(probe.draft):
+                return 'draft_unreadable'
+            try:
+                draft_cli(reader)
+            except SwitchError as error:
+                return str(error)
+            probe = self._proxy_input(reader, pane, expected=probe.draft, attested=attested)
+            if probe.state != 'idle':
+                return probe.state
+            if probe.cursor is None:
+                return 'exit_unverified'
+        try:
+            fd = _open_pidfd(pane.process[0])
+        except (OSError, AttributeError, OverflowError):
             return 'exit_unverified'
         try:
-            result = _object(reader.query(
-                'terminal', 'send', '--terminal', pane.handle, '--text', '/exit', '--enter',
-                '--retry-request', nonce).get('send'))
-        except CommandError as error:
-            return 'exit_banner_review' if error.code == 'agent_prompt_blocked' else 'exit_unknown'
-        prompt = result.get('prompt')
-        if (result.get('accepted') is True and isinstance(prompt, dict)
-                and prompt.get('provider') != 'old-host' and prompt.get('processIncarnation') == pane.incarnation):
-            return 'exit_sent'
-        return 'exit_unknown'
+            proc = self.proc / str(pane.process[0])
+            try:
+                process = read_process(proc)
+                if process.key != pane.process or process.name != 'agy' or process.foreground != process.group:
+                    return 'exit_unverified'
+            except (OSError, ValueError):
+                return 'exit_unverified'
+            if probe.draft:
+                remember(clean_draft(probe.draft))
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            self.exit_shells.pop(self._exit_shell_key(pane), None)
+            deadline = time.monotonic() + _EXIT_TIMEOUT
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                if not poller.poll(max(0, int((deadline - time.monotonic()) * 1000))):
+                    return 'exit_unknown'
+            except (OSError, AttributeError):
+                return 'exit_unknown'
+            try:
+                return self._verify_signal_exit(reader, pane, probe.cursor, deadline)
+            except (CommandError, OSError, SwitchError):
+                return 'exit_review'
+        finally:
+            os.close(fd)
 
     def restore_draft(self, pane, draft, *, send):
         try:
             reader = self.reader()
             if send and draft:
                 transport = draft_cli(reader)
-                if self._proxy_input(reader, pane, expected='')[0] != 'idle':
+                if self._proxy_input(reader, pane, expected='').state != 'idle':
                     return 'draft_restore_review'
                 # Always verify; a transport failure may still have delivered the paste.
                 send_draft(reader, pane, draft, transport)
@@ -844,35 +943,86 @@ class LocalHost:
             key = listed.get('worktreeId'), f"{listed.get('tabId')}:{listed.get('leafId')}"
             states = self._agent_states(reader)
             if states.get(key) == 'idle' or (pane.agent_unprojected and key not in states):
-                state, _, _ = self._proxy_input(reader, pane, expected=draft, restored=True)
+                state = self._proxy_input(reader, pane, expected=draft, restored=True).state
                 if state == 'idle':
                     return 'draft_restored'
         except (CommandError, OSError, StopIteration, SwitchError, UnicodeError):
             pass
         return 'draft_restore_review'
 
-    def restore(self, pane, argv, nonce):
-        reader = self.reader()
-        endpoint, shell, processes = self._bound_terminal(reader, pane)
-        if _process_present(processes, pane.process) or shell.foreground != shell.group or not endpoint.writable:
-            return 'restore_unverified'
+    def _restore_launcher(self, shell):
+        path = self.environment(shell).get('PATH')
+        if path is None:
+            return None
+        cwd = (self.proc / str(shell.pid) / 'cwd').resolve(strict=True)
+        search = os.pathsep.join(str(cwd / entry) for entry in path.split(os.pathsep))
+        launcher = shutil.which('agy', path=search)
+        if launcher is None or not launcher.isprintable():
+            return None
+        version, key = self._binary_version(Path(launcher))
+        return (launcher, key) if version in _AGY_VERSIONS else None
+
+    @staticmethod
+    def _shell_ready(pane, endpoint, shell, processes):
+        return (shell.foreground == shell.group and endpoint.writable and endpoint.waiting is False
+                and endpoint.agent in (None, 'shell') and not _process_present(processes, pane.process)
+                and not any(child.parent == shell.pid for child in processes.values()))
+
+    def _restore_prompt(self, reader, pane, proof):
         screen = self._read_screen(reader, pane)
-        # A registered shell prompt with an explicitly empty input is needed for
-        # unattended input. Older Orca renderers leave this for the operator.
-        if (screen.get('handle') != pane.handle or screen.get('source') != 'screen'
-                or screen.get('truncated') is not False or screen.get('draft') != ''
-                or screen.get('status') != 'running' or screen.get('limited') is True
-                or endpoint.waiting is not False):
-            return 'operator_restore'
-        current, fresh_shell, current_processes = self._bound_terminal(reader, pane)
-        if (current.last_output_at != endpoint.last_output_at or current.waiting is not False
-                or fresh_shell.foreground != shell.group or _process_present(current_processes, pane.process)):
-            return 'restore_unverified'
-        command = 'cd -- ' + shlex.quote(pane.cwd) + ' && ' + shlex.join(argv)
+        lines, rows = screen.get('tail'), screen.get('tailRows')
+        if (not _screen_bound(screen, pane) or screen.get('source') != 'screen'
+                or _cursor(screen.get('latestCursor')) != proof.cursor or not isinstance(lines, list)
+                or len(lines) < 2 or not all(isinstance(line, str) for line in lines[-2:])
+                or not isinstance(rows, list) or len(rows) != len(lines)
+                or not all(isinstance(row, dict) and row.get('wrapped') is False for row in rows[-2:])
+                or lines[-2].strip() != 'agy --conversation=' + proof.conversation
+                or not lines[-1].isprintable() or not _SHELL_PROMPT.fullmatch(lines[-1])):
+            return None
+        return lines[-1]
+
+    def restore(self, pane, argv, nonce):
         try:
+            reader = self.reader()
+            proof = self.exit_shells.get(self._exit_shell_key(pane))
+            if (proof is None or proof.output_revision is None or argv != restore_argv(pane)
+                    or conversation_arg(argv) != proof.conversation or reader.version != _ORCA_VERSION
+                    or _PROXY_INPUT not in reader.capabilities):
+                return 'restore_review'
+            first, shell, processes = self._bound_terminal(reader, pane)
+            if (not self._shell_ready(pane, first, shell, processes)
+                    or first.output_revision != proof.output_revision):
+                return 'restore_review'
+            launcher = self._restore_launcher(shell)
+            prompt = self._restore_prompt(reader, pane, proof)
+            current, shell, processes = self._bound_terminal(reader, pane)
+            if (launcher is None or prompt is None or not _same_endpoint(first, current)
+                    or not self._shell_ready(pane, current, shell, processes)
+                    or current.output_revision != proof.output_revision):
+                return 'restore_review'
+        except (CommandError, OSError, SwitchError):
+            return 'restore_review'
+
+        try:
+            cleared = _object(reader.query('terminal', 'send', '--terminal', pane.handle,
+                                           '--text', '\x15').get('send'))
+            if cleared.get('accepted') is not True:
+                return 'restore_unknown'
+            # Ctrl+U can redraw the existing prompt. Require the same
+            # visible prompt and stream cursor, with no intervening output.
+            current, shell, processes = self._bound_terminal(reader, pane)
+            if (not _same_endpoint(first, current) or not self._shell_ready(pane, current, shell, processes)
+                    or self._restore_prompt(reader, pane, proof) != prompt
+                    or self._restore_launcher(shell) != launcher):
+                return 'restore_review'
+            latest, shell, processes = self._bound_terminal(reader, pane)
+            if (not _same_endpoint(current, latest) or latest.output_revision != current.output_revision
+                    or not self._shell_ready(pane, latest, shell, processes)):
+                return 'restore_review'
+            command = 'cd -- ' + shlex.quote(pane.cwd) + ' && ' + shlex.join((launcher[0], *argv[1:]))
             sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle, '--text', command,
                                         '--enter', '--retry-request', nonce).get('send'))
-        except CommandError:
+        except (CommandError, OSError, SwitchError):
             return 'restore_unknown'
         return 'restore_sent' if sent.get('accepted') is True else 'restore_unknown'
 

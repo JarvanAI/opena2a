@@ -62,6 +62,7 @@ class Endpoint:
     home: str | None
     pools: tuple[str, ...]
     last_output_at: str | None
+    output_revision: str | int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -273,13 +274,15 @@ def _endpoint(row):
         raise CommandError('orca_endpoint_unknown')
     agent = row.get('agentIdentity')
     home = row.get('accountHomeMode')
+    revision = row.get('lastOutputAt')
+    stamp = _stamp(revision)
     return Endpoint(
         row['handle'], row['incarnationId'], row['worktreeId'], row.get('worktreePath'),
         agent if isinstance(agent, str) and _AGENT.fullmatch(agent) else None,
         row.get('connected') is True and row.get('orphaned') is False, row.get('writable') is True,
         _wait(row), home if home in ('default', 'isolated') else None,
         tuple(pool for pool in POOLS if isinstance(row.get('activePools'), list) and pool in row['activePools']),
-        _stamp(row.get('lastOutputAt')),
+        stamp, revision if stamp is not None else None,
     )
 
 

@@ -40,19 +40,24 @@ For an immediate stop, run `opena2a agy switch --revoke <plan-id> --json` from a
 
 The active plan writes a private mapping and restore manifest under the OpenA2A data directory in `agy-switch/<plan-id>.json`. Use the mapping locally to identify the original tab and process before operating.
 
-For the proxy plan, use `exit` and `check-exit` in order for each tab.
-The executor saves fully readable drafts in memory, clears input and checks
-its guarded two-step `/exit`. Leave the executor running. If the idle
-deadline expires after a partial exit, the executor enters recovery on the
-original account even without a client. Use `status` to check recovery
-and report missing account evidence or any unknown exit to Human. Use the
-steps below for tabs that require their operators.
+Use `exit` and `check-exit` in order for each tab. For a proxied tab or
+eligible Dispatch, the executor saves the complete readable draft in memory
+and sends SIGTERM once to the verified agy process. The composer receives
+no keys during exit. Keep the executor running through recovery.
 
-1. After checkpoint A, call `--step exit --tab <tab-ref>` on the approved plan. For a verified Dispatch with an empty composer, the command can submit `/exit`. Otherwise it returns a reason for operator action. If the result is unknown, check the process and shell before attempting any further input.
-2. Confirm the active turn has finished and inspect the input privately. If you see `[Pasted text #N +M lines]`, pause and ask Human to preserve or deliberately submit the original input. Start a fresh inventory if the session changes. An unresolved default-HOME session blocks the account switch.
-3. For readable drafts, use only a verified local input channel that holds the complete pre-Esc draft in one process's memory through recovery. Keep the content out of model context, tool output, logs, command arguments and files. Otherwise ask Human to hold and restore the draft locally. Use Esc to clear only after capture, then check the composer is empty. Restore from the capture made before Esc if the redraw removed an extra line. Pause on uncertain draft boundaries or missing capture.
-4. If the CLI returns `exit_banner_review` after Orca reports `agent_prompt_blocked`, have rootorc confirm that a dismissed mode banner left a stale marker and that no confirmation is active. The authorized operator verifies the tab, the foreground process and that the composer is empty before writing `/exit` without Enter. Verify the composer holds only `/exit`, then send Enter separately. Pause on a changed binding, new input, an active confirmation or an unknown submission result. For an unknown result, verify the process and shell before any further input.
-5. Keep the tab open. Call `--step check-exit --tab <tab-ref>` to verify the original process has gone and its original shell is foreground. Resolve outstanding exits before any account write. If only some sessions exit, keep the original account and coordinate recovery of those sessions with rootorc.
+1. At checkpoint A, run `--step exit --tab <tab-ref>`. On `operator_exit`,
+   have the tab's authorized operator confirm idle and preserve any draft
+   privately before signalling the verified process. If the composer shows
+   a folded paste, ask Human to preserve the original. Resolve incomplete
+   drafts before signalling.
+2. Run `--step check-exit --tab <tab-ref>`. Verify that the original process
+   is gone, its shell has the foreground and the newly printed resume hint
+   matches the planned conversation. Stop on `exit_review` or `exit_unknown`
+   and hand the result to rootorc. Resolve outstanding exits before any
+   account write.
+3. If only some sessions exit, keep the original account. The proxy
+   executor can recover verified exits on that account after the idle
+   deadline. Use `status` to check recovery.
 
 ## Account steps and rollback
 
@@ -66,9 +71,15 @@ Use the preapproved `--step rollback` after confirming all affected agy sessions
 
 ## Recover and continue
 
-For a proxy plan, use `restore` and `check-restore` for each tab. The
-executor checks the restored agy process and verifies its draft after
-refilling it without Enter. A `restore_pending` result allows another
+Use `restore` and `check-restore` for each tab. The executor checks the
+original shell prompt and output after exit, then sends Ctrl+U alone and
+the resume command with Enter. The PATH binary must be agy 1.5.13 or
+1.5.14. On `restore_review`, have rootorc check the shell and version.
+The updater can change the PATH binary while an old session continues on
+its original executable. Wait on `child_process` for the updater.
+
+The executor verifies the draft after refilling it without Enter. agy's
+own soft wraps can become line breaks in the refilled draft. A `restore_pending` result allows another
 readiness check. On `draft_restore_review`, use the returned handle and
 keep the executor running. A later check reads the composer and activity
 without resending the paste. The executor retains unverified drafts in
