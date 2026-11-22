@@ -1,0 +1,105 @@
+from contextlib import closing
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from opena2a import server
+from opena2a.catalog.inventory import collect
+from opena2a.store import open_db
+from opena2a.strategy import confirm, snapshot
+
+DATA = Path(__file__).resolve().parents[1] / 'opena2a' / 'data'
+
+
+class StrategyDashboardTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root, self.config = root / 'data', root / 'config'
+        self.config.mkdir()
+        self.folder = self.root / 'strategy'
+        self.enterContext(patch.dict(os.environ, {
+            'OPENA2A_CONFIG_DIR': str(self.config), 'OPENA2A_DATA_DIR': str(self.root),
+        }))
+        self.expectations = self.config / 'strategy-expectations.toml'
+        self.expectations.write_bytes((DATA / 'strategy-expectations.example.toml').read_bytes())
+        self.expectations.chmod(0o600)
+        self.accounts('<fixture-old>')
+        with closing(open_db()) as conn:
+            collect(conn, agents=['claude'], now='2030-01-01T12:00:00Z')
+
+    def accounts(self, account):
+        path = self.config / 'accounts.toml'
+        path.write_text(f'[[account]]\nid = "{account}"\nagent = "claude"\nplan = "pro"\n', encoding='utf-8')
+        (self.config / 'account-labels.toml').write_text(
+            f'[labels]\n"{account}" = "Fixture Private Display"\n', encoding='utf-8',
+        )
+
+    def app(self, *, demo=False):
+        httpd = self.enterContext(server.create_server(
+            {}, port=0, serve_host='web.example.ts.net', snapshot={'demo': True} if demo else None,
+        ))
+        worker = threading.Thread(target=httpd.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(httpd.shutdown)
+        client = HTTPConnection('127.0.0.1', httpd.server_port, timeout=3)
+        self.addCleanup(client.close)
+
+        def request(path, method='GET', headers=None):
+            client.request(method, path, headers=headers or {})
+            response = client.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+
+        return request
+
+    def test_strategy_uses_latest_effective_snapshot_and_confirmed_diff_without_writes(self):
+        approved = snapshot(self.folder, 'approved')
+        confirm(self.folder, approved)
+        self.accounts('<fixture-current>')
+        latest = snapshot(self.folder, 'effective')
+        snapshot(self.folder, 'preview', expectations_path=self.expectations)
+        request = self.app()
+        with (patch('opena2a.strategy.audit', side_effect=AssertionError('strategy view audited cache')),
+              patch('opena2a.strategy.save_snapshot', side_effect=AssertionError('strategy view wrote snapshot'))):
+            code, _, body = request('/api/strategy')
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertEqual((data['snapshot'], data['confirmed'], data['comparison']['baseline']),
+                         (latest, approved, 'confirmed'))
+        self.assertEqual(data['comparison']['human_review_count'], 6)
+        route = next(row for row in data['routes'] if row['role'] == 'rootorc')
+        self.assertEqual(route['primary']['account'], '<fixture-current>')
+        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-22', 'confirm_with_human': True},
+                      route['rules'])
+        self.assertEqual(data['expectations']['violations'], 0)
+        self.assertIn({'role': 'a2aops', 'reason': 'no_route_rule'}, data['gaps'])
+        self.assertEqual(len(data['backup_coverage']), 4)
+        self.assertNotIn('Fixture Private Display', body.decode())
+        self.assertNotIn('示例要求', body.decode())
+        self.assertNotIn('rules_digest', body.decode())
+        for path in ('/strategy', '/strategy.css', '/strategy.js', '/api/strategy'):
+            status, headers, _ = request(path)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(request(path, headers={'Host': 'foreign.example'})[0], 421)
+            self.assertEqual(request(path, headers={'Host': 'web.example.ts.net'})[0], 200)
+        for method in ('POST', 'HEAD', 'PUT', 'OPTIONS'):
+            status, headers, _ = request('/api/strategy', method)
+            self.assertEqual((status, headers['Allow']), (405, 'GET'))
+        for path in ('/', '/quota', '/strategy'):
+            self.assertIn(b'href="/strategy"', request(path)[2])
+
+    def test_demo_strategy_is_offline_and_live_empty_state_is_read_only(self):
+        request = self.app(demo=True)
+        with patch('opena2a.server._read_strategy', side_effect=AssertionError('demo read private state')):
+            status, _, body = request('/api/strategy')
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['demo'])
+        live = self.app()
+        self.assertIsNone(json.loads(live('/api/strategy')[2])['snapshot'])
+        self.assertFalse(self.folder.exists())

@@ -59,6 +59,30 @@ def _route_rules(request, rules, reasons, exclusions) -> list[str]:
                    *(item.rule for item in exclusions if item.rule == 'R-plan-exclusions')})
 
 
+def _backup_coverage(rules, catalog, accounts, today, ranked_routes) -> list[dict]:
+    from .ops.rootorc_handoff import backup_routes
+
+    configured = backup_routes(catalog.rows, accounts, today, rules=rules)
+    rootorc = next((ranked for request, ranked in ranked_routes if request.role == 'rootorc'), [])
+    rows = []
+    for choice in rules.rootorc_chain:
+        selector = choice.selector
+        primary = selector.agent == 'claude'
+        matches = [item for item in rootorc if choice.matches(_combo(item), item.quota.pool)]
+        backups = [item for item in configured if choice.matches(
+            (item['agent'], item['model'], item['effort']), item['pool'],
+        )]
+        actual_effort = next((item.effort for item in matches), None)
+        if actual_effort is None and backups:
+            actual_effort = backups[0]['effort']
+        rows.append({
+            'agent': selector.agent, 'model': selector.model, 'effort': selector.effort or actual_effort,
+            'pool': choice.pool, 'plan': choice.plan, 'primary': primary, 'available': bool(matches),
+            'backup_configured': bool(backups),
+        })
+    return rows
+
+
 def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
     results = []
     plans = {account.id: (account.plan or '').lower() for account in accounts}
@@ -155,6 +179,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
             key: {'basis': _public_basis(meta.basis), 'confirm_with_human': meta.confirm_with_human}
             for key, meta in rules.metadata.items()
         },
+        'backup_coverage': _backup_coverage(rules, catalog, accounts, today, ranked_routes),
     }
 
 

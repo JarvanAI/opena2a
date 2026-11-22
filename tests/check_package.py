@@ -29,6 +29,9 @@ STATIC_RESOURCES = {
     '/graph-view.js': ('graph-view.js', 'text/javascript'),
     '/quota.css': ('quota.css', 'text/css'),
     '/quota.js': ('quota.js', 'text/javascript'),
+    '/strategy': ('strategy.html', 'text/html'),
+    '/strategy.css': ('strategy.css', 'text/css'),
+    '/strategy.js': ('strategy.js', 'text/javascript'),
 }
 HTTP_TIMEOUT = 4
 PROCESS_TIMEOUT = 120
@@ -217,6 +220,10 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/quota/collect.py',
         'opena2a/cli_recommend.py',
         'opena2a/data/rules/recommend.toml',
+        'opena2a/data/strategy-expectations.example.toml',
+        'opena2a/data/rsi.example.toml',
+        'opena2a/strategy.py',
+        'opena2a/strategy_view.py',
         'opena2a/router/__init__.py',
         'opena2a/router/rules.py',
         'opena2a/router/records.py',
@@ -250,6 +257,7 @@ def test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, *, cw
         'opena2a/daemon/events.py',
         'opena2a/daemon/orca.py',
         'opena2a/daemon/service.py',
+        'opena2a/daemon/strategy.py',
         'opena2a/quota/retention.py',
         'opena2a/data/rules/daemon.toml',
         'opena2a/data/systemd/opena2a.service',
@@ -404,11 +412,15 @@ def _check_installed_demo(entrypoint, packaged_snapshot, *, cwd, env, failures):
             failures.append('Installed --demo served a snapshot that differs from the packaged file.')
         if payload.get('demo') is not True:
             failures.append('Installed --demo response did not set demo true.')
+        strategy_status, strategy_type, strategy_body = _request(port, 'GET', '/api/strategy')
+        if (strategy_status != 200 or not strategy_type.startswith('application/json')
+                or json.loads(strategy_body) != {'demo': True, 'snapshot': None, 'routes': []}):
+            failures.append('Installed demo strategy API did not return the offline state.')
         _check_static(port, failures)
         index_status, _, index_body = _request(port, 'GET', '/')
         if index_status != 200 or b'id="demo-banner"' not in index_body or b'Synthetic demo data.' not in index_body:
             failures.append('Installed demo page is missing the bilingual synthetic banner.')
-    except (OSError, http.client.HTTPException, CheckFailure) as error:
+    except (OSError, http.client.HTTPException, CheckFailure, ValueError) as error:
         failures.append(str(error))
     finally:
         if process is not None:

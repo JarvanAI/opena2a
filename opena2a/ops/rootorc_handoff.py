@@ -81,8 +81,8 @@ def quota_threshold(rows, account, now, max_age_minutes=10):
     return 'below' if len(fresh) == len(_WINDOWS) else 'stale'
 
 
-def backup_routes(models, accounts, today):
-    rules = load_route_rules()
+def backup_routes(models, accounts, today, *, rules=None):
+    rules = load_route_rules() if rules is None else rules
     routes = []
     for _, model in rules.rootorc_rows(models):
         agent, name, effort = model['agent'], model['model'], model['effort']

@@ -1,0 +1,76 @@
+:root {
+  color-scheme: light;
+  color: #20362f;
+  background: #f3f7f5;
+  font: 15px/1.55 "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+body { margin: 0; }
+main {
+  max-width: 1384px;
+  margin: auto;
+  padding: 28px clamp(16px, 4vw, 48px) 52px;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(24px, 4vw, 34px); }
+h2 { font-size: 19px; }
+.page-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 25px;
+}
+button {
+  border: 1px solid #b2c9c0;
+  border-radius: 7px;
+  background: #fff;
+  color: #205d53;
+  padding: 8px 13px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button:disabled { opacity: .65; cursor: wait; }
+button:hover:not(:disabled) { background: #ebf4ef; }
+button:focus-visible, .table-scroll:focus-visible, summary:focus-visible {
+  outline: 3px solid #d98c39;
+  outline-offset: 2px;
+}
+.muted { color: #4c675f; }
+.warning { color: #823b16; }
+.pending { color: #75500c; font-weight: 650; }
+.table-scroll {
+  overflow: auto;
+  margin-top: 12px;
+  border: 1px solid #cdded6;
+  border-radius: 10px;
+  background: #fff;
+}
+table { width: 100%; min-width: 790px; border-collapse: collapse; }
+th, td { padding: 11px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid #e5eee9; }
+thead { background: #e5f0eb; color: #174b41; }
+tbody tr:last-child > * { border-bottom: 0; }
+tbody tr:hover { background: #f5f9f7; }
+.tuple { font-weight: 600; white-space: nowrap; }
+ul, ol { margin: 0; padding-left: 1.35rem; }
+.choices, .rules { list-style: none; padding-left: 0; }
+.choices li + li, .rules li + li { margin-top: 4px; }
+.choice-role { display: inline-block; min-width: 3.9em; color: #50685f; font-size: 13px; }
+code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: .87em; overflow-wrap: anywhere; }
+details { margin-top: 5px; }
+summary { color: #205d53; cursor: pointer; }
+.details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 18px;
+  margin-top: 23px;
+}
+.details section { background: #fff; border: 1px solid #cdded6; border-radius: 10px; padding: 16px 18px; }
+.details ul { margin-top: 8px; }
+.details li + li { margin-top: 5px; }
+[hidden] { display: none !important; }
+@media (max-width: 540px) {
+  main { padding-top: 18px; }
+  .page-header { align-items: center; margin-bottom: 18px; }
+}
