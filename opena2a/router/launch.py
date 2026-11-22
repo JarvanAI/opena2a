@@ -202,12 +202,16 @@ class _LaunchParser(argparse.ArgumentParser):
 
 def _safe_display_command(value):
     command = value.get('command') if isinstance(value, dict) else None
-    if not isinstance(command, str) or not os.path.isabs(command):
+    if not isinstance(command, str):
         return False
     try:
-        metadata = os.stat(command)
+        tokens = shlex.split(command)
+        if not tokens or not os.path.isabs(tokens[0]):
+            return False
+        executable = tokens[0]
+        metadata = os.stat(executable)
         return (stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
-                and not metadata.st_mode & 0o022 and os.access(command, os.X_OK))
+                and not metadata.st_mode & 0o022 and os.access(executable, os.X_OK))
     except (OSError, ValueError):
         return False
 
