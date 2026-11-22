@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
+from typing import NamedTuple
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from ..daemon.orca import _identifier
@@ -44,6 +45,11 @@ class Census:
     panes: tuple[Pane, ...] = field(repr=False)
     codes: tuple[str, ...] = ()
     unmanaged: int = 0
+
+
+class ProxyCheck(NamedTuple):
+    state: str
+    reason: str
 
 
 STEPS = ('status', 'check-idle', 'exit', 'check-exit',
@@ -208,23 +214,25 @@ class Plan:
         pending = tuple(self.current[pane.handle] for tab, pane in self.tabs.items()
                         if pane.home == 'default' and tab not in self.exits)
         self.proxy_checks = {pane.handle: self.host.proxy_idle(pane) for pane in pending}
+        states = {check.state for check in self.proxy_checks.values()}
         for blocker in PROXY_INPUT_BLOCKERS:
-            if blocker in self.proxy_checks.values():
+            if blocker in states:
                 return blocker
-        if any(state != 'idle' for state in self.proxy_checks.values()):
+        if states - {'idle'}:
             return 'waiting_idle'
         for pane in pending:
             try:
                 restore_argv(pane)
             except SwitchError as error:
-                self.proxy_checks[pane.handle] = str(error)
+                self.proxy_checks[pane.handle] = ProxyCheck(str(error), str(error))
                 return str(error)
         if recheck and pending:
             self._refresh()
             for pane in pending:
                 latest = self.current[pane.handle]
                 if latest.state != 'idle' or latest.observation != pane.observation:
-                    self.proxy_checks[pane.handle] = 'waiting_idle'
+                    reason = 'agent_state' if latest.state != 'idle' else 'observation_changed'
+                    self.proxy_checks[pane.handle] = ProxyCheck('waiting_idle', reason)
                     return 'waiting_idle'
         return 'idle'
 
@@ -233,19 +241,25 @@ class Plan:
         for tab, original in self.tabs.items():
             pane = self.current.get(original.handle, original)
             state = self.reexits.get(tab) or self.restores.get(tab) or self.exits.get(tab)
-            proxy_state = self.proxy_checks.get(pane.handle)
+            check = self.proxy_checks.get(pane.handle)
             row = {'tab': tab, 'home': pane.home, 'state': state or ('idle' if self._idle(tab, pane) else pane.state),
                    'operator_required': pane.home == 'isolated' or (
                        not original.dispatched and (not self.operator_proxy or self.revocation is not None))}
-            if self.operator_proxy and state is None and proxy_state:
-                row['state'] = proxy_state
+            if self.operator_proxy and state is None:
+                if check is not None:
+                    row['state'] = check.state
+                    if preview:
+                        row['reason'] = check.reason
+                elif preview and pane.home == 'isolated':
+                    row['reason'] = 'operator_required'
             if pane.account is not None:
                 row['account'] = pane.account
             tabs.append(row)
         blocking = list(self.census.codes)
         proxy = {}
         menus = [pane.handle for tab, pane in self.tabs.items()
-                 if 'menu_open' in (self.reexits.get(tab), self.exits.get(tab), self.proxy_checks.get(pane.handle))]
+                 if 'menu_open' in (self.reexits.get(tab), self.exits.get(tab))
+                 or (pane.handle in self.proxy_checks and self.proxy_checks[pane.handle].state == 'menu_open')]
         if menus:
             blocking.append('menu_open')
             proxy['menu_open_handles'] = menus
@@ -255,7 +269,7 @@ class Plan:
             for blocker in PROXY_INPUT_BLOCKERS:
                 if blocker == 'menu_open':
                     continue
-                handles = [handle for handle, state in self.proxy_checks.items() if state == blocker]
+                handles = [handle for handle, check in self.proxy_checks.items() if check.state == blocker]
                 if handles:
                     blocking.append(blocker)
                     proxy[blocker + '_handles'] = handles
@@ -420,7 +434,9 @@ class Plan:
                 raise SwitchError('tab_exited')
             if self.operator_proxy and original.home == 'default':
                 result = self._check_proxy_batch()
-                return result if result != 'idle' else self.proxy_checks.get(pane.handle, 'waiting_idle')
+                if result == 'idle' and pane.handle not in self.proxy_checks:
+                    return 'waiting_idle'
+                return result
             if pane.state == 'observe' and evidence in ('idle', 'timer', 'stalled'):
                 self.idle_checks[tab] = pane.observation
             return 'idle' if self._idle(tab, pane) else 'waiting_idle'
@@ -526,7 +542,8 @@ class Plan:
         except SwitchError as error:
             result = str(error) if str(error) in ('waiting_idle', 'draft_restore_review') else 'exit_unknown'
         if result in ('waiting_idle', 'waiting_confirmation', 'draft_restore_review', *PROXY_INPUT_BLOCKERS):
-            self.proxy_checks[current.handle] = 'waiting_idle' if result == 'waiting_confirmation' else result
+            state = 'waiting_idle' if result == 'waiting_confirmation' else result
+            self.proxy_checks[current.handle] = ProxyCheck(state, result)
             del receipts[tab]
             if result == 'draft_restore_review':
                 self.draft_reviews.add(tab)
@@ -535,7 +552,7 @@ class Plan:
         if result != 'exit_unknown':
             self.proxy_review = previous_review
         self.host.record(self)
-        return self.proxy_checks[current.handle] if result == 'waiting_confirmation' else result
+        return 'waiting_idle' if result == 'waiting_confirmation' else result
 
     def _prepare(self):
         if self.original is None:
@@ -692,7 +709,7 @@ class Plan:
             if self.operator_proxy and self.restores.get(tab) == 'restored':
                 return 'restored'
             if self._proxy_active and tab in self.restores:
-                state = self.host.proxy_idle(current) if current is not None else 'waiting_idle'
+                state = self.host.proxy_idle(current).state if current is not None else 'waiting_idle'
                 verifying_draft = (tab in self.proxy_drafts and current is not None
                                    and (tab, current.process) in self.draft_attempts)
                 if state != 'idle' and not verifying_draft:

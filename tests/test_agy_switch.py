@@ -313,6 +313,8 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(view['operator_proxy_tabs'], 2)
         self.assertEqual(view['draft_unreadable_handles'], ['fixture-private-tab'])
         self.assertEqual(view['folded_paste_handles'], ['fixture-second-tab'])
+        self.assertEqual([(row['state'], row['reason']) for row in view['tabs']],
+                         [('draft_unreadable', 'draft_unreadable'), ('folded_paste', 'folded_paste')])
         self.assertEqual(self.approve_proxy(plan), 'folded_paste')
         self.host.proxy_states.clear()
         self.assertEqual(self.approve_proxy(plan), 'confirmed')
@@ -325,6 +327,8 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(self.approve_proxy(plan), 'confirmed')
         self.host.proxy_states['fixture-second-tab'] = 'waiting_idle'
         self.assertEqual(self.proxy_step(plan, 'exit', 'tab-1'), 'waiting_idle')
+        self.assertEqual([(row['state'], row['reason']) for row in plan.view(preview=True)['tabs']],
+                         [('idle', 'idle'), ('waiting_idle', 'agent_state')])
         self.assertEqual(self.host.writes, [])
         self.host.census = replace(self.host.census, unmanaged=2)
         view = plan.request('exit', pid=7, tab='tab-1')
@@ -551,31 +555,47 @@ class AgySwitchTests(unittest.TestCase):
                                  query=Mock(return_value={'send': {'accepted': True}}))
         screen = composer_screen(pane, '>')
         with (patch.object(host, 'reader', return_value=reader),
-              patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})),
+              patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})) as bound,
               patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_read_screen') as read,
               patch('opena2a.ops.agy_switch_host.draft_cli')):
-            for prefix, expected in (
-                (('▸ fixture pending input',), 'waiting_idle'),
-                (('▸ first input', '▸ second input'), 'waiting_idle'),
-                (('1h timer running',), 'waiting_idle'),
-                (('1 background task running',), 'waiting_idle'),
-                (('Do you want to run this command?',), 'waiting_confirmation'),
+            for prefix, reason in (
+                (('▸ fixture pending input',), 'activity_marker'),
+                (('▸ first input', '▸ second input'), 'activity_marker'),
+                (('1h timer running',), 'activity_marker'),
+                (('1 background task running',), 'activity_marker'),
+                (('Do you want to run this command?',), 'confirmation_marker'),
                 (('▸ Thought for 2.1s', *('fixture transcript' for _ in range(27))), 'idle'),
                 (('▸ fixture historical marker', 'fixture transcript'), 'idle'),
                 (('1 background task running', '', 'fixture transcript'), 'idle'),
                 (('▸ Thought for 2.1s',), 'idle'),
                 (('▸ 2 commands (ctrl+o to expand)',), 'idle'),
-                (('▸ Thought for 2.1s', '▸ fixture pending input'), 'waiting_idle'),
+                (('▸ Thought for 2.1s', '▸ fixture pending input'), 'activity_marker'),
             ):
                 with self.subTest(prefix=prefix):
                     read.return_value = composer_screen(pane, '>', prefix=prefix)
-                    self.assertEqual(host.proxy_idle(pane), expected)
+                    self.assertEqual(host.proxy_idle(pane)[1], reason)
             read.return_value = composer_screen(pane, '>', prefix=('▸ fixture pending', 'input continuation'))
             read.return_value['tailRows'][1]['wrapped'] = True
-            self.assertEqual(host.proxy_idle(pane), 'waiting_idle')
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'activity_marker'))
             read.return_value = dict(screen, tail=screen['tail'][1:], tailRows=screen['tailRows'][1:])
-            self.assertEqual(host.proxy_idle(pane), 'waiting_idle')
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'input_unknown'))
+            read.return_value = screen
+            self.assertEqual(host.proxy_idle(replace(pane, state='observe')), ('waiting_idle', 'agent_state'))
+            for waiting, state in ((True, 'waiting_confirmation'), (None, 'waiting_idle')):
+                endpoint.waiting = waiting
+                self.assertEqual(host.proxy_idle(pane), (state, 'endpoint_waiting'))
+            endpoint.waiting = False
+            with patch.object(reader, 'capabilities', set()):
+                self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'capability_missing'))
+            child = Process(103, 102, 102, 100, 15, 102, 600, 'tool')
+            binding = endpoint, shell, {102: process}
+            bound.side_effect = (binding, (endpoint, shell, {102: process, 103: child}))
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'child_process'))
+            later = SimpleNamespace(**(vars(endpoint) | {'last_output_at': 'fixture-later'}))
+            bound.side_effect = (binding, (later, shell, {102: process}))
+            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'output_changed'))
+            bound.side_effect = None
             draft_screen = composer_screen(pane, '> fixture private draft')
             paste = composer_screen(pane, '> [Pasted text #1 +9 lines]')
             menu = composer_screen(pane, '>', suffix=('fixture option', '↑/↓'))
@@ -1321,7 +1341,10 @@ class FakeHost:
         return self.census
 
     def proxy_idle(self, pane):
-        return self.proxy_states.get(pane.handle, 'idle' if pane.state == 'idle' else 'waiting_idle')
+        from opena2a.ops.agy_switch import ProxyCheck
+
+        state = self.proxy_states.get(pane.handle, 'idle' if pane.state == 'idle' else 'waiting_idle')
+        return ProxyCheck(state, 'agent_state' if state == 'waiting_idle' else state)
 
     def operator(self, pid, runtime):
         if pid in (8, 9) and runtime == self.census.runtime:

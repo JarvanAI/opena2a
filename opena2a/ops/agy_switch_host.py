@@ -28,7 +28,7 @@ from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, C
 from ..store import open_db_readonly
 from ..timeutil import format_utc
 from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
-from .agy_switch import Census, Pane, SwitchError, conversation_arg
+from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
@@ -691,55 +691,79 @@ class LocalHost:
             endpoint, _, processes = self._bound_terminal(reader, pane)
         process = processes.get(pane.process[0])
         if process is None or process.key != pane.process or endpoint.agent != 'antigravity':
-            return 'waiting_idle', None
+            return 'waiting_idle', None, 'process_binding'
         screen = self._read_screen(reader, pane)
         frame = self._composer(reader, pane, screen)
         state, draft = frame.state, frame.draft
         if state == 'menu_open' or state == 'folded_paste' and not restored:
-            return state, None
-        if endpoint.waiting is True or state == 'waiting_confirmation':
-            return 'waiting_confirmation', None
-        if (state == 'input_unknown' or not foreground or pane.state != 'idle'
-                or endpoint.waiting is not False or not endpoint.writable
-                or _PROXY_INPUT not in reader.capabilities
-                or any(child.parent == process.pid for child in processes.values())
-                or _proxy_activity(screen, frame.top)):
-            return 'waiting_idle', None
+            return state, None, state
+        if endpoint.waiting is True:
+            return 'waiting_confirmation', None, 'endpoint_waiting'
+        if state == 'waiting_confirmation':
+            return state, None, 'confirmation_marker'
+        if state == 'input_unknown':
+            return 'waiting_idle', None, state
+        if not foreground:
+            return 'waiting_idle', None, 'not_foreground'
+        if pane.state != 'idle':
+            return 'waiting_idle', None, 'agent_state'
+        if endpoint.waiting is not False:
+            return 'waiting_idle', None, 'endpoint_waiting'
+        if not endpoint.writable:
+            return 'waiting_idle', None, 'endpoint_unwritable'
+        if _PROXY_INPUT not in reader.capabilities:
+            return 'waiting_idle', None, 'capability_missing'
+        if any(child.parent == process.pid for child in processes.values()):
+            return 'waiting_idle', None, 'child_process'
+        if _proxy_activity(screen, frame.top):
+            return 'waiting_idle', None, 'activity_marker'
         # An expected folded paste is accepted only for the current composer
         # and with the same line count as the bracketed paste.
         fold = _FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
         matching_fold = (restored and fold and expected is not None and '\n' in expected
                          and int(fold[1]) in (expected.count('\n'), expected.count('\n') + 1))
         if expected is not None and draft != expected and not matching_fold:
-            return 'waiting_idle', None
+            return 'waiting_idle', None, 'draft_mismatch'
         if not matching_fold and state not in ('empty', 'draft'):
-            return 'waiting_idle', None
+            return 'waiting_idle', None, 'input_unknown'
         current, _, processes = self._bound_terminal(reader, pane, require_foreground=True)
-        if (not _same_endpoint(endpoint, current) or current.waiting is not False or not current.writable
-                or current.last_output_at != endpoint.last_output_at or processes.get(process.pid) != process
-                or any(child.parent == process.pid for child in processes.values())):
-            return 'waiting_idle', None
-        return 'idle', draft
+        if not _same_endpoint(endpoint, current):
+            return 'waiting_idle', None, 'endpoint_changed'
+        if current.waiting is not False:
+            return 'waiting_idle', None, 'endpoint_waiting'
+        if not current.writable:
+            return 'waiting_idle', None, 'endpoint_unwritable'
+        if current.last_output_at != endpoint.last_output_at:
+            return 'waiting_idle', None, 'output_changed'
+        if processes.get(process.pid) != process:
+            return 'waiting_idle', None, 'process_changed'
+        if any(child.parent == process.pid for child in processes.values()):
+            return 'waiting_idle', None, 'child_process'
+        return 'idle', draft, 'idle'
 
     def proxy_idle(self, pane):
         try:
             reader = self.reader()
-            state, draft = self._proxy_input(reader, pane)
+            state, draft, reason = self._proxy_input(reader, pane)
             if state == 'idle' and draft:
                 if not draft_fits(draft):
-                    return 'draft_unreadable'
+                    return ProxyCheck('draft_unreadable', 'draft_unreadable')
                 try:
                     draft_cli(reader)
                 except SwitchError as error:
-                    return str(error)
-            return state
-        except (CommandError, OSError, SwitchError, UnicodeError):
-            return 'waiting_idle'
+                    return ProxyCheck(str(error), str(error))
+            return ProxyCheck(state, reason)
+        except SwitchError as error:
+            reason = {'waiting_idle': 'not_foreground', 'orca_endpoint_changed': 'endpoint_changed'}.get(
+                str(error), 'probe_unavailable')
+            return ProxyCheck('waiting_idle', reason)
+        except (CommandError, OSError, UnicodeError):
+            return ProxyCheck('waiting_idle', 'probe_unavailable')
 
     def exit(self, pane, nonce, *, operator_proxy=False, remember=None):
         if operator_proxy:
             reader = self.reader()
-            state, draft = self._proxy_input(reader, pane)
+            state, draft, _ = self._proxy_input(reader, pane)
             if state != 'idle':
                 return state
             if draft:
@@ -749,7 +773,7 @@ class LocalHost:
                     draft_cli(reader)
                 except SwitchError as error:
                     return str(error)
-                state, _ = self._proxy_input(reader, pane, expected=draft)
+                state, _, _ = self._proxy_input(reader, pane, expected=draft)
                 if state != 'idle':
                     return state
                 remember(clean_draft(draft))
@@ -812,7 +836,7 @@ class LocalHost:
             listed = next(row for row in self._terminals(reader) if row.get('handle') == pane.handle)
             key = listed.get('worktreeId'), f"{listed.get('tabId')}:{listed.get('leafId')}"
             if self._agent_states(reader).get(key) == 'idle':
-                state, _ = self._proxy_input(reader, pane, expected=draft, restored=True)
+                state, _, _ = self._proxy_input(reader, pane, expected=draft, restored=True)
                 if state == 'idle':
                     return 'draft_restored'
         except (CommandError, OSError, StopIteration, SwitchError, UnicodeError):
