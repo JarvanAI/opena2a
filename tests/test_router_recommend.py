@@ -127,13 +127,15 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual([item['agent'] for item in shortlist], ['grok', 'cursor', 'dsh', 'codex'])
         self.assertEqual(shortlist[-1]['posture'], 'save')
 
-    def test_design_and_review_require_xhigh_and_investigation_keeps_high(self):
+    def test_design_and_review_only_use_daily_models_at_xhigh(self):
         self.active('codex-auth', CODEX)
         models = [
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
             combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini',
                   status='discouraged', flags=('knee',)),
             combo('codex', 'gpt-6.2-sol', 'xhigh', 'high'),
+            combo('codex', 'gpt-6.1-sol', 'xhigh', 'high'),
+            combo('antigravity', 'gemini-4-hydrogen', 'xhigh', 'medium', pool='gemini'),
             combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
         ]
         for task in ('design', 'review'):

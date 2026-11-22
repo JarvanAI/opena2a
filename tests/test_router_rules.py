@@ -36,8 +36,13 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
-        self.assertTrue(all(meta.basis == 'Human 2026-11-22' and meta.premise.startswith(meta.basis)
-                            for meta in rules.metadata.values()))
+        self.assertEqual({
+            key for key, meta in rules.metadata.items()
+            if 'Human 2026-11-22' in meta.basis or 'Human 2026-11-22' in meta.premise
+        }, {
+            'R-rootorc-chain', 'R-plan-exclusions', 'R-daily-medium',
+            'R-super-pool', 'R-specialty', 'R-worker-order',
+        })
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
         self.assertEqual(rules.max_open_outcome_hours, 24)
 

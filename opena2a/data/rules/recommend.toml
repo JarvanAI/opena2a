@@ -119,7 +119,7 @@ confirm_with_human = true
 
 [rules.R-daily-medium]
 basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Design and review require xhigh. Investigation keeps its existing effort policy."
+premise = "Human 2026-11-22. Design and review use Sol and Neon at xhigh. Investigation keeps its existing routing policy."
 confirm_with_human = true
 
 [rules.R-super-pool]
@@ -132,8 +132,8 @@ basis = "Human 2026-11-22"
 premise = "Human 2026-11-22. Carbon requires a super-pool task, --specialty security, and an Antigravity Ultra account."
 
 [rules.R-agy-no-orchestrator]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Antigravity Orchestrator cache behavior requires review after the tool changes."
+basis = "0010 section 6"
+premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
 basis = "Human 2026-11-22"
@@ -141,37 +141,37 @@ premise = "Human 2026-11-22. Workers prefer Codex Sol medium and exclude Luna. Q
 confirm_with_human = true
 
 [rules.R-cursor-composer]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Composer 2.5 is in the local inventory and on the legacy Cursor Models pool."
+basis = "0010 section 8.1"
+premise = "Composer 2.5 is in the local inventory and on the legacy Cursor Models pool."
 
 [rules.R-subscription-expiry]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. A dated subscription is valid through its last usable day."
+basis = "Decision D5 and 0011 task 21"
+premise = "A dated subscription is valid through its last usable day."
 
 [rules.R-account-paused]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. An account is unavailable for recommendations before its configured local resume date."
+basis = "Explicit account configuration"
+premise = "An account is unavailable for recommendations before its configured local resume date."
 
 [rules.R-pool-capacity]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Recent windows inform pool ranking. Account configuration marks pools reserved for human use."
+basis = "Decisions D1, D2, D3, D11 and D12"
+premise = "Recent windows inform pool ranking. Account configuration marks pools reserved for human use."
 
 [rules.R-quota-posture]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Current capacity, reset time and reset credits support the suggested posture."
+basis = "Decision D4"
+premise = "Current capacity, reset time and reset credits support the suggested posture."
 
 [rules.R-active-account]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. A switch tool confirmed the active account or the account has an isolated agy profile."
+basis = "0011 task 19"
+premise = "A switch tool confirmed the active account or the account has an isolated agy profile."
 
 [rules.R-catalog-availability]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. The current inventory, pool mapping and inherited labels allow the combination."
+basis = "0011 tasks 17 and 19"
+premise = "The current inventory, pool mapping and inherited labels allow the combination."
 
 [rules.R-pareto-knee]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Current P1 facts show the higher effort gains enough capability for its cost."
+basis = "0010 section 8.1"
+premise = "Current P1 facts show the higher effort gains enough capability for its cost."
 
 [rules.R-launch]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. The implementation has a verified local launch path for the selected combination."
+basis = "Decision D6"
+premise = "The implementation has a verified local launch path for the selected combination."

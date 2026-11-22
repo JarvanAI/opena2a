@@ -216,6 +216,8 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     fact = 'role_eligible'
     if _matches(rules.daily_blocked, combo):
         fact = 'special_purpose_only'
+    elif required_effort is not None and not daily_model:
+        fact = 'daily_model_not_allowed'
     elif required_effort is not None and effort != required_effort:
         fact = 'task_effort_required'
     elif tier not in rules.daily_tiers and not (explicit_effort and tier in rules.super_tiers):
