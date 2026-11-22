@@ -1,6 +1,7 @@
 """Read DSH's local DeepSeek reference and collect its account balance."""
 
 from decimal import Decimal, InvalidOperation
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .model import Balance, QuotaSourceError
 
 BALANCE_URL = 'https://api.deepseek.com/user/balance'
+_MAX_BODY = 64 * 1024
 _KEY_LINE = re.compile(r"""  DEEPSEEK_API_KEY:[ \t]*(['"]?)([A-Za-z0-9_-]+)\1[ \t]*(?:#.*)?""")
 
 
@@ -53,13 +55,19 @@ def fetch_balance(account: str, key: str, now: str) -> list[Balance]:
     request = Request(BALANCE_URL, headers={'Authorization': f'Bearer {key}', 'Accept': 'application/json'})
     try:
         with build_opener(_NoRedirect()).open(request, timeout=10) as response:
-            payload = json.load(response)
+            body = response.read(_MAX_BODY + 1)
+            if len(body) > _MAX_BODY:
+                raise QuotaSourceError('dsh_invalid_response')
+            # A bounded HTTPResponse.read can silently return less than Content-Length.
+            if response.length:
+                raise QuotaSourceError('dsh_network')
+            payload = json.loads(body)
     except HTTPError as error:
         error.close()
         raise QuotaSourceError(f'dsh_http_{error.code}') from None
-    except (URLError, OSError):
+    except (HTTPException, URLError, OSError):
         raise QuotaSourceError('dsh_network') from None
-    except (ValueError, UnicodeError):
+    except ValueError:
         raise QuotaSourceError('dsh_invalid_response') from None
 
     available = payload.get('is_available') if isinstance(payload, dict) else None

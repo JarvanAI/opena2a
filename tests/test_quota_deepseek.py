@@ -34,6 +34,8 @@ class DeepSeekBalanceTests(unittest.TestCase):
         self.enterContext(patch('pathlib.Path.home', return_value=root))
         self.requests = []
         self.redirect = False
+        self.truncated = False
+        self.oversized = False
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -45,7 +47,11 @@ class DeepSeekBalanceTests(unittest.TestCase):
                     self.end_headers()
                     return
                 body = b'{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"12.34","granted_balance":"1"}]}'
+                if test.oversized:
+                    body += b' ' * (64 * 1024)
                 self.send_response(200)
+                if test.truncated:
+                    self.send_header('Content-Length', str(len(body) + 20))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -97,4 +103,17 @@ class DeepSeekBalanceTests(unittest.TestCase):
         result = self.collect()
         self.assertEqual(result.statuses, {'deepseek': 'dsh_http_302'})
         self.assertEqual(self.requests, [('/user/balance', 'Bearer sk-demo-balance')])
+        self.assertEqual(self.snapshot()['balances'], [])
+
+    def test_truncated_content_length_is_a_network_failure(self):
+        self.truncated = True
+        result = self.collect()
+        self.assertEqual(result.statuses, {'deepseek': 'dsh_network'})
+        self.assertEqual(result.costs['deepseek'].network_calls, 1)
+        self.assertEqual(self.snapshot()['balances'], [])
+
+    def test_oversized_response_is_rejected_before_parsing(self):
+        self.oversized = True
+        result = self.collect()
+        self.assertEqual(result.statuses, {'deepseek': 'dsh_invalid_response'})
         self.assertEqual(self.snapshot()['balances'], [])
