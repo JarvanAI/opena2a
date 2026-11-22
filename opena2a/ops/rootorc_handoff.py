@@ -69,14 +69,14 @@ def _account_matches(account, route, today, rules):
     return bool(route['agent'] == 'codex' and account.source_key and account.source_key == route['profile'])
 
 
-def quota_threshold(rows, account, now, max_age_minutes=10):
+def quota_threshold(rows, account, now, max_age_minutes=10, *, margin=0):
     windows = {row.period: row for row in rows if row.account == account and row.agent == 'claude'
                and row.source == 'orca' and row.pool == 'default' and row.period in _WINDOWS}
     fresh = [row for row in windows.values() if current_window(row, now) and row.resets_at
              and utc_now(now) - utc_now(row.observed_at) <= timedelta(minutes=max_age_minutes)]
     if any(row.used_percent >= 100 for row in fresh):
         return 'exhausted'
-    if any(row.used_percent >= _WINDOWS[row.period] for row in fresh):
+    if any(row.used_percent >= _WINDOWS[row.period] - margin for row in fresh):
         return 'threshold'
     return 'below' if len(fresh) == len(_WINDOWS) else 'stale'
 
@@ -109,8 +109,8 @@ def catalog_routes(conn, accounts, now):
 
 def select_route(conn, record, records, rows, accounts, quota_rules, now, *, eligible_routes=None):
     by_account = {account.id: account for account in accounts}
-    active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
-    credits = {item.account: item for item in latest_credits(conn, quota_rules.max_age_minutes)}
+    active = latest_active(conn, accounts, now, quota_rules)
+    credits = {item.account: item for item in latest_credits(conn, quota_rules, now=now)}
     rules = load_route_rules()
     today = utc_now(now).astimezone().date()
     for route in record['spec']['routes']:
@@ -433,7 +433,7 @@ class RootorcHost(RelocationHost):
         if (len(accounts) != 1 or accounts[0].id != spec['account']
                 or not self._matches_system_claude_config(Path(spec['config']))):
             raise PlanError('claude_account_unverified')
-        return _system_quota(accounts, reader, format_utc(), load_quota_rules().max_age_minutes)
+        return _system_quota(accounts, reader, format_utc(), load_quota_rules().age_minutes('orca'))
 
     def read_predecessor(self, spec, *, after, strict):
         from ..handoff.cli import format_continue
@@ -719,7 +719,7 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
             _backup_event(conn, snapshot, session.key, spec['handle'], code, evidence, now, condition)
 
         attributed = len(claude_accounts) == 1 and claude_accounts[0].id == spec['account']
-        state = quota_threshold(rows, spec['account'], now, quota_rules.max_age_minutes) if attributed else 'unverified'
+        state = quota_threshold(rows, spec['account'], now, quota_rules.age_minutes('orca')) if attributed else 'unverified'
         event(STALE, 'claude_quota_unusable' if attributed else 'claude_quota_unattributed',
               state in ('stale', 'unverified'))
         pending_threshold = state in ('threshold', 'exhausted') and record['phase'] == 'planned'
@@ -741,7 +741,7 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
                     store.require(current)
                     if current['spec'] != spec:
                         raise PlanError('plan_changed')
-                    live = host.verify_claude(spec, claude_accounts, now, quota_rules.max_age_minutes)
+                    live = host.verify_claude(spec, claude_accounts, now, quota_rules.age_minutes('orca'))
                     if live not in ('threshold', 'exhausted'):
                         event(STALE, 'claude_quota_unusable', live == 'stale')
                         event(REVIEW, 'backup_needs_review', False)

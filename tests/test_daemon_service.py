@@ -56,22 +56,89 @@ class ServiceTests(unittest.TestCase):
                              rules=DaemonRules(), quota_rules=self.quota, now=at,
                              dry_run=True)
 
-    def test_cycle_checks_needs_refresh_and_collects_full_batch_once_when_due(self):
+    def test_cycle_schedules_only_the_sources_due_in_each_tier(self):
         self.assertTrue(self.cycle().collection_due)
         self.assertEqual(len(self.seen), 1)
-        self.assertIsNone(self.seen[0].get('sources'))
-        self.seed(10)
+        self.assertEqual(set(self.seen[0]['sources']), set(SOURCES))
+        self.seed(29)
         self.assertFalse(self.cycle().collection_due)
         self.assertEqual(self.seen, [])
         self.assertTrue(self.cycle(at='2031-06-01T12:01:00Z').collection_due)
+        self.assertEqual(set(self.seen[0]['sources']), {'orca', 'codex-log', 'grok-switch'})
 
-    def test_cycle_uses_sixty_minutes_only_when_no_live_agents_are_proven(self):
-        self.seed(25)
+    def test_inactivity_slows_network_collection_only(self):
+        self.seed(181)
         inactive = RuntimeSnapshot('inactive', True, SCOPE)
-        self.assertFalse(self.cycle(inactive).collection_due)
+        self.assertTrue(self.cycle(inactive).collection_due)
+        self.assertEqual(set(self.seen[0]['sources']), {'orca', 'codex-log', 'grok-switch'})
         self.assertTrue(self.cycle(RuntimeSnapshot()).collection_due)
-        self.assertTrue(self.cycle().collection_due)
-        self.assertTrue(self.cycle(inactive, at='2031-06-01T12:36:00Z').collection_due)
+        self.assertEqual(set(self.seen[0]['sources']), set(SOURCES))
+
+    def test_balance_polling_uses_network_cadence_only_when_dsh_is_configured(self):
+        from opena2a.quota.collect import due_sources
+
+        self.seed(0)
+        dsh = Account('<dsh>', 'dsh', None, None, None, True)
+        at = format_utc(utc_now(NOW) - timedelta(minutes=180))
+        with self.conn:
+            self.conn.execute('INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, ?)', ('deepseek', at, 1))
+        self.assertEqual(due_sources(self.conn, [dsh], NOW, self.quota), {'deepseek'})
+        self.assertEqual(due_sources(self.conn, [dsh], NOW, self.quota, inactive=True), set())
+        self.assertEqual(due_sources(self.conn, [], NOW, self.quota), set())
+
+    def test_on_demand_refresh_is_throttled_per_kind_and_account(self):
+        from opena2a.quota.refresh import pending_sources, request_refresh
+        from opena2a.daemon.service import collect_scheduled
+
+        self.seed(0)
+        self.assertTrue(request_refresh(self.conn, 'auth', '<test>', 'codex', NOW))
+        self.assertEqual(pending_sources(self.conn, NOW), {'codex-auth', 'codex-log', 'orca'})
+        self.assertFalse(request_refresh(self.conn, 'auth', '<test>', 'codex', NOW))
+        seen = []
+        collect_scheduled(self.conn, root=self.root, now=NOW, quota_rules=self.quota,
+                          collector=lambda _, **kwargs: seen.append(kwargs), accounts=[])
+        self.assertEqual(set(seen[0]['sources']), {'codex-auth', 'codex-log', 'orca'})
+        self.assertEqual(pending_sources(self.conn, NOW), set())
+        self.assertFalse(request_refresh(self.conn, 'auth', '<test>', 'codex', '2031-06-01T12:14:59Z'))
+        self.assertTrue(request_refresh(self.conn, 'limit', '<test>', 'codex', '2031-06-01T12:14:59Z'))
+        self.assertTrue(request_refresh(self.conn, 'auth', '<other>', 'codex', '2031-06-01T12:14:59Z'))
+        self.assertTrue(request_refresh(self.conn, 'auth', '<test>', 'codex', '2031-06-01T12:15:00Z'))
+
+    def test_new_quota_limit_401_and_near_backup_threshold_queue_related_sources(self):
+        from opena2a.daemon.events import Event as DaemonEvent
+        from opena2a.daemon.service import DaemonRules, run_cycle
+        from opena2a.quota.collect import _save_run
+        from opena2a.quota.model import Observation, ParseResult
+
+        agy = Account('<agy>', 'antigravity', None, None, None, True)
+        claude = Account('<claude>', 'claude', None, None, None, True)
+        self.seed(0)
+        _save_run(self.conn, 'agy-auth', NOW, ParseResult(active={'antigravity': agy.id}), None)
+        _save_run(self.conn, 'orca', NOW, ParseResult([
+            Observation(claude.id, 'claude', 'default', '5h', 88, '2031-06-01T16:00:00Z', NOW),
+        ]), None)
+        snapshot = replace(self.snapshot, sessions=(Session(KEY, 'antigravity', home='default'),))
+        events = [
+            DaemonEvent('limit', 'quota_limit', 'rootorc', 'account', SCOPE, 'fresh_quota', NOW, NOW,
+                        account=agy.id, agent='antigravity'),
+            DaemonEvent('auth', 'agy_unauthorized', 'rootorc', 'session', KEY, 'terminal_marker', NOW, NOW,
+                        agent='antigravity'),
+        ]
+        scheduled = []
+        transport = SimpleNamespace()
+        with (patch('opena2a.daemon.service.observe_runtime', return_value=snapshot),
+              patch('opena2a.daemon.service.detect_events', return_value=events),
+              patch('opena2a.daemon.service.advance_delivery', return_value=SimpleNamespace(codes=())),
+              patch('opena2a.ops.rootorc_handoff.poll_backups')):
+            run_cycle(self.conn, root=self.root, registry=self.registry, accounts=[agy, claude],
+                      rules=DaemonRules(), quota_rules=self.quota, now=NOW, transport=transport,
+                      schedule=lambda *args: scheduled.append(args))
+        pending = self.conn.execute('SELECT kind, account, sources FROM quota_refresh_requests ORDER BY kind').fetchall()
+        self.assertEqual([(kind, account, json.loads(sources)) for kind, account, sources in pending], [
+            ('auth', agy.id, ['agy-auth', 'orca']), ('claude_backup', claude.id, ['orca']),
+            ('limit', agy.id, ['agy-auth', 'orca']),
+        ])
+        self.assertEqual(len(scheduled), 1)
 
     def test_daemon_and_cli_skip_duplicate_scheduled_collection(self):
         from opena2a.daemon.service import collect_scheduled, private_lock

@@ -95,16 +95,16 @@ Use `~/.config/opena2a/accounts.toml` with file mode `0600`, account placeholder
 Run `opena2a accounts show` for subscription status, recorded quota usage and reset cards. Add `--json` for structured output. The command reads the local cache and labels estimated reset times `projected`. A monthly estimate requires two distinct recorded reset times one monthly window apart. Enter a known subscription renewal date as `renews_on = 2030-01-02` in `accounts.toml`.
 
 ```sh
-opena2a recommend --role suborc --task design --json
-opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
-opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase finish --status completed
+opena2a strategy version
+opena2a recommend --role worker --task implement --brief
+opena2a dispatch --role worker --task implement -- --worktree current --spec-file '<task-file>'
+opena2a report --phase finish --dispatch-id '<dispatch-id>' --status completed
+opena2a dispatch audit --run '<run-id>'
 ```
 
-Record start before dispatch and finish after it settles. If launch fails or you abandon it after recording start, report finish with `--status cancelled`. Each new phase refreshes stale quota sources once by default. Add `--cached` to use the existing readings. A paired worker has its own candidate ID and reports.
+Use `--explain` for full recommendation details and `--json` for machine-readable results. Dispatch records start from the Orca receipt. Use `report --phase start` with the exact route, candidate and dispatch IDs to link an existing start report.
 
-On Linux, launching from the Skill requires `orca-ide` on PATH or `ORCA_CLI_COMMAND` set to the intended Orca executable. The script checks the activation cache for Codex and default-HOME agy. To confirm the account before launching, run the start report without `--cached` to refresh stale sources, or run `opena2a quota refresh` first if the account may have changed since the latest observation.
-
-Install OpenA2A with Python 3.11 or newer. Run the launch script with the Python interpreter that has OpenA2A installed. From the repository root, link the shared Skill into your agents' Skills directory. Move any existing copied Skill to the trash before creating the link. [OpenA2A Skill](skills/opena2a/SKILL.md)
+On Linux, make `orca-ide` available on PATH or set `ORCA_CLI_COMMAND` to the intended Orca executable. Install OpenA2A with Python 3.11 or newer. From the repository root, link the shared Skill into your agents' Skills directory. [OpenA2A Skill](skills/opena2a/SKILL.md)
 
 ```sh
 mkdir -p ~/.agents/skills

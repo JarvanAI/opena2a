@@ -32,7 +32,7 @@ def read_snapshot(conn, accounts, rules, current):
     cutoff = format_utc(current - timedelta(hours=rules.lookback_hours))
     paused = {account.id: f'account_paused:{account.id}' for account in accounts if account.is_paused(today)}
     warnings.extend(paused.values())
-    rows = latest_quota(conn, accounts, now, rules.max_age_minutes)
+    rows = latest_quota(conn, accounts, now, rules)
     rows = [replace(row, flags=(*row.flags, 'paused')) if row.account in paused else row for row in rows]
     forecasts = []
     for row in rows:
@@ -44,7 +44,7 @@ def read_snapshot(conn, accounts, rules, current):
         forecasts.append(forecast(samples, row.resets_at, now, rules, period=row.period))
 
     tracked_ids = {account.id for account in accounts if account.tracked}
-    credits = [item for item in latest_credits(conn, rules.max_age_minutes) if item.account in tracked_ids]
+    credits = [item for item in latest_credits(conn, rules, now=now) if item.account in tracked_ids]
     notes = [
         f'{account.id} subscription ends {account.expires.isoformat()}'
         for account in accounts
@@ -61,7 +61,7 @@ def read_snapshot(conn, accounts, rules, current):
         if account.agent == 'dsh' and deepseek.get('error'):
             account_reasons[account.id] = deepseek['error']
     return {
-        'balances': latest_balances(conn, accounts, now, rules.max_age_minutes),
+        'balances': latest_balances(conn, accounts, now, rules),
         'rows': [
             dict(
                 asdict(row), forecast=asdict(value),

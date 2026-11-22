@@ -15,14 +15,16 @@ import sys
 from .catalog.build import MappingError, build_catalog, load_mapping
 from .catalog.labels import LabelError, load_labels
 from .catalog.tiers import load_tier_rules
-from .daemon.service import collect_scheduled
+from .daemon.service import collect_scheduled, health
 from .paths import config_dir, data_dir
 from .quota.accounts import AccountError, load_accounts
-from .quota.collect import SOURCES, collect_quota, latest_quota, needs_refresh
+from .quota.collect import SOURCES, collect_quota, latest_quota
 from .quota.forecast import load_quota_rules
+from .quota.refresh import request_refresh
 from .router.recommend import RouteRequest, recommend
 from .router.records import (
-    FINISH_STATUSES, HUMAN_RATINGS, ReportError, record_finish, record_start, report_needs_windows, save_decision,
+    FINISH_STATUSES, HUMAN_RATINGS, Deviation, DispatchLink, ReportError, record_finish, record_start,
+    report_needs_windows, save_decision,
 )
 from .router.rules import ROLES, RouteRulesError, load_route_rules
 from .store import StoreError, open_db
@@ -117,6 +119,63 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
         print(f'Warning {warning}')
 
 
+def brief_lines(choice, version):
+    lines = [f'route {choice.route_id} strategy v{version} facts {choice.facts_as_of or "unknown"}']
+    if choice.primary is None:
+        return [*lines, 'No eligible candidate', 'Launch unavailable']
+    for candidate in (choice.primary, *choice.fallbacks[:1]):
+        status = candidate.posture
+        if any(window.prediction.status == 'exhausts_before_reset' for window in candidate.quota.windows):
+            status = 'prepare fallback'
+        lines.append(f'{candidate.candidate_id} {candidate.agent} {candidate.model} {candidate.effort or "-"} '
+                     f'@{candidate.account} {status}')
+    launch = choice.primary.launch.to_payload()
+    descriptions = {'existing_rootorc': 'Continue in existing rootorc', 'launch_unverified': 'Launch unavailable'}
+    lines.append(' && '.join(map(shlex.join, launch['steps'])) or descriptions[launch['method']])
+    return lines
+
+
+def _read_choice(conn, request, rules, accounts, quota_rules, now, today, *, brief):
+    with conn:
+        conn.execute('BEGIN IMMEDIATE' if brief else 'BEGIN')
+        catalog = build_routing_catalog(conn, today)
+        choice = recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                           catalog=catalog, now=now, today=today)
+        version = None
+        if brief:
+            from .strategy_version import effective_version
+
+            version = effective_version(conn, rules=rules, accounts=accounts, quota_rules=quota_rules,
+                                        catalog=catalog, now=now, today=today)
+    return choice, version
+
+
+def choose(conn, request, rules, accounts, quota_rules, now, today, *, brief):
+    choice, version = _read_choice(conn, request, rules, accounts, quota_rules, now, today, brief=brief)
+    primary = choice.primary
+    if primary:
+        risky = {window.row.source for window in primary.quota.windows if window.row and (
+            window.prediction.status == 'exhausts_before_reset' or (
+                window.row.used_percent is not None and window.row.used_percent >= 90
+                and (window.row.resets_at is None or window.row.resets_at > now)
+            )
+        )}
+        if risky:
+            request_refresh(conn, 'recommend', primary.account, primary.agent, now, sources=risky)
+            root = data_dir()
+            if health(root, now=now)[0] != 0:
+                try:
+                    collected = collect_scheduled(conn, root=root, collector=collect_quota, now=now,
+                                                  quota_rules=quota_rules, pending_only=True, accounts=accounts)
+                except (OSError, sqlite3.Error, ValueError):
+                    collected = None
+                if collected is not None:
+                    now, today = _clock()
+                    choice, version = _read_choice(conn, request, rules, accounts, quota_rules, now, today, brief=brief)
+    save_decision(conn, choice, now, rules.version)
+    return choice, version
+
+
 def recommend_main(argv: list[str] | None = None) -> int:
     try:
         rules = load_route_rules()
@@ -129,21 +188,21 @@ def recommend_main(argv: list[str] | None = None) -> int:
         parser.add_argument('--role', choices=ROLES, required=True)
         parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
         parser.add_argument('--specialty')
-        parser.add_argument('--json', action='store_true')
+        output = parser.add_mutually_exclusive_group()
+        output.add_argument('--brief', action='store_true', help='Show the shortlist and launch command (default).')
+        output.add_argument('--explain', action='store_true', help='Show full reasons and evidence.')
+        output.add_argument('--json', action='store_true')
         args = parser.parse_args(argv)
         accounts = load_accounts()
         quota_rules = load_quota_rules()
         now, today = _clock()
         with closing(open_db()) as conn:
-            with conn:
-                conn.execute('BEGIN')
-                catalog = build_routing_catalog(conn, today)
-                choice = recommend(
-                    conn, RouteRequest(args.role, args.task, args.specialty), accounts=accounts, rules=rules,
-                    quota_rules=quota_rules, catalog=catalog, now=now, today=today,
-                )
-            save_decision(conn, choice, now, rules.version)
-        _print_recommendation(choice.to_payload(), args.json)
+            choice, version = choose(conn, RouteRequest(args.role, args.task, args.specialty), rules, accounts,
+                                     quota_rules, now, today, brief=not (args.json or args.explain))
+        if version is None:
+            _print_recommendation(choice.to_payload(), args.json)
+        else:
+            print('\n'.join(brief_lines(choice, version)))
         return 0
     except (AccountError, LabelError, MappingError, StoreError, sqlite3.Error, OSError, ValueError, KeyError,
             TypeError, OverflowError) as error:
@@ -154,22 +213,17 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     statuses, refreshed = {}, set()
     if not cached:
         try:
-            if needs_refresh(conn, now, rules.max_age_minutes):
-                result = collect_scheduled(
-                    conn, root=data_dir(), collector=collect_quota, now=now, accounts=accounts,
-                    schedule_minutes=rules.max_age_minutes, max_age_minutes=rules.max_age_minutes,
-                )
-                if result is not None:
-                    statuses = result.statuses
-                    refreshed = result.reading_keys
-                else:
-                    now, _ = _clock()
+            result = collect_scheduled(conn, root=data_dir(), collector=collect_quota, now=now,
+                                       accounts=accounts, quota_rules=rules)
+            if result is not None:
+                statuses = result.statuses
+                refreshed = result.reading_keys
         except Exception:
             # A failed refresh must not prevent reporting with the cache.
             statuses = dict.fromkeys(SOURCES, 'failed')
         if statuses:
             now, _ = _clock()
-    windows = latest_quota(conn, accounts, now, rules.max_age_minutes)
+    windows = latest_quota(conn, accounts, now, rules)
     for index, window in enumerate(windows):
         if window.source in statuses:
             identity = (window.source, window.account, window.pool, window.period,
@@ -182,8 +236,14 @@ def _report_windows(conn, accounts, rules, now, *, cached):
 
 def report_main(argv: list[str] | None = None) -> int:
     parser = FixedErrorParser(prog='opena2a report', description='Record quota readings around a confirmed dispatch.')
-    parser.add_argument('--route-id', required=True)
-    parser.add_argument('--candidate-id', required=True)
+    parser.add_argument('--route-id')
+    parser.add_argument('--candidate-id')
+    parser.add_argument('--dispatch-id')
+    parser.add_argument('--run')
+    parser.add_argument('--agent')
+    parser.add_argument('--model')
+    parser.add_argument('--effort')
+    parser.add_argument('--reason')
     parser.add_argument('--phase', required=True, choices=('start', 'finish'))
     parser.add_argument('--status', choices=FINISH_STATUSES)
     parser.add_argument('--human-rating', choices=HUMAN_RATINGS)
@@ -195,17 +255,37 @@ def report_main(argv: list[str] | None = None) -> int:
             parser.error('status is required for finish only')
         if args.phase == 'start' and args.human_rating is not None:
             parser.error('human rating is allowed for finish only')
+        fields = (args.agent, args.model, args.effort, args.reason)
+        deviation = None
+        if any(field is not None for field in fields):
+            if args.phase != 'start' or not all(fields) or not args.dispatch_id or args.candidate_id not in (None, 'deviation'):
+                parser.error('deviation requires all fields and a dispatch ID at start')
+            deviation = Deviation(*fields)
+            args.candidate_id = 'deviation'
+        if args.run is not None and (not args.dispatch_id or args.phase != 'start'):
+            parser.error('run requires a dispatch ID at start')
+        link = DispatchLink(args.dispatch_id, args.run, deviation) if args.dispatch_id else None
         now, _ = _clock()
         with closing(open_db()) as conn:
+            if args.phase == 'finish' and link is not None:
+                row = conn.execute('SELECT route_id, candidate_id FROM dispatch_links WHERE dispatch_id = ?',
+                                   (link.dispatch_id,)).fetchone()
+                if row is None:
+                    raise ReportError('dispatch_unknown')
+                if args.route_id not in (None, row['route_id']) or args.candidate_id not in (None, row['candidate_id']):
+                    raise ReportError('dispatch_link_conflict')
+                args.route_id, args.candidate_id = row
+            if not args.route_id or not args.candidate_id:
+                parser.error('route and candidate required')
             windows, warnings = [], ()
             if report_needs_windows(
-                conn, args.route_id, args.candidate_id, args.phase, now, args.status, args.human_rating,
+                conn, args.route_id, args.candidate_id, args.phase, now, args.status, args.human_rating, deviation,
             ):
                 now, windows, warnings = _report_windows(
                     conn, load_accounts(), load_quota_rules(), now, cached=args.cached,
                 )
             if args.phase == 'start':
-                receipt = record_start(conn, args.route_id, args.candidate_id, now, windows)
+                receipt = record_start(conn, args.route_id, args.candidate_id, now, windows, link=link)
             else:
                 receipt = record_finish(
                     conn, args.route_id, args.candidate_id, now, windows, args.status, args.human_rating,
@@ -216,8 +296,6 @@ def report_main(argv: list[str] | None = None) -> int:
             print(json.dumps(output))
         else:
             print(f'{receipt.route_id} {receipt.candidate_id} {receipt.phase} {receipt.status}')
-            for warning in output['warnings']:
-                print(f'Warning {warning}')
         return 0
     except (AccountError, StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, OverflowError) as error:
         return print_route_error(error)

@@ -8,7 +8,7 @@ from pathlib import Path
 from ..catalog.inventory import latest_inventory
 from ..paths import config_dir
 from ..router.rules import RULES_PATH, RouteRulesError
-from ..strategy import audit, compare, latest_snapshots, read_snapshot, save_snapshot, select_snapshots
+from ..strategy import audit, compare, latest_audit, latest_snapshots, read_snapshot, save_snapshot, select_snapshots
 from ..strategy_config import EXPECTATIONS_FILE, RSI_FILE, load_settings
 from ..timeutil import utc_now
 from .delivery import FEISHU_FAILED, atomic_private_text
@@ -24,7 +24,7 @@ def _file_digest(path: Path) -> str | None:
         return None
 
 
-def _fingerprint(conn, rules_path, inputs) -> str:
+def _fingerprint(conn, rules_path, inputs, *, routing=False) -> str:
     files = {
         'accounts': config_dir() / 'accounts.toml', 'rules': rules_path,
         'expectations': config_dir() / EXPECTATIONS_FILE,
@@ -38,6 +38,18 @@ def _fingerprint(conn, rules_path, inputs) -> str:
             (model.agent, model.model, model.effort or '', model.cli_model_id)
             for source in latest_inventory(conn).values() for model in source['models']
         )
+    if not routing and (audit_result := latest_audit(conn)) is not None:
+        data['dispatch_audit'] = {key: audit_result[key] for key in ('run', 'since', 'complete', 'counts')}
+    if routing:
+        data['routing'] = [
+            _file_digest(config_dir() / 'labels.toml'),
+            *(_file_digest(rules_path.parent.parent / name) for name in (
+                'labels.toml', 'aa-map.toml', 'rules/tiers.toml', 'rules/quota.toml',
+            )),
+            list(conn.execute('SELECT coalesce(max(id), 0), count(*), max(started_at) FROM quota_runs').fetchone()),
+            [list(row) for row in conn.execute('SELECT route_id, target_role, started_at, finished_at, status, '
+                                              'human_rating FROM outcomes ORDER BY route_id, target_role')],
+        ]
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 

@@ -61,6 +61,9 @@ def main(argv=None):
     if args_list and args_list[0] == 'strategy':
         from . import cli_strategy
         return cli_strategy.main(args_list[1:])
+    if args_list and args_list[0] == 'dispatch':
+        from . import cli_dispatch
+        return cli_dispatch.main(args_list[1:])
     if args_list and args_list[0] in ('recommend', 'report'):
         from . import cli_recommend
         if args_list[0] == 'recommend':

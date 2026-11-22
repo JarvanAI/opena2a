@@ -95,14 +95,16 @@ opena2a --demo
 运行 `opena2a accounts show` 查看订阅状态、已记录的额度用量和重置卡，或加 `--json` 查看结构化输出。命令读取本地缓存，推算的重置时间标为 `projected`。月度推算需要两条相隔一个月度窗口的重置记录。已知订阅续费日时，可在 `accounts.toml` 中设置 `renews_on = 2030-01-02`。
 
 ```sh
-opena2a recommend --role suborc --task design --json
-opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase start
-opena2a report --route-id '<route-id>' --candidate-id '<candidate-id>' --phase finish --status completed
+opena2a strategy version
+opena2a recommend --role worker --task implement --brief
+opena2a dispatch --role worker --task implement -- --worktree current --spec-file '<task-file>'
+opena2a report --phase finish --dispatch-id '<dispatch-id>' --status completed
+opena2a dispatch audit --run '<run-id>'
 ```
 
-在派活前报告 start，在任务结束后报告 finish。两个阶段默认在来源缓存过期时刷新一次，加 `--cached` 可直接用缓存读数。配套 worker 用自己的候选 ID 单独报告起止。
+用 `--explain` 查看完整推荐依据，用 `--json` 读取结构化结果。一步派活凭 Orca 回执登记 start。补记已有 start 时，向 `report --phase start` 提供确切的 route、candidate 和 dispatch ID。
 
-用 Python 3.11 或更高版本安装 OpenA2A，再从仓库复制共享 Skill。使用其他 Skills 目录的 Agent 可链接到共享目录。启动前如何确认候选、工作区和账号，见 [OpenA2A Skill](skills/opena2a/SKILL.md)。
+用 Python 3.11 或更高版本安装 OpenA2A，再从仓库复制或链接共享 Skill。 [OpenA2A Skill](skills/opena2a/SKILL.md)
 
 ```sh
 mkdir -p ~/.agents/skills

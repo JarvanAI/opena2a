@@ -64,7 +64,7 @@ class CliQuotaTests(unittest.TestCase):
             '[[account]]\nid = "<agy-b>"\nagent = "antigravity"\n'
         )
         before = datetime(2030, 1, 1, 23, 59).astimezone()
-        at = format_utc(before - timedelta(minutes=30))
+        at = format_utc(before - timedelta(minutes=181))
         with closing(open_db()) as conn, conn:
             run = conn.execute('INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, 1)',
                                ('agy-auth', at)).lastrowid
@@ -111,7 +111,7 @@ class CliQuotaTests(unittest.TestCase):
         with closing(open_db()) as conn, conn:
             conn.executemany(
                 'INSERT INTO quota_runs(source, started_at, ok) VALUES (?, ?, 1)',
-                ((source, format_utc(now - timedelta(minutes=11 if source == 'agy-auth' else 5)))
+                ((source, format_utc(now - timedelta(minutes=181 if source == 'agy-auth' else 5)))
                  for source in SOURCES),
             )
         with (
@@ -120,12 +120,29 @@ class CliQuotaTests(unittest.TestCase):
         ):
             code, out, err = self.invoke('show', '--json')
         collect.assert_called_once()
-        self.assertIn('refreshing quota (older than 10 minutes)', err)
+        self.assertIn('refreshing due quota sources', err)
+        self.assertEqual(collect.call_args.kwargs['sources'], ['agy-auth'])
         self.assertEqual(code, 0)
         sources = json.loads(out)['sources']
         self.assertEqual(set(sources), set(SOURCES))
         self.assertEqual(sources['agy-auth']['error'], 'timeout')
-        self.assertTrue(all(source['at'] >= format_utc(now) for source in sources.values()))
+        self.assertGreaterEqual(sources['agy-auth']['at'], format_utc(now))
+        self.assertTrue(all(row['at'] < format_utc(now) for source, row in sources.items() if source != 'agy-auth'))
+
+    def test_switch_completion_refreshes_only_the_agents_sources_and_throttles(self):
+        self.write_accounts((self.config / 'accounts.toml').read_text()
+                            + '\n[[account]]\nid = "<grok>"\nagent = "grok"\ngrok_account = "fixture-grok"\n')
+        for agent, account, sources in (
+            ('codex', '<codex>', {'orca', 'codex-auth', 'codex-log'}),
+            ('grok', '<grok>', {'grok-switch', 'orca'}),
+            ('antigravity', '<agy>', {'agy-auth', 'orca'}),
+        ):
+            with self.subTest(agent=agent), patch('opena2a.cli_quota.collect_quota') as collect:
+                args = ('switch-complete', '--agent', agent, '--account', account)
+                self.assertEqual(self.invoke(*args), (0, 'refresh requested\n', ''))
+                self.assertEqual(self.invoke(*args), (0, 'refresh already scheduled or throttled\n', ''))
+                collect.assert_called_once()
+                self.assertEqual(set(collect.call_args.kwargs['sources']), sources)
 
     def test_show_cached_prints_stored_warnings(self):
         self.write_accounts(

@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 from ..catalog.inventory import EFFORTS
 from ..quota.accounts import Account, AccountError, is_account_id, is_agyw_profile, load_accounts
-from ..timeutil import utc_now
+from ..quota.collect import latest_active
+from ..quota.forecast import load_quota_rules
+from ..runner import resolve_orca
+from ..timeutil import format_utc, utc_now
 
 if TYPE_CHECKING:
     from .recommend import Candidate
@@ -102,10 +108,12 @@ def _terminal_dispatch(terminal: str, spec_file: str) -> list[str]:
 
 
 def _generic_dispatch(spec: LaunchSpec, worktree: str, spec_file: str) -> list[str]:
-    argv = [
-        'orca', 'orchestration', 'worker-start', '--agent', spec.agent, '--model', spec.cli_model_id,
-        '--worktree', worktree, '--spec-file', spec_file,
-    ]
+    return ['orca', 'orchestration', 'worker-start',
+            *worker_selection(spec, options=('--worktree', worktree, '--spec-file', spec_file))]
+
+
+def worker_selection(spec: LaunchSpec, *, options=()) -> list[str]:
+    argv = ['--agent', spec.agent, '--model', spec.cli_model_id, *options]
     if spec.agent == 'codex' and spec.effort is not None:
         argv.extend(['--effort', spec.effort])
     return argv
@@ -130,6 +138,59 @@ def launch_argv(
             raise LaunchError('launch_terminal_invalid')
         return _generic_dispatch(spec, worktree, spec_file)
     raise LaunchError(spec.method)
+
+
+def valid_handle(value, prefix):
+    return isinstance(value, str) and re.fullmatch(prefix + r'[A-Za-z0-9_-]{1,96}', value) is not None
+
+
+def call_orca(argv, *, timeout=120):
+    executable = resolve_orca()
+    if executable is None:
+        raise LaunchError('launch_orca_unavailable')
+    try:
+        proc = subprocess.run([executable, *argv[1:]], stdin=None if '-' in argv else subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout, check=False)
+        reply = json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        raise LaunchError('launch_outcome_unknown') from None
+    except (ValueError, UnicodeError):
+        raise LaunchError('launch_receipt_invalid') from None
+    except OSError:
+        raise LaunchError('launch_orca_unavailable') from None
+    if not isinstance(reply, dict) or not isinstance(reply.get('result'), dict):
+        raise LaunchError('launch_failed' if proc.returncode else 'launch_receipt_invalid')
+    result = reply['result']
+    if proc.returncode or reply.get('ok') is not True:
+        if result.get('state') == 'outcome_unknown':
+            dispatch = result.get('dispatchId')
+            suffix = f' {dispatch}' if valid_handle(dispatch, 'ctx_') else ''
+            raise LaunchError('launch_outcome_unknown' + suffix)
+        raise LaunchError('launch_failed')
+    return result
+
+
+@contextmanager
+def checked_launch(conn, spec, accounts, account_id, *, now=None, quota_rules=None):
+    from ..ops.agy_switch_host import launch_fence
+
+    isolated = spec.method == 'agyw'
+    linux = sys.platform.startswith('linux')
+    if isolated and not linux:
+        raise LaunchError('launch_unverified')
+    fence = launch_fence(isolated=isolated) if spec.agent == 'antigravity' and linux else nullcontext()
+    with fence:
+        account = next((item for item in accounts if item.id == account_id and item.agent == spec.agent
+                        and item.tracked and item.id == spec.account), None)
+        if account is None:
+            raise LaunchError('launch_account_mismatch')
+        guard_paused(account)
+        if spec.method == 'orca' and spec.agent in ('antigravity', 'codex'):
+            rules = quota_rules or load_quota_rules()
+            active = latest_active(conn, accounts, now or format_utc(), rules)[spec.agent]
+            if active.account != account.id:
+                raise LaunchError('launch_active_account_changed')
+        yield account
 
 
 class _LaunchParser(argparse.ArgumentParser):

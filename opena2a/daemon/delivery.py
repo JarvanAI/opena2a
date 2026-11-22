@@ -387,6 +387,12 @@ class HumanChannel:
             return 'write_failed'
         message = (f'{record["automatic_completed"]} completed, {record["ongoing_failures"]} ongoing failures, '
                    f'{record["human_required"]} Human decisions')
+        compliance = record.get('dispatch_compliance')
+        rate = '暂不可用'
+        if compliance is not None:
+            recorded, total = compliance['recorded'], compliance['total']
+            rate = f'{recorded / total:.1%} ({recorded}/{total})' if total else '无派活'
+        line = f'\n派活记录合规率 {rate}'
         if self.mode == 'feishu':
             status = self._record(record)
             if status != 'recorded':
@@ -394,8 +400,8 @@ class HumanChannel:
             text = (f'daily_summary automatic_completed={record["automatic_completed"]} '
                     f'ongoing_failures={record["ongoing_failures"]} human_required={record["human_required"]}')
             receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:daily-summary:{record["day"]}').hex
-            return 'recorded' if self._send_feishu(text, receipt) else FEISHU_FAILED
-        return self._publish(record, 'OpenA2A daily runtime summary', message)
+            return 'recorded' if self._send_feishu(text + line, receipt) else FEISHU_FAILED
+        return self._publish(record, 'OpenA2A daily runtime summary', message + line)
 
     def latest_summary(self):
         try:
@@ -478,14 +484,19 @@ def _record_key(record):
 
 def _valid_summary(record):
     counts = ('automatic_completed', 'ongoing_failures', 'human_required')
-    if set(record) != {'type', 'day', 'at', *counts} or record['type'] != 'daily_summary':
+    if set(record) - {'dispatch_compliance'} != {'type', 'day', 'at', *counts} or record['type'] != 'daily_summary':
         return False
     try:
         if date.fromisoformat(record['day']).isoformat() != record['day'] or format_utc(record['at']) != record['at']:
             return False
     except (ValueError, TypeError, AttributeError):
         return False
-    return all(type(record[key]) is int and record[key] >= 0 for key in counts)
+    compliance = record.get('dispatch_compliance')
+    return all(type(record[key]) is int and record[key] >= 0 for key in counts) and (
+        compliance is None or (isinstance(compliance, dict) and set(compliance) == {'recorded', 'total'}
+        and all(type(value) is int for value in compliance.values())
+        and 0 <= compliance['recorded'] <= compliance['total'])
+    )
 
 
 def _reference_lines(references):

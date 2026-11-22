@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import count
 import hashlib
 import hmac
 import json
@@ -292,23 +293,27 @@ def _same_endpoint(left, right):
     )
 
 
-def _paged_workers(reader, cursor, codes, *, runs=None, run=None):
+def _paged_workers(reader, cursor, codes, *, runs=None, run=None, fleet=False):
     rows, seen = [], set()
     position = cursor.worker_page if cursor else None
     started_at_head = position is None
     base_args = ['orchestration', 'worker-list', '--limit', str(_PAGE_LIMIT), '--full']
+    if fleet:
+        base_args.append('--include-remote')
     expected_source = 'all' if run is None else 'flag'
     if run is not None:
         base_args.extend(('--run', run))
-    for _ in range(8):
+    for _ in count() if fleet else range(8):
         args = base_args.copy()
         if position:
             args.extend(('--cursor', position))
         page = reader.query(*args)
+        if fleet and page.get('partialHostErrors'):
+            raise CommandError('orca_worker_incomplete')
         scope = _object(page.get('scope', {}))
         source = scope.get('source')
         if run is None and position is None and source in ('bound', 'flag'):
-            return _workers_by_run(reader, _runs(reader) if runs is None else runs, codes)
+            return _workers_by_run(reader, _runs(reader) if runs is None else runs, codes, fleet=fleet)
         if source != expected_source or (run is not None and scope.get('run') != run):
             raise CommandError('orca_worker_scope')
         rows.extend(_rows(page.get('workers')))
@@ -332,10 +337,10 @@ def _paged_workers(reader, cursor, codes, *, runs=None, run=None):
     return rows
 
 
-def _workers_by_run(reader, runs, codes):
+def _workers_by_run(reader, runs, codes, *, fleet=False):
     workers = {}
     for run in runs:
-        for worker in _paged_workers(reader, None, codes, run=run):
+        for worker in _paged_workers(reader, None, codes, run=run, fleet=fleet):
             dispatch = worker.get('dispatchId')
             if (worker.get('runId') != run or not _identifier(dispatch)
                     or (dispatch in workers and workers[dispatch] != worker)):

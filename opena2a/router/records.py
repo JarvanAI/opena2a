@@ -5,15 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 import json
+import re
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from ..catalog.inventory import EFFORTS
 from ..quota.accounts import is_account_id
 from ..quota.collect import SOURCES, QuotaRow
 from ..quota.forecast import QuotaRules, load_quota_rules
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, TaskDelta
+from .launch import valid_model_id
 from .rules import ROLES, RouteRules, load_route_rules
 
 if TYPE_CHECKING:
@@ -42,6 +45,31 @@ class ReportReceipt:
 class StoredCandidate:
     target_role: str
     data: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Deviation:
+    agent: str
+    model: str
+    effort: str
+    reason: str
+
+    def __post_init__(self):
+        if (not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', self.agent) or not valid_model_id(self.model, allow_space=True)
+                or self.effort not in EFFORTS or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', self.reason)):
+            raise ReportError('deviation_invalid')
+
+
+@dataclass(frozen=True)
+class DispatchLink:
+    dispatch_id: str
+    run_id: str | None = None
+    deviation: Deviation | None = None
+
+    def __post_init__(self):
+        if (not re.fullmatch(r'ctx_[A-Za-z0-9_-]{1,96}', self.dispatch_id)
+                or self.run_id is not None and not re.fullmatch(r'run_[A-Za-z0-9_-]{1,96}', self.run_id)):
+            raise ReportError('dispatch_identity_invalid')
 
 
 def save_decision(conn, result: Recommendation, now: str, rules_version: int) -> None:
@@ -90,8 +118,19 @@ def _capture_windows(windows: list[QuotaRow], account: str | None, pool: str | N
 
 def _report_state(
     conn, route_id: str, candidate_id: str, phase: str, now: str, status: str | None, human_rating: str | None,
+    deviation: Deviation | None = None,
 ) -> tuple[StoredCandidate, sqlite3.Row | None]:
-    candidate = lookup_candidate(conn, route_id, candidate_id)
+    if candidate_id == 'deviation':
+        route = conn.execute('SELECT role FROM decisions WHERE route_id = ?', (route_id,)).fetchone()
+        if route is None:
+            raise ReportError('route_unknown')
+        if phase == 'start' and deviation is None:
+            raise ReportError('deviation_required')
+        candidate = StoredCandidate(route['role'], {'account': None, 'quota': {'pool': None}})
+    else:
+        if deviation is not None:
+            raise ReportError('deviation_candidate_conflict')
+        candidate = lookup_candidate(conn, route_id, candidate_id)
     account, pool = candidate.data['account'], candidate.data['quota']['pool']
     if (account is not None and not is_account_id(account)) or (pool is not None and pool not in POOLS):
         raise ReportError('candidate_invalid')
@@ -113,15 +152,37 @@ def _report_state(
 
 def report_needs_windows(
     conn, route_id: str, candidate_id: str, phase: str, now: str, status: str | None, human_rating: str | None,
+    deviation: Deviation | None = None,
 ) -> bool:
     """Preflight a report before gathering quota facts for a new phase."""
-    _, previous = _report_state(conn, route_id, candidate_id, phase, format_utc(now), status, human_rating)
-    return previous is None or (phase == 'finish' and previous['finished_at'] is None)
+    _, previous = _report_state(conn, route_id, candidate_id, phase, format_utc(now), status, human_rating, deviation)
+    return candidate_id != 'deviation' and (previous is None or (phase == 'finish' and previous['finished_at'] is None))
+
+
+def _bind_dispatch(conn, key, candidate_id, data, link):
+    deviation = link.deviation
+    actual = (deviation.agent, deviation.model, deviation.effort, deviation.reason) if deviation else (
+        data['agent'], data['model'], data['effort'], None,
+    )
+    row = conn.execute('SELECT * FROM dispatch_links WHERE route_id = ? AND target_role = ?', key).fetchone()
+    if row is not None:
+        if (row['dispatch_id'] != link.dispatch_id or row['candidate_id'] != candidate_id
+                or (link.run_id and row['run_id'] not in (None, link.run_id))
+                or tuple(row[field] for field in ('agent', 'model', 'effort', 'reason')) != actual):
+            raise ReportError('dispatch_link_conflict')
+        if link.run_id and not row['run_id']:
+            conn.execute('UPDATE dispatch_links SET run_id = ? WHERE dispatch_id = ?', (link.run_id, link.dispatch_id))
+        return
+    try:
+        conn.execute('INSERT INTO dispatch_links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                     (link.dispatch_id, link.run_id, *key, candidate_id, *actual))
+    except sqlite3.IntegrityError:
+        raise ReportError('dispatch_link_conflict') from None
 
 
 def _report(
     conn, route_id: str, candidate_id: str, phase: str, now: str, windows: list[QuotaRow],
-    status: str, human_rating: str | None,
+    status: str, human_rating: str | None, link: DispatchLink | None = None,
 ) -> ReportReceipt:
     now = format_utc(now)
     try:
@@ -132,7 +193,8 @@ def _report(
         raise
 
     with conn:
-        candidate, previous = _report_state(conn, route_id, candidate_id, phase, now, status, human_rating)
+        candidate, previous = _report_state(conn, route_id, candidate_id, phase, now, status, human_rating,
+                                            link.deviation if link else None)
         account, pool = candidate.data['account'], candidate.data['quota']['pool']
         key = (route_id, candidate.target_role)
 
@@ -145,6 +207,8 @@ def _report(
                 )
             else:
                 readings = json.loads(previous['start_windows'])
+            if link is not None:
+                _bind_dispatch(conn, key, candidate_id, candidate.data, link)
         else:
             if previous['finished_at'] is not None:
                 readings = json.loads(previous['end_windows'])
@@ -159,8 +223,9 @@ def _report(
     return ReportReceipt(route_id, candidate_id, phase, status, warnings if readings else ('quota_no_data',))
 
 
-def record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow]) -> ReportReceipt:
-    return _report(conn, route_id, candidate_id, 'start', now, windows, 'started', None)
+def record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], *,
+                 link: DispatchLink | None = None) -> ReportReceipt:
+    return _report(conn, route_id, candidate_id, 'start', now, windows, 'started', None, link)
 
 
 def record_finish(
@@ -180,7 +245,7 @@ def _comparable_delta(start: dict, end: dict, row, rules: QuotaRules) -> TaskDel
     started, finished = utc_now(row['started_at']), utc_now(row['finished_at'])
     if not (start_observed <= started <= end_observed <= finished and start_observed < end_observed):
         return None
-    if max(started - start_observed, finished - end_observed) > timedelta(minutes=rules.max_age_minutes):
+    if max(started - start_observed, finished - end_observed) > timedelta(minutes=rules.age_minutes(start['source'])):
         return None
     start_reset, end_reset = utc_now(start['resets_at']), utc_now(end['resets_at'])
     if min(start_reset, end_reset) <= end_observed:
@@ -216,7 +281,7 @@ def load_task_deltas(
     ).fetchone()[0]
     if earliest_start is None:
         return []
-    cutoff = format_utc(utc_now(earliest_start) - timedelta(minutes=rules.max_age_minutes))
+    cutoff = format_utc(utc_now(earliest_start) - timedelta(minutes=max(map(rules.age_minutes, SOURCES))))
     open_cutoff = _open_outcome_cutoff(now, route_rules if route_rules is not None else load_route_rules())
     rows = conn.execute(
         'SELECT * FROM outcomes WHERE account = ? AND pool = ? AND started_at <= ? '
@@ -232,10 +297,10 @@ def load_task_deltas(
         # Include observations close enough to dispatch to bound the same task.
         started = row['started_at']
         finished = min(row['finished_at'] or now, now)
-        minimum_observation = format_utc(utc_now(started) - timedelta(minutes=rules.max_age_minutes))
+        at = utc_now(started)
         observed_starts = [
             window['observed_at'] for window in start.values()
-            if minimum_observation <= window['observed_at'] <= started
+            if at - timedelta(minutes=rules.age_minutes(window['source'])) <= utc_now(window['observed_at']) <= at
         ]
         left = min([started, *observed_starts])
         index = len(intervals)

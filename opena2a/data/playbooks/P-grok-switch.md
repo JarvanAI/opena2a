@@ -30,6 +30,8 @@ finish, and verify ordinary and isolated processes holding the affected
 credentials have exited. Use `grok-switch switch <target> --offline` and
 verify the active identity and a clean reopen. Restore the timer to its
 recorded run state when the window ends, including after a failure.
+After verifying the switch, run
+`opena2a quota switch-complete --agent grok --account '<account>'`.
 
 ## Failure and rollback
 

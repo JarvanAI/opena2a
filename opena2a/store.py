@@ -344,6 +344,46 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        """CREATE TABLE strategy_version (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            version INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL,
+            result_digest TEXT NOT NULL,
+            checked_at TEXT NOT NULL,
+            valid_until TEXT NOT NULL
+        )""",
+    ),
+    (
+        """CREATE TABLE dispatch_links (
+            dispatch_id TEXT PRIMARY KEY,
+            run_id TEXT,
+            route_id TEXT NOT NULL,
+            target_role TEXT NOT NULL,
+            candidate_id TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            model TEXT NOT NULL,
+            effort TEXT,
+            reason TEXT,
+            UNIQUE (route_id, target_role),
+            FOREIGN KEY (route_id, target_role) REFERENCES outcomes(route_id, target_role) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE dispatch_audits (
+            scope TEXT PRIMARY KEY,
+            captured_at TEXT NOT NULL,
+            payload TEXT NOT NULL
+        )""",
+    ),
+    (
+        """CREATE TABLE quota_refresh_requests (
+            kind TEXT NOT NULL,
+            account TEXT NOT NULL,
+            sources TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            attempted_at TEXT,
+            PRIMARY KEY (kind, account)
+        )""",
+    ),
 )
 
 

@@ -24,12 +24,13 @@ from ..daemon.orca import (
     RegistryConfig, RuntimeReader, _activity, _endpoint, _identifier, _object,
     _paged_workers, _registry_owners, _rows, _runs, _same_endpoint, _wait, match_screen,
 )
-from ..daemon.service import LockBusy, load_daemon_config, private_lock
+from ..daemon.service import LockBusy, load_daemon_config, private_lock, refresh_after_switch
 from ..directory import read_directory
 from ..paths import config_dir, data_dir
-from ..quota.accounts import load_accounts
+from ..quota.accounts import AccountError, load_accounts
+from ..quota.forecast import load_quota_rules
 from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, run_command
-from ..store import open_db_readonly
+from ..store import StoreError, open_db, open_db_readonly
 from ..timeutil import format_utc
 from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
 from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg, restore_argv
@@ -342,6 +343,7 @@ class LocalHost:
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
         self.agy_versions = {}
         self.exit_shells = {}
+        self.refreshed_switches = set()
         self.routing = AgyRouting(self.account_path, runner=self.accounts.tool)
         self.root = root or data_dir() / 'agy-switch'
         self.config = load_daemon_config()
@@ -1180,6 +1182,18 @@ class LocalHost:
                   'tabs': {key: asdict(pane) for key, pane in plan.tabs.items()},
                   'restored': {key: pane.process for key, pane in plan.restored.items()}}
         atomic_private_text(self.root / (plan.id + '.json'), json.dumps(record))
+        if (plan.finished and plan.verified_account and plan.original != plan.verified_account
+                and plan.id not in self.refreshed_switches):
+            try:
+                root = self.root.parent
+                with closing(open_db(root / 'opena2a.sqlite')) as conn:
+                    refresh_after_switch(conn, root=root, accounts=load_accounts(self.account_path),
+                                         quota_rules=load_quota_rules(), agent='antigravity',
+                                         account=plan.verified_account, runner=self.runner)
+                self.refreshed_switches.add(plan.id)
+            except (AccountError, StoreError, CommandError, sqlite3.Error, OSError, ValueError):
+                # A completed operation retains its receipt even when quota refresh is unavailable.
+                pass
         if plan.event and plan.confirmed:
             observation = record['view']['observation']['state']
             if observation == 'writeback':

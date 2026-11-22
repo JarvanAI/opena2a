@@ -103,3 +103,18 @@ class StrategyDashboardTests(unittest.TestCase):
         live = self.app()
         self.assertIsNone(json.loads(live('/api/strategy')[2])['snapshot'])
         self.assertFalse(self.folder.exists())
+
+    def test_audit_summary_is_visible_without_a_strategy_snapshot(self):
+        from opena2a.router.dispatch_audit import save_audit
+
+        with closing(open_db()) as conn:
+            save_audit(conn, {
+                'run': 'run_fixture', 'since': None, 'complete': True,
+                'counts': {'primary': 2, 'fallback': 1, 'deviation': 0, 'unrecorded': 1},
+                'details': [{'dispatch_id': 'ctx_fixture', 'category': 'unrecorded'}],
+            }, '2030-01-01T12:00:00Z')
+        app = self.app()
+        self.assertIn('派活对账', app('/strategy')[2].decode())
+        view = json.loads(app('/api/strategy')[2])
+        self.assertEqual(view['dispatch_audit']['counts']['unrecorded'], 1)
+        self.assertNotIn('details', view['dispatch_audit'])

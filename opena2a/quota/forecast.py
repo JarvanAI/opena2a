@@ -6,7 +6,7 @@ from pathlib import Path
 import tomllib
 
 from ..timeutil import format_utc, utc_now
-from .collect import OBSERVATION_ORDER
+from .collect import NETWORK_SOURCES, OBSERVATION_ORDER
 
 _RULES_PATH = Path(__file__).resolve().parent.parent / 'data' / 'rules' / 'quota.toml'
 _WINDOW_MINUTES = {'weekly': 10080, 'monthly': 43200}
@@ -22,6 +22,12 @@ class QuotaRules:
     min_window_minutes: float
     reset_match_minutes: float
     inactive_poll_minutes: int = 60
+    network_interval_minutes: int | None = None
+    local_interval_minutes: int | None = None
+
+    def age_minutes(self, source):
+        interval = self.network_interval_minutes if source in NETWORK_SOURCES else self.local_interval_minutes
+        return self.max_age_minutes if interval is None else interval
 
 
 def load_quota_rules(path: Path | None = None) -> QuotaRules:
@@ -37,6 +43,8 @@ def load_quota_rules(path: Path | None = None) -> QuotaRules:
         min_window_minutes=rules['min_window_minutes'],
         reset_match_minutes=rules['reset_match_minutes'],
         inactive_poll_minutes=data.get('inactive_poll_minutes', 60),
+        network_interval_minutes=data.get('network_interval_minutes'),
+        local_interval_minutes=data.get('local_interval_minutes'),
     )
 
 
