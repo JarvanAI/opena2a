@@ -168,6 +168,8 @@ opena2a daemon --health --json
 
 `opena2a quota serve` 在 `127.0.0.1:53430` 启动网页和 `GET /api/quota`。可以用 `--port` 替换端口。面板使用 daemon 已采集的 SQLite 数据，标记陈旧或不可用的读数。Linux 可用包内的 [opena2a-quota.service](opena2a/data/systemd/opena2a-quota.service) 挂到用户级 systemd。
 
+当私有账号配置中有一个 DSH 账号时，daemon 同批读取 DeepSeek 官方余额。它仅从拥有私有权限的 `~/.dsh/.credentials.yaml` 读取 API key。数据库迁移新增独立的 `quota_balances` 表，只保存占位符、余额、币种、可用状态和采集时间。JSON 的 `balances` 字段承载余额，百分比窗口及路由推荐继续使用 `rows`。
+
 ## 平台支持与验证范围
 
 - **Linux**：Python 3.10/3.13 的单元测试、HTTP、图模型及隔离 wheel 检查均通过 CI。

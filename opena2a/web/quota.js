@@ -14,6 +14,11 @@ const messages = {
   agy_invalid_time: 'Antigravity 回傳的採集時間無效',
   grok_inactive_untracked: '非活躍帳號暫無額度來源',
   no_data: '尚無額度讀數', untracked: '目前不追蹤額度窗口',
+  dsh_credential_unverified: 'DSH 憑證權限驗證未通過',
+  dsh_credential_missing: 'DSH 尚未設定 DeepSeek 憑證',
+  dsh_network: 'DeepSeek 連線失敗',
+  dsh_invalid_response: 'DeepSeek 回傳的餘額格式無效',
+  dsh_account_unresolved: '無法確定餘額對應的 DSH 帳號',
   stale: '讀數過期', reset_passed: '已到重置時間，等待新讀數', paused: '帳號已暫停',
 };
 
@@ -82,6 +87,21 @@ function windowView(row) {
   return view;
 }
 
+function balanceView(balance) {
+  const view = element('section', '', 'window');
+  const head = element('div', '', 'window-head');
+  head.append(element('span', 'DeepSeek 餘額'), element('strong',
+    balance.total_balance + ' ' + balance.currency, 'left' + (balance.is_available ? '' : ' low')));
+  const meta = element('p', '', 'meta');
+  meta.append(dated('採集', balance.observed_at), element('span', 'deepseek'));
+  view.append(head, meta);
+  const error = snapshot.sources.deepseek?.error;
+  const flags = [error && (messages[error] || error), balance.stale && messages.stale,
+    !balance.is_available && '餘額不足'].filter(Boolean);
+  if (flags.length) view.append(element('p', flags.join(' · '), 'warning'));
+  return view;
+}
+
 function renderAccounts() {
   const groups = new Map();
   for (const row of snapshot.rows) {
@@ -95,7 +115,9 @@ function renderAccounts() {
     const name = account.replace(/^<|>$/g, '');
     const title = element('header');
     title.append(element('h2', name), element('span', agents[rows[0].agent] || rows[0].agent, 'agent'));
-    card.append(title, ...rows.map(windowView));
+    const balances = snapshot.balances.filter(item => item.account === account);
+    card.append(title, ...rows.filter(row => row.pool || !balances.length).map(windowView),
+      ...balances.map(balanceView));
     const credits = snapshot.reset_credits.find(item => item.account === account);
     if (credits) {
       const meta = element('p', '重置卡 ' + credits.available, 'credits');

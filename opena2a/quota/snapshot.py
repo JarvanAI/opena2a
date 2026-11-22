@@ -5,7 +5,7 @@ from datetime import timedelta
 import json
 
 from ..timeutil import format_utc
-from .collect import latest_credits, latest_quota
+from .collect import latest_balances, latest_credits, latest_quota
 from .forecast import forecast, load_samples
 
 
@@ -56,7 +56,12 @@ def read_snapshot(conn, accounts, rules, current):
         code, _, account = warning.partition(':')
         if code in ('agy_usage_error', 'agy_invalid_time', 'grok_inactive_untracked'):
             account_reasons[account] = code
+    deepseek = sources.get('deepseek', {})
+    for account in accounts:
+        if account.agent == 'dsh' and deepseek.get('error'):
+            account_reasons[account.id] = deepseek['error']
     return {
+        'balances': latest_balances(conn, accounts, now, rules.max_age_minutes),
         'rows': [
             dict(
                 asdict(row), forecast=asdict(value),

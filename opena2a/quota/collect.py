@@ -12,11 +12,13 @@ from ..runner import CommandError, resolve_orca, run_command
 from ..timeutil import format_utc, utc_now
 from .accounts import Account, is_account_id
 from .codex_log import latest_codex_log_limits
+from .deepseek import fetch_balance, read_dsh_key
 from .model import Observation, ParseResult, QuotaSourceError, ResetCredits
 from .orca import parse_orca
 from .switch_tools import parse_agy_auth, parse_codex_auth, parse_grok_switch, read_codex_auth
 
 SOURCES = ('agy-auth', 'grok-switch', 'codex-auth', 'orca', 'codex-log')
+COLLECTABLE_SOURCES = (*SOURCES, 'deepseek')
 SOURCE_PRIORITY = {'orca': 0, 'codex-log': 1, 'codex-auth': 2, 'agy-auth': 2, 'grok-switch': 2}
 _LATEST_ORDER = (
     'observed_at DESC, CASE source '
@@ -164,7 +166,7 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
     with conn:
         run = conn.execute(
             'INSERT INTO quota_runs(source, started_at, ok, error, observation_count, warnings) VALUES (?, ?, ?, ?, ?, ?)',
-            (source, now, error is None, error, len(parsed.observations), json.dumps(parsed.warnings)),
+            (source, now, error is None, error, len(parsed.observations) + len(parsed.balances), json.dumps(parsed.warnings)),
         ).lastrowid
         conn.executemany("""
             INSERT INTO quota_observations
@@ -180,6 +182,11 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
             'INSERT INTO reset_credits VALUES (?, ?, ?, ?, ?)',
             ((run, item.account, item.observed_at, item.available, json.dumps(item.expiries))
              for item in parsed.credits),
+        )
+        conn.executemany(
+            'INSERT INTO quota_balances VALUES (?, ?, ?, ?, ?, ?)',
+            ((run, item.account, item.currency, item.total_balance, item.is_available, item.observed_at)
+             for item in parsed.balances),
         )
         agent = _ACTIVE_AGENTS.get(source)
         account = parsed.active.get(agent)
@@ -201,10 +208,12 @@ def collect_quota(
     home = codex_home if codex_home is not None else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     result = CollectResult({}, {}, [])
     active = {}
-    for source in SOURCES:
+    dsh_accounts = [account for account in accounts if account.agent == 'dsh']
+    selected = sources if sources is not None else (COLLECTABLE_SOURCES if dsh_accounts else SOURCES)
+    for source in COLLECTABLE_SOURCES:
         if stop is not None and stop.is_set():
             break
-        if sources is not None and source not in sources:
+        if source not in selected:
             continue
         parsed = ParseResult()
         error = None
@@ -227,17 +236,24 @@ def collect_quota(
                 raise
 
         try:
-            parsed = _collect_source(source, accounts, measured, now, home, active, max_age_minutes)
+            if source == 'deepseek':
+                if len(dsh_accounts) != 1:
+                    raise QuotaSourceError('dsh_account_unresolved')
+                key = read_dsh_key()
+                network_calls = 1
+                parsed.balances = fetch_balance(dsh_accounts[0].id, key, now)
+            else:
+                parsed = _collect_source(source, accounts, measured, now, home, active, max_age_minutes)
         except (CommandError, QuotaSourceError) as err:
             error = err.code
         except json.JSONDecodeError:
             error = 'bad_json'
-        if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits):
+        if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits or parsed.balances):
             error = 'no_data'
         active.update(parsed.active)
         result.reading_keys.update(_save_run(conn, source, now, parsed, error))
         result.statuses[source] = error or 'ok'
-        result.counts[source] = len(parsed.observations)
+        result.counts[source] = len(parsed.observations) + len(parsed.balances)
         result.warnings.extend(parsed.warnings)
         requests = 'unknown' if network_calls or (source == 'orca' and error != 'orca_cli_missing') else 0
         result.costs[source] = SourceCost(error or 'ok', round(1000 * (time.monotonic() - started)),
@@ -325,6 +341,29 @@ def latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]:
             expiries = tuple(json.loads(row['expiries']))
         credits.append(ResetCredits(row['account'], row['observed_at'], row['available'], expiries))
     return credits
+
+
+def latest_balances(conn, accounts, now, max_age_minutes):
+    ids = {account.id for account in accounts if account.agent == 'dsh'}
+    if not ids:
+        return []
+    rows = conn.execute("""
+        WITH ranked AS (
+            SELECT account, currency, total_balance, is_available, observed_at,
+                   row_number() OVER (
+                       PARTITION BY account, currency ORDER BY observed_at DESC, run_id DESC
+                   ) AS rank
+            FROM quota_balances JOIN quota_runs ON quota_runs.id = run_id
+            WHERE quota_runs.ok AND quota_runs.source = 'deepseek'
+        )
+        SELECT account, currency, total_balance, is_available, observed_at FROM ranked
+        WHERE rank = 1 ORDER BY account, currency
+    """)
+    return [
+        dict(row, is_available=bool(row['is_available']),
+             stale=_age_minutes(row['observed_at'], now) > max_age_minutes)
+        for row in rows if row['account'] in ids
+    ]
 
 
 def needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bool:

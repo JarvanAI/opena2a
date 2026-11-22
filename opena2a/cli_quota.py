@@ -11,7 +11,7 @@ from .daemon.service import collect_scheduled
 from .paths import data_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.cache_stats import collect_cache_stats, summarize
-from .quota.collect import SOURCES, collect_quota, needs_refresh
+from .quota.collect import COLLECTABLE_SOURCES, collect_quota, needs_refresh
 from .quota.forecast import load_quota_rules
 from .quota.model import QuotaSourceError
 from .quota.snapshot import read_snapshot
@@ -66,6 +66,12 @@ def _refresh(conn, accounts, args, rules) -> int:
     return 0 if 'ok' in result.statuses.values() else 2
 
 
+def _balance_state(row, sources) -> str:
+    error = sources.get('deepseek', {}).get('error')
+    return ','.join(filter(None, (error, 'stale' if row['stale'] else None,
+                                  None if row['is_available'] else 'unavailable'))) or 'ok'
+
+
 def _show(conn, accounts, args, rules) -> int:
     if not args.cached and needs_refresh(conn, max_age_minutes=rules.max_age_minutes):
         collected = collect_scheduled(
@@ -90,7 +96,9 @@ def _show(conn, accounts, args, rules) -> int:
         f"source_{source.replace('-', '_')}_{status['error']}"
         for source, status in sources.items() if not status['ok']
     ])
+    balances = snapshot['balances']
     if args.compact:
+        balance_accounts = {row['account'] for row in balances}
         _table(
             ('account', 'agent', 'pool', 'window', 'left', 'reset', 'checked', 'state'),
             [
@@ -101,7 +109,11 @@ def _show(conn, accounts, args, rules) -> int:
                     ','.join(filter(None, (row['reason'], *row['flags'])))
                     or ('-' if row['status'] == 'ok' else row['status']),
                 )
-                for row in rows
+                for row in rows if row['account'] not in balance_accounts or row['pool'] is not None
+            ] + [
+                (row['account'], 'dsh', 'balance', '-', f'{row["total_balance"]} {row["currency"]}',
+                 '-', _local_time(row['observed_at']), _balance_state(row, sources))
+                for row in balances
             ],
         )
     else:
@@ -117,6 +129,11 @@ def _show(conn, accounts, args, rules) -> int:
                 for row in rows
             ],
         )
+    if not args.compact:
+        for row in balances:
+            state = _balance_state(row, sources)
+            print(f'balance {row["account"]}: {row["total_balance"]} {row["currency"]}'
+                  f', checked {_local_time(row["observed_at"])} ({state})')
     for item in snapshot['reset_credits']:
         expiry = f', next expires {_local_time(item["expiries"][0])}' if item['expiries'] else ''
         print(f'reset credits {item["account"]}: {item["available"]} available{expiry}')
@@ -178,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     refresh = commands.add_parser('refresh', help='Collect and store fresh quota facts')
     refresh.add_argument(
-        '--source', action='append', choices=SOURCES,
+        '--source', action='append', choices=COLLECTABLE_SOURCES,
         help='--source orca alone cannot attribute quotas for agents with multiple accounts. '
              'Codex, Antigravity, and Grok require their matching switch-tool sources.',
     )
