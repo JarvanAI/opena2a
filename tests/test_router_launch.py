@@ -75,7 +75,7 @@ class LaunchTests(unittest.TestCase):
         command.chmod(0o700)
         shared = {
             'statusLine': {'command': str(command), 'padding': 0},
-            'title': {'command': str(command)},
+            'title': {'command': f'{shlex.quote(str(command))} --no-color'},
         }
         source.parent.mkdir(parents=True)
         source.write_text(json.dumps({**shared, 'theme': 'default'}), encoding='utf-8')
@@ -133,13 +133,21 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
                 self.assertEqual(target.read_bytes(), original)
 
-    def test_agy_launch_copies_safe_key_when_other_command_is_relative(self):
+    def test_agy_launch_copies_safe_key_when_other_command_is_invalid(self):
         target, shared, command = self._status_settings()
         source = self.home / '.gemini/antigravity-cli/settings.json'
-        defaults = {**shared, 'title': {'command': command.name}}
-        source.write_text(json.dumps(defaults), encoding='utf-8')
-        self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
-        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'statusLine': shared['statusLine']})
+        invalid_commands = {
+            'relative executable': f'{shlex.quote(os.path.relpath(command))} --no-color',
+            'unbalanced quote': f'{shlex.quote(str(command))} "--no-color',
+            'empty command': ' ',
+        }
+        for reason, invalid in invalid_commands.items():
+            with self.subTest(reason=reason):
+                target.unlink(missing_ok=True)
+                defaults = {**shared, 'title': {'command': invalid}}
+                source.write_text(json.dumps(defaults), encoding='utf-8')
+                self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
+                self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'statusLine': shared['statusLine']})
 
     def test_agy_launch_refuses_symlink_and_nonregular_settings(self):
         target, _, _ = self._status_settings()
