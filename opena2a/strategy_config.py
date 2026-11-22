@@ -34,6 +34,7 @@ class Expectation:
     models: tuple[ModelSelector, ...]
     plan: str | None
     origin: str
+    chain_plans: tuple[str | None, ...] | None = None
     require_default: bool = False
 
 
@@ -135,6 +136,8 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         allowed = {'id', 'kind', 'role', 'task', 'specialty', 'origin', 'summary', field}
         if kind == 'exclude':
             allowed.add('plan')
+        if kind == 'chain':
+            allowed.add('plans')
         if kind == 'prefer_when_present':
             allowed.add('require_default')
         if entry.keys() - allowed or (
@@ -162,11 +165,18 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             raise RouteRulesError('strategy_expectation_selector') from None
         if not models or any(a.matches(b) or b.matches(a) for i, a in enumerate(models) for b in models[i + 1:]):
             raise RouteRulesError('strategy_expectation_selector')
+        chain_plans = None
+        if 'plans' in entry:
+            values = entry['plans']
+            if (not isinstance(values, list) or len(values) != len(models)
+                    or any(plan != '*' and not _matches(plan, _IDENTIFIER) for plan in values)):
+                raise RouteRulesError(code)
+            chain_plans = tuple(None if plan == '*' else plan for plan in values)
         require_default = entry.get('require_default', False)
         if type(require_default) is not bool:
             raise RouteRulesError(code)
         ids.add(identifier)
         expectations.append(Expectation(
-            identifier, kind, role, task, specialty, models, plan, origin, require_default=require_default,
+            identifier, kind, role, task, specialty, models, plan, origin, chain_plans, require_default,
         ))
     return tuple(expectations), digest

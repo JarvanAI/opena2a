@@ -116,6 +116,24 @@ summary = "Fixture private rule summary"
         path.chmod(0o644)
         self.assertEqual(self.invoke('check'), (2, '', 'strategy_config_permissions\n'))
 
+    def test_chain_expectation_checks_ultra_plan_and_astra_high_without_full_inventory(self):
+        path = self.expectation()
+        example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
+        path.write_bytes(example.read_bytes())
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        variants = (
+            ('model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra"',
+             'model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "pro"'),
+            ('model = "codex/gpt-6.2-astra/high", pool', 'model = "codex/gpt-6.2-astra/xhigh", pool'),
+        )
+        proposed = self.root / 'proposed-rules.toml'
+        for before, after in variants:
+            with self.subTest(after=after):
+                proposed.write_text(RULES_PATH.read_text().replace(before, after), encoding='utf-8')
+                code, out, err = self.invoke('check', '--rules', str(proposed))
+                self.assertEqual((code, err), (1, ''))
+                self.assertIn('rootorc-chain-order', out)
+
     def test_guarded_change_uses_confirmed_baseline_and_retains_old_protection(self):
         self.expectation()
         baseline = self.snapshot('--label', 'approved')

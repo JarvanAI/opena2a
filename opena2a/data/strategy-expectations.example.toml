@@ -62,7 +62,9 @@ models = [
   "claude/opus/xhigh",
   "antigravity/claude-opus-5-5",
   "antigravity/gemini-4-neon/xhigh",
-  "codex/gpt-6.2-astra",
+  "codex/gpt-6.2-astra/high",
 ]
+# Each plan lines up with the model above. An asterisk means the rule has no plan restriction.
+plans = ["pro", "ultra", "*", "*"]
 origin = "Human 2030-01-01"
-summary = "示例要求候选按 Claude Opus、Antigravity Opus、Neon、Astra 的顺序排列"
+summary = "示例顺序为 Claude Pro Opus xhigh、Antigravity Ultra Opus、Neon xhigh、Astra high"

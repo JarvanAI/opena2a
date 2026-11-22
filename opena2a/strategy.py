@@ -120,6 +120,10 @@ def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
                 ok = (len(chain) == len(entry.models)
                       and all(expected.matches(actual) for expected, actual in zip(entry.models, chain))
                       and -1 not in order and order == sorted(order))
+                if ok and entry.chain_plans is not None:
+                    ok = (entry.chain_plans == tuple(item.plan for item in rules.rootorc_chain)
+                          and all(entry.chain_plans[index] in (None, plans[candidate.account])
+                                  for index, candidate in zip(order, ranked)))
             applicable = True
             if not ok:
                 failed.append({'role': request.role, 'task_kind': request.task_kind, 'specialty': request.specialty})
