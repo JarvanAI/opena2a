@@ -9,8 +9,10 @@ from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
 from .router.rules import RouteRulesError
 from .store import open_db_readonly
-from .strategy import compare, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
+from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_settings
+from .strategy_review import review_status
+from .strategy_review_diff import build_diff
 
 
 def _choice(candidate: dict | None) -> dict | None:
@@ -33,11 +35,27 @@ def _key(route):
     return route['role'], route['task_kind'], route['specialty']
 
 
+def _llm_review(root, previous, current, source, comparison, settings):
+    try:
+        diff = build_diff(previous, current, source, comparison=comparison, max_input_chars=settings.max_input_chars)
+    except RouteRulesError:
+        return None
+    record = review_status(root, diff, settings)
+    if record is None:
+        return None
+    result = record['result'] or {}
+    return {
+        'status': record['status'], 'verdict': result.get('verdict'), 'summary': result.get('summary'),
+        'findings': result.get('findings', []), 'provider': record['provider'], 'model': record['model'],
+        'reviewed_at': record['reviewed_at'], 'error_code': record.get('error_code'),
+    }
+
+
 def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
         'routes': [], 'expectations': None, 'backup_coverage': [],
-        'dispatch_audit': None,
+        'dispatch_audit': None, 'llm_review': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
     database = root.parent / 'opena2a.sqlite'
@@ -52,20 +70,27 @@ def strategy_view(root: Path) -> dict:
     current = read_snapshot(latest)
     baseline = confirmed_snapshot(root)
     metadata = current.get('rule_metadata', {})
-    protected = set(load_settings().confirm_rules)
+    settings = load_settings()
+    protected = set(settings.confirm_rules)
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
                 confirmed=baseline.name if baseline else None, expectations=current.get('expectations'),
                 backup_coverage=current.get('backup_coverage', []))
     changes = {}
     try:
-        paths = select_snapshots(root, None, latest, effective_only=True)
+        start, _, source = select_snapshots(root, None, latest, effective_only=True, allow_first=True)
     except RouteRulesError as error:
         if error.code != 'strategy_snapshots_missing':
             raise
     else:
-        diff = compare(*paths)
-        view['comparison'] = {key: diff[key] for key in ('from', 'baseline', 'summary', 'human_review_count')}
-        changes = {_key(row): row for row in diff['comparisons']}
+        previous, comparison = None, None
+        if start is not None:
+            previous = current if start == latest else read_snapshot(start)
+            comparison = compare_snapshots(previous, current, source)
+            view['comparison'] = {'from': start.name, **{
+                key: comparison[key] for key in ('baseline', 'summary', 'human_review_count')
+            }}
+            changes = {_key(row): row for row in comparison['comparisons']}
+        view['llm_review'] = _llm_review(root, previous, current, source, comparison, settings.llm_review)
 
     for route in current['routes']:
         change = changes.pop(_key(route), None)

@@ -111,6 +111,46 @@ function renderDispatchAudit(audit) {
     : '暂无完整的派活对账。';
 }
 
+function reviewViewModel(review) {
+  const empty = { label: '暂无本次差异的 LLM 审查', tone: 'muted', summary: '', metadata: '', findings: [] };
+  if (!review) return empty;
+  const route = [review.provider, review.model].filter(value => typeof value === 'string' && value).join(' / ');
+  const metadata = [route, review.reviewed_at].filter(value => typeof value === 'string' && value).join(' · ');
+  if (review.status === 'failed') {
+    const code = typeof review.error_code === 'string' && /^review_[a-z_]{1,40}$/.test(review.error_code)
+      ? ` · ${review.error_code}`
+      : '';
+    return { ...empty, label: '审查降级' + code, tone: 'warning', metadata };
+  }
+  const verdicts = new Map([
+    ['ok', ['通过', 'muted']],
+    ['needs_human', ['建议核对', 'pending']],
+    ['suspect_regression', ['疑似回归', 'warning']],
+  ]);
+  const status = verdicts.get(review.verdict);
+  if (review.status !== 'ok' || !status) return empty;
+  const [label, tone] = status;
+  const findings = (Array.isArray(review.findings) ? review.findings : []).map(finding =>
+    [finding.severity, finding.scope, finding.rule_id, finding.message]
+      .filter(value => typeof value === 'string' && value).join(' · '));
+  return { label, tone, summary: typeof review.summary === 'string' ? review.summary : '', metadata, findings };
+}
+
+function renderReview(review) {
+  const view = reviewViewModel(review);
+  const status = byId('review-status');
+  status.textContent = view.label;
+  status.className = view.tone;
+  for (const [id, text] of [['review-summary', view.summary], ['review-meta', view.metadata]]) {
+    const element = byId(id);
+    element.textContent = text;
+    element.hidden = !text;
+  }
+  const findings = byId('review-findings');
+  findings.hidden = !view.findings.length;
+  findings.replaceChildren(...view.findings.map(text => node('li', text)));
+}
+
 async function refresh() {
   const reload = byId('reload');
   const status = byId('snapshot-status');
@@ -131,6 +171,7 @@ async function refresh() {
     renderRoutes(view);
     renderExpectations(view.expectations);
     renderCoverage(view);
+    renderReview(view.llm_review);
   } catch (_) {
     renderDispatchAudit(null);
     status.className = 'warning';
@@ -140,5 +181,10 @@ async function refresh() {
   }
 }
 
-byId('reload').addEventListener('click', refresh);
-refresh();
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { reviewViewModel, renderReview };
+}
+if (typeof document !== 'undefined') {
+  byId('reload').addEventListener('click', refresh);
+  refresh();
+}

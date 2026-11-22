@@ -99,7 +99,7 @@ class StrategyDashboardTests(unittest.TestCase):
         with patch('opena2a.server._read_strategy', side_effect=AssertionError('demo read private state')):
             status, _, body = request('/api/strategy')
         self.assertEqual(status, 200)
-        self.assertTrue(json.loads(body)['demo'])
+        self.assertEqual(json.loads(body), {'demo': True, 'snapshot': None, 'routes': []})
         live = self.app()
         self.assertIsNone(json.loads(live('/api/strategy')[2])['snapshot'])
         self.assertFalse(self.folder.exists())
@@ -118,3 +118,56 @@ class StrategyDashboardTests(unittest.TestCase):
         view = json.loads(app('/api/strategy')[2])
         self.assertEqual(view['dispatch_audit']['counts']['unrecorded'], 1)
         self.assertNotIn('details', view['dispatch_audit'])
+
+    def test_current_review_matches_semantic_diff_and_api_stays_read_only(self):
+        from unittest.mock import Mock
+
+        from opena2a.strategy import read_snapshot, save_snapshot
+        from opena2a.strategy_config import load_settings
+        from opena2a.strategy_review import run_review, ReviewError
+        from opena2a.strategy_review_diff import build_diff
+        from test_strategy_review import GOOD
+
+        approved = snapshot(self.folder, 'approved')
+        confirm(self.folder, approved)
+        original = read_snapshot(self.folder / approved)
+        self.accounts('<fixture-current>')
+        latest = snapshot(self.folder, 'effective')
+        current = read_snapshot(self.folder / latest)
+        settings = load_settings().llm_review
+        provider = Mock()
+        provider.review.return_value = {**GOOD, 'verdict': 'suspect_regression'}
+        diff = build_diff(original, current, 'confirmed')
+        run_review(self.folder, diff, settings, provider, from_snapshot=approved, to_snapshot=latest)
+        current['captured_at'] = '2030-02-01T12:00:00Z'
+        self.assertEqual(diff.payload_digest, build_diff(original, current, 'confirmed').payload_digest)
+        renamed = save_snapshot(self.folder, 'new-filename', current)
+        app = self.app()
+
+        def files():
+            return {path.relative_to(self.folder): path.stat().st_mtime_ns
+                    for path in self.folder.rglob('*') if path.is_file()}
+
+        before = files()
+        with (patch('opena2a.strategy_review.DshStrategyReviewer.review', side_effect=AssertionError('provider')),
+              patch('opena2a.strategy_review.atomic_private_text', side_effect=AssertionError('write'))):
+            code, headers, body = app('/api/strategy')
+        self.assertEqual(files(), before)
+        self.assertEqual(code, 200)
+        self.assertEqual(headers['Content-Security-Policy'], "default-src 'self'")
+        view = json.loads(body)
+        self.assertEqual(view['snapshot'], renamed)
+        self.assertEqual(set(view['llm_review']), {
+            'status', 'verdict', 'summary', 'findings', 'provider', 'model', 'reviewed_at', 'error_code',
+        })
+        self.assertEqual(view['llm_review']['verdict'], 'suspect_regression')
+        self.assertEqual(view['llm_review']['summary'], GOOD['summary'])
+
+        current['routes'][0]['primary_reasons'].append({'rule': 'R-fixture', 'fact': 'fixture_new_reason'})
+        save_snapshot(self.folder, 'different', current)
+        self.assertIsNone(json.loads(app('/api/strategy')[2])['llm_review'])
+        provider.review.side_effect = ReviewError('review_timeout')
+        run_review(self.folder, build_diff(original, current, 'confirmed'), settings, provider)
+        failed = json.loads(app('/api/strategy')[2])['llm_review']
+        self.assertEqual((failed['status'], failed['error_code']), ('failed', 'review_timeout'))
+        self.assertEqual((failed['summary'], failed['findings']), (None, []))

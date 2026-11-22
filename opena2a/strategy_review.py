@@ -101,10 +101,20 @@ def _read_private(path):
             raise OSError('review_file_permissions')
         if info.st_size > 128 * 1024:
             raise ValueError('review_file_size')
-        data = json.load(handle)
+        try:
+            data = json.load(handle)
+        except RecursionError:
+            raise ValueError('review_file_format') from None
         if not isinstance(data, dict):
             raise ValueError('review_file_format')
         return data
+
+
+def _valid_timestamp(value):
+    try:
+        return isinstance(value, str) and format_utc(value) == value
+    except (ValueError, OverflowError):
+        return False
 
 
 def cached_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings) -> dict | None:
@@ -115,9 +125,9 @@ def cached_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings) -
         if (record is None or record.get('version') != 1 or record.get('status') != 'ok'
                 or record.get('cache_key') != key or record.get('payload_digest') != diff.payload_digest
                 or record.get('prompt_version') != PROMPT_VERSION
-                or record.get('provider') != settings.provider or record.get('model') != settings.model):
+                or record.get('provider') != settings.provider or record.get('model') != settings.model
+                or not _valid_timestamp(record.get('reviewed_at'))):
             return None
-        utc_now(record['reviewed_at'])
         validate_result(record['result'])
         return record
     except (KeyError, OSError, ValueError, AttributeError, TypeError):
@@ -135,6 +145,26 @@ def _read_index(folder):
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or type(count) is not int or count < 0:
             raise ValueError('review_index_format')
     return index
+
+
+def review_status(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings) -> dict | None:
+    """Read the successful review or a fixed failure code for this exact input."""
+    if not diff.has_substantive_changes:
+        return None
+    record = cached_review(folder, diff, settings)
+    if record is not None:
+        return record
+    try:
+        failed = _read_index(folder)['failures'].get(diff.cache_key(settings))
+        if (not isinstance(failed, dict) or failed.get('error_code') not in _FAILURES
+                or not _valid_timestamp(failed.get('at'))):
+            return None
+        return {
+            'status': 'failed', 'error_code': failed['error_code'], 'result': None,
+            'provider': settings.provider, 'model': settings.model, 'reviewed_at': failed['at'],
+        }
+    except (OSError, ValueError, TypeError, OverflowError):
+        return None
 
 
 def _write_json(path, record):

@@ -38,3 +38,12 @@ class StrategyReviewSkillTests(unittest.TestCase):
             self.assertNotIn(marker, table)
         for marker in ('R-rootorc-chain', '受保护', '需要 Human 核对', 'fixture-review', 'a2aops'):
             self.assertIn(marker, evidence)
+
+    def test_skill_reads_only_matching_review_cache_and_requires_review_settings_approval(self):
+        readme = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        review, edit = readme.split('## 改RSI')
+        self.assertIn('strategy review --cached --json', review)
+        self.assertIn('findings', review)
+        self.assertIn('review_not_found', review)
+        self.assertIn('[llm_review]', edit)
+        self.assertIn('Human', edit)
