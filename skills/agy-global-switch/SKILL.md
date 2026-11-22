@@ -27,8 +27,9 @@ For D48 proxy approval, include `--operator-proxy` in the preview, the
 foreground plan, and the Human confirmation command. Rootorc notifies Human
 through Feishu before the first Human tab exits. Review the anonymous count
 and preflight codes. `sessions_unmanaged` blocks the entire switch.
-`folded_paste`, `draft_unreadable`, and `draft_input_unavailable` identify
-the tabs that need Human attention before exit. `waiting_idle` means the
+`menu_open`, `folded_paste`, `draft_unreadable`, and
+`draft_input_unavailable` identify tabs that need Human attention before
+exit. Human closes the menu in the reported tab. `waiting_idle` means the
 executor is waiting for an idle TUI with no queued input, running background
 task, or confirmation. The executor rechecks the group and each tab. Human
 handles pending confirmations.

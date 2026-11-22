@@ -77,8 +77,9 @@ through Feishu. Isolated-HOME tabs still require their operators.
 All default-HOME agy processes must match connected local Orca tabs. Before
 the first exit, the tool checks the full batch for an idle TUI, no queued
 input, no running background task, and no confirmation prompt. It checks
-each tab again before input. A folded paste or an unreadable draft blocks
-every exit and identifies the tab for Human. A fully readable draft stays
+each tab again before input. An open menu or folded paste blocks every exit
+and identifies the tab for Human. An incomplete input frame blocks exit
+until the composer is readable. A fully readable draft stays
 in executor memory while the tool clears it with Esc and verifies an empty
 composer. The tool types `/exit`, reads back the exact command, then sends
 Enter separately.

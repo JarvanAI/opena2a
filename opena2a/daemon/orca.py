@@ -182,6 +182,7 @@ class RuntimeReader:
         self.runtime_id = config.runtime_id
         self.deadline = time.monotonic() + budget
         self.capabilities = frozenset()
+        self.version = None
 
     def run(self, argv, *, timeout=5):
         remaining = self.deadline - time.monotonic()
@@ -240,6 +241,7 @@ class RuntimeReader:
         if self.runtime_id is not None and self.runtime_id != identity:
             raise CommandError('orca_runtime_changed')
         self.runtime_id = identity
+        self.version = runtime.get('appVersion')
         self.capabilities = frozenset(x for x in runtime.get('capabilities', []) if isinstance(x, str))
 
     def key(self, *parts):

@@ -53,7 +53,7 @@ STEPS = ('status', 'check-idle', 'exit', 'check-exit',
 RESTORE_EVIDENCE = ('history-ready', 'history-unfinished', 'history-timer', 'draft-restored')
 IDLE_TIMEOUT = 1800
 RESTORE_IDLE_TIMEOUT = 30
-PROXY_INPUT_BLOCKERS = ('folded_paste', 'draft_unreadable', 'draft_input_unavailable')
+PROXY_INPUT_BLOCKERS = ('menu_open', 'folded_paste', 'draft_unreadable', 'draft_input_unavailable')
 
 
 def conversation_arg(argv):
@@ -244,10 +244,17 @@ class Plan:
             tabs.append(row)
         blocking = list(self.census.codes)
         proxy = {}
+        menus = [pane.handle for tab, pane in self.tabs.items()
+                 if 'menu_open' in (self.reexits.get(tab), self.exits.get(tab), self.proxy_checks.get(pane.handle))]
+        if menus:
+            blocking.append('menu_open')
+            proxy['menu_open_handles'] = menus
         if self.operator_proxy:
             if self.unmanaged:
                 blocking.append('sessions_unmanaged')
             for blocker in PROXY_INPUT_BLOCKERS:
+                if blocker == 'menu_open':
+                    continue
                 handles = [handle for handle, state in self.proxy_checks.items() if state == blocker]
                 if handles:
                     blocking.append(blocker)
