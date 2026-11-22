@@ -9,6 +9,28 @@ from .directory import load_config
 from .server import create_server, load_demo_snapshot
 
 
+_COMMAND_HELP = """\
+commands:
+  accounts    Show subscriptions and quota windows.
+  agy         Plan and manage Antigravity account switches.
+  agy-launch  Start an isolated Antigravity worker.
+  daemon      Run quota monitoring and inspect daemon health or alerts.
+  dispatch    Launch or audit a quota-aware Orca dispatch.
+  events      Inspect, resolve, or escalate daemon events.
+  handoff     Create handoff envelopes or continue, distill, or search sessions.
+  models      Inventory and list available models.
+  playbook    List or read operations playbooks.
+  quota       Refresh and inspect quota observations.
+  recommend   Get quota-aware routes for a role and task.
+  report      Record dispatch start and finish.
+  rootorc     Plan a backup, register a handoff, or take over a Run.
+  session     Plan and manage Claude Code worktree relocation.
+  strategy    Inspect, check, and compare routing strategy.
+
+Run opena2a <command> --help for command-specific usage.
+"""
+
+
 def _port(value):
     port = int(value)
     if not 1 <= port <= 65535:
@@ -69,7 +91,11 @@ def main(argv=None):
         if args_list[0] == 'recommend':
             return cli_recommend.recommend_main(args_list[1:])
         return cli_recommend.report_main(args_list[1:])
-    parser = argparse.ArgumentParser(description='Serve the local Agent directory and quota dashboard')
+    parser = argparse.ArgumentParser(
+        description='Serve the local Agent directory and quota dashboard, or run a command',
+        epilog=_COMMAND_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--config', help='explicit configuration JSON file')
     mode.add_argument('--demo', action='store_true', help='show bundled synthetic data without AO or configuration')
