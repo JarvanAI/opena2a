@@ -166,11 +166,11 @@ def _cache(conn, args) -> int:
     return 0
 
 
-def _serve(port: int) -> int:
+def _serve(port: int, serve_host: str | None) -> int:
     from .server import create_quota_server
 
     try:
-        server = create_quota_server(port)
+        server = create_quota_server(port, serve_host=serve_host)
     except OSError as error:
         print(f'Cannot listen on 127.0.0.1:{port}: {error.strerror}', file=sys.stderr)
         return 2
@@ -206,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument('--compact', action='store_true', help='Show a compact remaining-quota table')
     serve = commands.add_parser('serve', help='Serve the read-only quota dashboard on loopback')
     serve.add_argument('--port', type=int, default=53430)
+    serve.add_argument('--serve-host', help='Also accept requests for this Tailscale Serve hostname')
     cache = commands.add_parser('cache', help='Summarize agentsview cache hit rates')
     cache.add_argument('--days', type=_days, default=7)
     cache.add_argument('--json', action='store_true')
@@ -213,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == 'serve':
         if not 1 <= args.port <= 65535:
             parser.error('--port must be between 1 and 65535')
-        return _serve(args.port)
+        return _serve(args.port, args.serve_host)
 
     try:
         if args.command == 'cache':

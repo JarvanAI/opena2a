@@ -38,7 +38,7 @@ class QuotaDashboardTests(unittest.TestCase):
 
     def test_web_and_agent_get_same_read_only_snapshot(self):
         self.assertTrue(hasattr(server, 'create_quota_server'), 'quota HTTP server is missing')
-        httpd = self.enterContext(server.create_quota_server(port=0))
+        httpd = self.enterContext(server.create_quota_server(port=0, serve_host='quota.example.ts.net'))
         worker = threading.Thread(target=httpd.serve_forever)
         worker.start()
         self.addCleanup(worker.join)
@@ -46,18 +46,24 @@ class QuotaDashboardTests(unittest.TestCase):
         client = HTTPConnection('127.0.0.1', httpd.server_port, timeout=4)
         self.addCleanup(client.close)
 
-        def request(path, method='GET'):
-            client.request(method, path)
+        def request(path, method='GET', headers=None):
+            client.request(method, path, headers=headers or {})
             response = client.getresponse()
             return response.status, response.getheaders(), response.read()
 
         for path in ('/', '/quota.css', '/quota.js'):
             self.assertEqual(request(path)[0], 200)
+        self.assertIn(b'lang="zh-CN"', request('/')[2])
         self.assertEqual(request('/api/quota', 'POST')[0], 405)
+        self.assertEqual(request('/api/quota', headers={'Host': 'foreign.example'})[0], 421)
+        for host in ('localhost', 'quota.example.ts.net'):
+            self.assertEqual(request('/api/quota', headers={'Host': f'{host}:{httpd.server_port}'})[0], 200)
         with patch('opena2a.cli_quota.run_command', side_effect=AssertionError('collected during a read')):
             status, headers, body = request('/api/quota')
             self.assertEqual(status, 200)
             self.assertIn(('Cache-Control', 'no-store'), headers)
+            self.assertIn(('X-Content-Type-Options', 'nosniff'), headers)
+            self.assertIn(('Content-Security-Policy', "default-src 'self'"), headers)
             self.assertNotIn(b'demo-local-profile', body)
             rendered = io.StringIO()
             with redirect_stdout(rendered):

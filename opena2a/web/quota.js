@@ -8,18 +8,18 @@ const pools = {
   gemini: 'Gemini', 'claude-gpt': 'Claude / GPT', argon: 'Argon',
   'cursor-models': 'Cursor Models', other: 'Other Models',
 };
-const windows = { '5h': '5 小時', weekly: '每週', monthly: '每月' };
+const windows = { '5h': '5 小时', weekly: '每周', monthly: '每月' };
 const messages = {
-  agy_usage_error: 'Antigravity 拒絕或未回傳額度',
-  agy_invalid_time: 'Antigravity 回傳的採集時間無效',
-  grok_inactive_untracked: '非活躍帳號暫無額度來源',
-  no_data: '尚無額度讀數', untracked: '目前不追蹤額度窗口',
-  dsh_credential_unverified: 'DSH 憑證權限驗證未通過',
-  dsh_credential_missing: 'DSH 尚未設定 DeepSeek 憑證',
-  dsh_network: 'DeepSeek 連線失敗',
-  dsh_invalid_response: 'DeepSeek 回傳的餘額格式無效',
-  dsh_account_unresolved: '無法確定餘額對應的 DSH 帳號',
-  stale: '讀數過期', reset_passed: '已到重置時間，等待新讀數', paused: '帳號已暫停',
+  agy_usage_error: 'Antigravity 拒绝或未返回额度',
+  agy_invalid_time: 'Antigravity 返回的采集时间无效',
+  grok_inactive_untracked: '非活跃账号暂无额度来源',
+  no_data: '暂无额度读数', untracked: '尚无额度窗口',
+  dsh_credential_unverified: 'DSH 凭证权限验证未通过',
+  dsh_credential_missing: 'DSH 尚未配置 DeepSeek 凭证',
+  dsh_network: 'DeepSeek 连接失败',
+  dsh_invalid_response: 'DeepSeek 返回的余额格式无效',
+  dsh_account_unresolved: '无法确定余额对应的 DSH 账号',
+  stale: '读数过期', reset_passed: '已到重置时间，等待新读数', paused: '账号已暂停',
 };
 
 const accounts = document.querySelector('#accounts');
@@ -28,11 +28,11 @@ const provider = document.querySelector('#provider');
 const reload = document.querySelector('#reload');
 const sources = document.querySelector('#sources');
 const sourceList = document.querySelector('#source-list');
-const dateFormat = new Intl.DateTimeFormat('zh-TW', {
+const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   timeZoneName: 'short',
 });
-const percentFormat = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
+const percentFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 let snapshot;
 
 function element(tag, text = '', className = '') {
@@ -69,17 +69,13 @@ function windowView(row) {
   const low = left < 20 ? ' low' : '';
   const head = element('div', '', 'window-head');
   head.append(element('span', title), element('strong', percentFormat.format(left) + '%', 'left' + low));
-  const bar = element('div', '', 'track');
-  bar.setAttribute('role', 'meter');
-  bar.setAttribute('aria-label', title + '剩餘');
-  bar.setAttribute('aria-valuemin', '0');
-  bar.setAttribute('aria-valuemax', '100');
-  bar.setAttribute('aria-valuenow', String(left));
-  const fill = element('div', '', 'fill' + low);
-  fill.style.width = left + '%';
-  bar.append(fill);
+  const bar = element('meter', '', 'track' + low);
+  bar.min = 0;
+  bar.max = 100;
+  bar.value = left;
+  bar.setAttribute('aria-label', title + '剩余');
   const meta = element('p', '', 'meta');
-  meta.append(dated('重置', row.resets_at), dated('採集', row.observed_at), element('span', row.source));
+  meta.append(dated('重置', row.resets_at), dated('采集', row.observed_at), element('span', row.source));
 
   view.append(head, bar, meta);
   const state = [...new Set([row.reason, ...row.flags].filter(Boolean))];
@@ -90,14 +86,14 @@ function windowView(row) {
 function balanceView(balance) {
   const view = element('section', '', 'window');
   const head = element('div', '', 'window-head');
-  head.append(element('span', 'DeepSeek 餘額'), element('strong',
+  head.append(element('span', 'DeepSeek 余额'), element('strong',
     balance.total_balance + ' ' + balance.currency, 'left' + (balance.is_available ? '' : ' low')));
   const meta = element('p', '', 'meta');
-  meta.append(dated('採集', balance.observed_at), element('span', 'deepseek'));
+  meta.append(dated('采集', balance.observed_at), element('span', 'deepseek'));
   view.append(head, meta);
   const error = snapshot.sources.deepseek?.error;
   const flags = [error && (messages[error] || error), balance.stale && messages.stale,
-    !balance.is_available && '餘額不足'].filter(Boolean);
+    !balance.is_available && '余额不足'].filter(Boolean);
   if (flags.length) view.append(element('p', flags.join(' · '), 'warning'));
   return view;
 }
@@ -126,14 +122,14 @@ function renderAccounts() {
     }
     cards.append(card);
   }
-  if (!groups.size) cards.append(element('p', '目前沒有可顯示的帳號', 'muted'));
+  if (!groups.size) cards.append(element('p', '当前没有可显示的账号', 'muted'));
   accounts.replaceChildren(cards);
 }
 
 function renderSnapshot(next) {
   snapshot = next;
   const selected = provider.value;
-  provider.replaceChildren(new Option('所有服務商', ''));
+  provider.replaceChildren(new Option('所有服务商', ''));
   for (const agent of new Set(next.rows.map(row => row.agent))) {
     provider.append(new Option(agents[agent] || agent, agent));
   }
@@ -142,10 +138,10 @@ function renderSnapshot(next) {
 
   const latest = Object.values(next.sources).map(source => source.at).sort().at(-1);
   const count = new Set(next.rows.map(row => row.account)).size;
-  summary.replaceChildren(count + ' 個帳號', latest ? ' · ' : '', latest ? dated('最近採集', latest) : '');
+  summary.replaceChildren(count + ' 个账号', latest ? ' · ' : '', latest ? dated('最近采集', latest) : '');
   sourceList.replaceChildren(...Object.entries(next.sources).map(([name, source]) => {
-    const li = element('li', name + ' · ' + (source.ok ? '正常' : '查詢失敗（' + source.error + '）') + ' · ');
-    li.append(dated('採集', source.at));
+    const li = element('li', name + ' · ' + (source.ok ? '正常' : '查询失败（' + source.error + '）') + ' · ');
+    li.append(dated('采集', source.at));
     return li;
   }));
   sources.hidden = !sourceList.children.length;
@@ -159,7 +155,7 @@ async function load() {
     if (!response.ok) throw new Error('quota_unavailable');
     renderSnapshot(await response.json());
   } catch {
-    summary.textContent = snapshot ? '暫時讀取失敗，保留上次顯示的讀數。' : '暫時無法讀取額度資料。';
+    summary.textContent = snapshot ? '暂时读取失败，保留上次显示的读数。' : '暂时无法读取额度数据。';
   } finally {
     reload.disabled = false;
   }

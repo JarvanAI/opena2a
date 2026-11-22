@@ -9,7 +9,7 @@
   --track: #e2eee6;
   --low: #a23d34;
   --pending: #865a11;
-  font-family: system-ui, "Noto Sans TC", sans-serif;
+  font-family: system-ui, "Noto Sans SC", sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -54,9 +54,12 @@ button:disabled { cursor: wait; }
 .window-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .left { color: var(--accent); font-size: 20px; font-weight: 750; white-space: nowrap; }
 .left.low { color: var(--low); }
-.track { height: 6px; background: var(--track); border-radius: 8px; overflow: hidden; margin: 6px 0 8px; }
-.fill { height: 100%; background: var(--accent); }
-.fill.low { background: var(--low); }
+.track { display: block; width: 100%; height: 8px; margin: 6px 0 8px; }
+.track::-webkit-meter-bar { border: 0; background: var(--track); }
+.track::-webkit-meter-optimum-value { background: var(--accent); }
+.track.low::-webkit-meter-optimum-value { background: var(--low); }
+.track::-moz-meter-bar { background: var(--accent); }
+.track.low::-moz-meter-bar { background: var(--low); }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .warning { margin: 6px 0 0; color: var(--pending); font-size: 13px; }
 .credits { margin: 12px 0 0; color: var(--muted); font-size: 13px; }

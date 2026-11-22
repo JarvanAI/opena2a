@@ -51,16 +51,30 @@ class _NumericHTTPServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_message):
+def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_message, *, allowed_hosts=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if allowed_hosts is not None:
+                hosts = self.headers.get_all('Host', [])
+                permitted = allowed_hosts | {f'{name}:{self.server.server_port}' for name in allowed_hosts}
+                if len(hosts) != 1 or hosts[0].lower() not in permitted:
+                    self._respond(421, b'misdirected_request')
+                    return False
+            return True
 
         def _respond(self, status, body=b'', mime='text/plain; charset=utf-8'):
             self.send_response(status)
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
+            if allowed_hosts is not None:
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Security-Policy', "default-src 'self'")
             if status == 405:
                 self.send_header('Allow', 'GET')
             self.end_headers()
@@ -104,7 +118,7 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
     )
 
 
-def create_quota_server(port=53430):
+def create_quota_server(port=53430, *, serve_host=None):
     """Serve the local quota database without opening any collection route."""
     from contextlib import closing
 
@@ -123,6 +137,9 @@ def create_quota_server(port=53430):
         '/quota.css': ('quota.css', 'text/css; charset=utf-8'),
         '/quota.js': ('quota.js', 'text/javascript; charset=utf-8'),
     }
+    hosts = {'127.0.0.1', 'localhost'}
+    if serve_host:
+        hosts.add(serve_host.lower().rstrip('.'))
     return _create_readonly_server(
-        '127.0.0.1', port, assets, '/api/quota', read_quota, b'quota_unavailable',
+        '127.0.0.1', port, assets, '/api/quota', read_quota, b'quota_unavailable', allowed_hosts=hosts,
     )
