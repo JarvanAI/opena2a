@@ -66,7 +66,7 @@ opena2a --demo
    opena2a --config config.json
    ```
 
-*默认地址*：`http://127.0.0.1:8765`。如需开放可信局域网访问，可添加 `--host 0.0.0.0`（注意：服务无身份鉴权，切勿暴露在非受信公网）。
+默认地址为 `http://127.0.0.1:8765`。如需在可信局域网访问，用 `--host` 绑定接口的 IPv4 地址，或用 `--host 0.0.0.0 --serve-host <局域网地址>` 监听所有接口并允许该地址。Web UI 本身没有身份鉴权。
 
 ---
 
@@ -166,7 +166,7 @@ opena2a daemon --health --json
 
 `opena2a quota show --compact` 以账号、额度池和窗口为单位显示剩余量、重置时间与采集时间。Agent 可用 `opena2a quota show --cached --json` 读取同一份数据。
 
-`opena2a quota serve` 在 `127.0.0.1:53430` 启动网页和 `GET /api/quota`。可以用 `--port` 替换端口。通过 Tailscale Serve 访问时，向后台服务传入 `--serve-host <Tailscale 主机名>`。面板使用 daemon 已采集的 SQLite 数据，标记陈旧或不可用的读数。Linux 可用包内的 [opena2a-quota.service](opena2a/data/systemd/opena2a-quota.service) 挂到用户级 systemd。
+用户级 systemd 单元 [opena2a-web.service](opena2a/data/systemd/opena2a-web.service) 在 `127.0.0.1:53430` 提供名册 `/` 和额度 `/quota`，读取 `~/.config/opena2a/ao-directory.json`。两个只读 API 为 `GET /api/directory` 和 `GET /api/quota`。通过 Tailscale Serve 访问时，在本机 systemd drop-in 的 `ExecStart` 末尾追加 `--serve-host <Serve 主机名>`。额度视图读取 daemon 已采集的 SQLite 数据，并标记陈旧或不可用的读数。
 
 当私有账号配置中有一个 DSH 账号时，daemon 同批读取 DeepSeek 官方余额。它仅从拥有私有权限的 `~/.dsh/.credentials.yaml` 读取 API key。数据库迁移新增独立的 `quota_balances` 表，只保存占位符、余额、币种、可用状态和采集时间。JSON 的 `balances` 字段承载余额，百分比窗口及路由推荐继续使用 `rows`。
 

@@ -1,4 +1,4 @@
-"""Command-line entry point for the local Agent directory."""
+"""Command-line entry point for OpenA2A."""
 
 import argparse
 from ipaddress import IPv4Address
@@ -63,11 +63,12 @@ def main(argv=None):
         if args_list[0] == 'recommend':
             return cli_recommend.recommend_main(args_list[1:])
         return cli_recommend.report_main(args_list[1:])
-    parser = argparse.ArgumentParser(description='Serve the local Agent directory')
+    parser = argparse.ArgumentParser(description='Serve the local Agent directory and quota dashboard')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--config', help='explicit configuration JSON file')
     mode.add_argument('--demo', action='store_true', help='show bundled synthetic data without AO or configuration')
     parser.add_argument('--host', type=_host, default='127.0.0.1', help='bind IPv4 address; use 0.0.0.0 for LAN access (default: 127.0.0.1)')
+    parser.add_argument('--serve-host', help='allow this additional Host name or IP (for example, Tailscale Serve)')
     parser.add_argument('--port', type=_port, default=8765, help='HTTP port (default: 8765)')
     parser.add_argument('--no-open', action='store_true', help='do not open a browser')
     args = parser.parse_args(args_list)
@@ -77,10 +78,8 @@ def main(argv=None):
         print('config_invalid: check the configuration JSON and required fields.', file=sys.stderr)
         return 2
     try:
-        if args.demo:
-            server = create_server(None, args.port, host=args.host, snapshot=load_demo_snapshot())
-        else:
-            server = create_server(config, args.port, host=args.host)
+        snapshot = load_demo_snapshot() if args.demo else None
+        server = create_server(config, args.port, host=args.host, snapshot=snapshot, serve_host=args.serve_host)
     except OSError as error:
         print(f'Cannot listen on {args.host}:{args.port}: {error.strerror or "socket unavailable"}; check bind permissions or choose another --host/--port.', file=sys.stderr)
         return 2
@@ -88,7 +87,7 @@ def main(argv=None):
         browser_host = '127.0.0.1' if args.host == '0.0.0.0' else args.host
         url = f'http://{browser_host}:{server.server_port}/'
         print(f'Listening: http://{args.host}:{server.server_port}/', flush=True)
-        print(f'Agent directory: {url}', flush=True)
+        print(f'OpenA2A Web UI: {url}', flush=True)
         if not args.no_open:
             try:
                 webbrowser.open(url)

@@ -138,7 +138,11 @@ function renderSnapshot(next) {
 
   const latest = Object.values(next.sources).map(source => source.at).sort().at(-1);
   const count = new Set(next.rows.map(row => row.account)).size;
-  summary.replaceChildren(count + ' 个账号', latest ? ' · ' : '', latest ? dated('最近采集', latest) : '');
+  if (next.demo) {
+    summary.textContent = '演示模式 · 无额度数据';
+  } else {
+    summary.replaceChildren(count + ' 个账号', latest ? ' · ' : '', latest ? dated('最近采集', latest) : '');
+  }
   sourceList.replaceChildren(...Object.entries(next.sources).map(([name, source]) => {
     const li = element('li', name + ' · ' + (source.ok ? '正常' : '查询失败（' + source.error + '）') + ' · ');
     li.append(dated('采集', source.at));

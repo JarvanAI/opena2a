@@ -21,10 +21,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FAKE_AO = REPO_ROOT / 'tests' / 'fixtures' / 'fake_ao.py'
 STATIC_RESOURCES = {
     '/': ('index.html', 'text/html'),
+    '/quota': ('quota.html', 'text/html'),
+    '/navigation.css': ('navigation.css', 'text/css'),
     '/style.css': ('style.css', 'text/css'),
     '/app.js': ('app.js', 'text/javascript'),
     '/graph-model.js': ('graph-model.js', 'text/javascript'),
     '/graph-view.js': ('graph-view.js', 'text/javascript'),
+    '/quota.css': ('quota.css', 'text/css'),
+    '/quota.js': ('quota.js', 'text/javascript'),
 }
 HTTP_TIMEOUT = 4
 PROCESS_TIMEOUT = 120
@@ -202,11 +206,8 @@ def _request(port, method, path):
 def _check_wheel_contract(members, metadata, packaged_snapshot):
     required = [
         'opena2a/demo_snapshot.json',
-        'opena2a/web/index.html',
-        'opena2a/web/style.css',
-        'opena2a/web/app.js',
-        'opena2a/web/graph-model.js',
-        'opena2a/web/graph-view.js',
+        *(f'opena2a/web/{filename}' for filename, _ in STATIC_RESOURCES.values()),
+        'opena2a/data/systemd/opena2a-web.service',
         'opena2a/data/aa-map.toml',
         'opena2a/data/labels.toml',
         'opena2a/data/static-models.toml',
@@ -549,7 +550,7 @@ def main():
         return 1
     print(f'Package check passed: {wheel_name}')
     print(f'Installed module: {module_path}')
-    print('Verified --help, /api/directory, installed --demo, and five static resources against source SHA-256.')
+    print('Verified --help, /api/directory, installed --demo, and all Web UI resources against source SHA-256.')
     return 0
 
 

@@ -66,7 +66,7 @@ To inspect your real Arborist-Orca (AO) registry:
    opena2a --config config.json
    ```
 
-*Default address*: `http://127.0.0.1:8765`. To allow trusted local network access, specify `--host 0.0.0.0` (note: the server has no authentication; use only on trusted networks).
+*Default address*: `http://127.0.0.1:8765`. For a trusted LAN, bind the interface's IPv4 address with `--host`, or use `--host 0.0.0.0 --serve-host <LAN-address>` to allow that address on all interfaces. The UI has no built-in authentication.
 
 ---
 
@@ -161,6 +161,8 @@ opena2a daemon --health --json
 ```
 
 Pause with `systemctl --user stop opena2a.service`. To stop and disable automatic startup, use `systemctl --user disable --now opena2a.service`. To uninstall the unit, disable it, remove the unit and its dedicated drop-in, then run `systemctl --user daemon-reload`. Keep the data directory to continue using the quota, recommend and report commands.
+
+The [opena2a-web.service](opena2a/data/systemd/opena2a-web.service) user unit serves the directory at `/` and cached quota at `/quota` on `127.0.0.1:53430`. It loads the directory configuration from `~/.config/opena2a/ao-directory.json`. The read-only APIs are `GET /api/directory` and `GET /api/quota`. For tailnet access via Tailscale Serve, append `--serve-host <Serve hostname>` to `ExecStart` in a local systemd drop-in. The web quota view reads the daemon's SQLite cache.
 
 ---
 

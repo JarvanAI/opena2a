@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenA2A read-only Web UI
+
+[Service]
+ExecStart=%h/.local/bin/opena2a --config %h/.config/opena2a/ao-directory.json --port 53430 --no-open
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
