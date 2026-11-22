@@ -166,23 +166,6 @@ def _cache(conn, args) -> int:
     return 0
 
 
-def _serve(port: int, serve_host: str | None) -> int:
-    from .server import create_quota_server
-
-    try:
-        server = create_quota_server(port, serve_host=serve_host)
-    except OSError as error:
-        print(f'Cannot listen on 127.0.0.1:{port}: {error.strerror}', file=sys.stderr)
-        return 2
-    with server:
-        print(f'Quota dashboard: http://127.0.0.1:{server.server_port}/', flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-    return 0
-
-
 def _days(value: str) -> int:
     days = int(value)
     if days < 1:
@@ -204,18 +187,10 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument('--agent', action='append', choices=AGENTS)
     show.add_argument('--cached', action='store_true')
     show.add_argument('--compact', action='store_true', help='Show a compact remaining-quota table')
-    serve = commands.add_parser('serve', help='Serve the read-only quota dashboard on loopback')
-    serve.add_argument('--port', type=int, default=53430)
-    serve.add_argument('--serve-host', help='Also accept requests for this Tailscale Serve hostname')
     cache = commands.add_parser('cache', help='Summarize agentsview cache hit rates')
     cache.add_argument('--days', type=_days, default=7)
     cache.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    if args.command == 'serve':
-        if not 1 <= args.port <= 65535:
-            parser.error('--port must be between 1 and 65535')
-        return _serve(args.port, args.serve_host)
-
     try:
         if args.command == 'cache':
             with closing(open_db()) as conn:

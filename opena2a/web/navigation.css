@@ -1,0 +1,26 @@
+.app-header {
+  background: #fff;
+  border-bottom: 1px solid #dbe5e2;
+}
+
+.app-nav {
+  display: flex;
+  gap: 8px;
+  max-width: 1480px;
+  margin: auto;
+  padding: 8px clamp(16px, 3vw, 48px);
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+.app-nav a {
+  padding: 9px 16px;
+  border-radius: 8px;
+  color: #205d53;
+  font-weight: 650;
+  line-height: 1.5;
+  text-decoration: none;
+}
+
+.app-nav a:hover { background: #eef5f2; }
+.app-nav a[aria-current="page"] { background: #dfeee8; color: #174b41; }
+.app-nav a:focus-visible { outline: 3px solid #e29743; outline-offset: 2px; }

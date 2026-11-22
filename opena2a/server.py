@@ -1,4 +1,4 @@
-"""Read-only HTTP view of a configured Agent directory; loopback by default."""
+"""Read-only HTTP views of the local Agent directory and quota cache."""
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,7 +6,6 @@ from pathlib import Path
 from socketserver import TCPServer
 import threading
 import time
-from urllib.parse import urlsplit
 
 from .directory import read_directory
 
@@ -21,10 +20,14 @@ def load_demo_snapshot():
 
 _STATIC = {
     '/': ('index.html', 'text/html; charset=utf-8'),
+    '/quota': ('quota.html', 'text/html; charset=utf-8'),
+    '/navigation.css': ('navigation.css', 'text/css; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/graph-model.js': ('graph-model.js', 'text/javascript; charset=utf-8'),
     '/graph-view.js': ('graph-view.js', 'text/javascript; charset=utf-8'),
+    '/quota.css': ('quota.css', 'text/css; charset=utf-8'),
+    '/quota.js': ('quota.js', 'text/javascript; charset=utf-8'),
 }
 
 
@@ -51,7 +54,37 @@ class _NumericHTTPServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_message, *, allowed_hosts=None):
+def _read_quota():
+    from contextlib import closing
+
+    from .quota.accounts import load_accounts
+    from .quota.forecast import load_quota_rules
+    from .quota.snapshot import read_snapshot
+    from .store import open_db_readonly
+    from .timeutil import utc_now
+
+    with closing(open_db_readonly()) as conn:
+        return read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
+
+
+def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_host=None):
+    """Bind the read-only Web UI; a supplied directory snapshot keeps demo mode offline."""
+    if snapshot is None:
+        directory = _DirectoryCache(config).get
+        quota = _read_quota
+    else:
+        directory = lambda: snapshot
+        quota = lambda: {'demo': True, 'rows': [], 'balances': [], 'sources': {}, 'reset_credits': []}
+    api = {
+        '/api/directory': (directory, b'directory_unavailable'),
+        '/api/quota': (quota, b'quota_unavailable'),
+    }
+    allowed_hosts = {'127.0.0.1', 'localhost'}
+    if host != '0.0.0.0':
+        allowed_hosts.add(host)
+    if serve_host:
+        allowed_hosts.add(serve_host.lower().rstrip('.'))
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -59,30 +92,34 @@ def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_m
         def parse_request(self):
             if not super().parse_request():
                 return False
-            if allowed_hosts is not None:
-                hosts = self.headers.get_all('Host', [])
-                permitted = allowed_hosts | {f'{name}:{self.server.server_port}' for name in allowed_hosts}
-                if len(hosts) != 1 or hosts[0].lower() not in permitted:
-                    self._respond(421, b'misdirected_request')
-                    return False
+            hosts = self.headers.get_all('Host', [])
+            permitted = allowed_hosts | {f'{name}:{self.server.server_port}' for name in allowed_hosts}
+            if len(hosts) != 1 or hosts[0].lower() not in permitted:
+                self._respond(421, b'misdirected_request')
+                return False
             return True
+
+        def end_headers(self):
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', "default-src 'self'")
+            super().end_headers()
 
         def _respond(self, status, body=b'', mime='text/plain; charset=utf-8'):
             self.send_response(status)
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
-            if allowed_hosts is not None:
-                self.send_header('X-Content-Type-Options', 'nosniff')
-                self.send_header('Content-Security-Policy', "default-src 'self'")
             if status == 405:
                 self.send_header('Allow', 'GET')
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != 'HEAD':
+                self.wfile.write(body)
 
         def do_GET(self):
-            path = urlsplit(self.path).path
-            if path == api_path:
+            path = self.path.split('?', 1)[0]
+            route = api.get(path)
+            if route is not None:
+                read_snapshot, error_message = route
                 try:
                     body = json.dumps(read_snapshot(), ensure_ascii=True).encode('utf-8')
                 except Exception:
@@ -90,7 +127,7 @@ def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_m
                     return
                 self._respond(200, body, 'application/json; charset=utf-8')
                 return
-            resource = assets.get(path)
+            resource = _STATIC.get(path)
             if resource is None:
                 self._respond(404, b'not_found')
                 return
@@ -107,39 +144,3 @@ def _create_readonly_server(host, port, assets, api_path, read_snapshot, error_m
             raise AttributeError(name)
 
     return _NumericHTTPServer((host, port), Handler)
-
-
-def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None):
-    """Bind the selected IPv4 address; caller owns serve_forever and close."""
-    cache = _DirectoryCache(config) if snapshot is None else None
-    return _create_readonly_server(
-        host, port, _STATIC, '/api/directory', cache.get if cache else lambda: snapshot,
-        b'directory_unavailable',
-    )
-
-
-def create_quota_server(port=53430, *, serve_host=None):
-    """Serve the local quota database without opening any collection route."""
-    from contextlib import closing
-
-    from .quota.accounts import load_accounts
-    from .quota.forecast import load_quota_rules
-    from .quota.snapshot import read_snapshot
-    from .store import open_db_readonly
-    from .timeutil import utc_now
-
-    def read_quota():
-        with closing(open_db_readonly()) as conn:
-            return read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
-
-    assets = {
-        '/': ('quota.html', 'text/html; charset=utf-8'),
-        '/quota.css': ('quota.css', 'text/css; charset=utf-8'),
-        '/quota.js': ('quota.js', 'text/javascript; charset=utf-8'),
-    }
-    hosts = {'127.0.0.1', 'localhost'}
-    if serve_host:
-        hosts.add(serve_host.lower().rstrip('.'))
-    return _create_readonly_server(
-        '127.0.0.1', port, assets, '/api/quota', read_quota, b'quota_unavailable', allowed_hosts=hosts,
-    )

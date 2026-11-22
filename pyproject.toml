@@ -32,6 +32,7 @@ packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "op
 opena2a = [
   "demo_snapshot.json",
   "web/index.html",
+  "web/navigation.css",
   "web/style.css",
   "web/app.js",
   "web/graph-model.js",

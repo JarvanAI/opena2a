@@ -135,8 +135,9 @@ class ServerTests(unittest.TestCase):
                 pass
 
         with patch('opena2a.__main__.create_server', return_value=FakeServer()) as create, patch('opena2a.__main__.webbrowser.open') as browser, patch('sys.stdout', new_callable=io.StringIO) as output:
-            self.assertEqual(main(['--config', str(path), '--host', '0.0.0.0', '--port', '29004']), 0)
-        create.assert_called_once_with(self.config, 29004, host='0.0.0.0')
+            self.assertEqual(main(['--config', str(path), '--host', '0.0.0.0', '--port', '29004',
+                                   '--serve-host', 'web.example']), 0)
+        create.assert_called_once_with(self.config, 29004, host='0.0.0.0', snapshot=None, serve_host='web.example')
         browser.assert_called_once_with('http://127.0.0.1:29004/')
         self.assertIn('0.0.0.0:29004', output.getvalue())
 
@@ -197,6 +198,16 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(stale['sources'][0]['status'], 'stale')
             self.assertEqual(stale['counts']['local_registered'], 1)
             self.assertNotIn('SECRET STDERR', body.decode())
+
+    def test_demo_quota_does_not_read_local_data(self):
+        server = self.start(snapshot={'schema_version': 1, 'demo': True, 'agents': []})
+        with patch('opena2a.store.open_db_readonly', side_effect=AssertionError('read live quota')):
+            status, _, body = self.request(server, 'GET', '/api/quota')
+        self.assertEqual(status, 200)
+        quota = json.loads(body)
+        self.assertTrue(quota['demo'])
+        self.assertEqual(quota['rows'], [])
+        self.assertEqual(quota['balances'], [])
 
     def test_invalid_config_exits_without_traceback_or_private_path(self):
         path = self.root / 'private-config.json'

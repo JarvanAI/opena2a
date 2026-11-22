@@ -37,8 +37,8 @@ class QuotaDashboardTests(unittest.TestCase):
                          ('grok-switch', self.at, '["grok_inactive_untracked:<demo-grok>"]'))
 
     def test_web_and_agent_get_same_read_only_snapshot(self):
-        self.assertTrue(hasattr(server, 'create_quota_server'), 'quota HTTP server is missing')
-        httpd = self.enterContext(server.create_quota_server(port=0, serve_host='quota.example.ts.net'))
+        self.enterContext(patch('opena2a.server.read_directory', return_value={'schema_version': 1, 'agents': []}))
+        httpd = self.enterContext(server.create_server({}, port=0, serve_host='web.example.ts.net'))
         worker = threading.Thread(target=httpd.serve_forever)
         worker.start()
         self.addCleanup(worker.join)
@@ -51,13 +51,30 @@ class QuotaDashboardTests(unittest.TestCase):
             response = client.getresponse()
             return response.status, response.getheaders(), response.read()
 
-        for path in ('/', '/quota.css', '/quota.js'):
-            self.assertEqual(request(path)[0], 200)
-        self.assertIn(b'lang="zh-CN"', request('/')[2])
-        self.assertEqual(request('/api/quota', 'POST')[0], 405)
-        self.assertEqual(request('/api/quota', headers={'Host': 'foreign.example'})[0], 421)
-        for host in ('localhost', 'quota.example.ts.net'):
-            self.assertEqual(request('/api/quota', headers={'Host': f'{host}:{httpd.server_port}'})[0], 200)
+        for path in ('/', '/quota', '/quota.css', '/quota.js', '/api/directory', '/api/quota'):
+            with self.subTest(path=path):
+                status, headers, _ = request(path)
+                self.assertEqual(status, 200)
+                self.assertIn(('X-Content-Type-Options', 'nosniff'), headers)
+                self.assertIn(('Content-Security-Policy', "default-src 'self'"), headers)
+                for host in ('localhost', 'web.example.ts.net'):
+                    self.assertEqual(request(path, headers={'Host': f'{host}:{httpd.server_port}'})[0], 200)
+                status, headers, _ = request(path, headers={'Host': 'foreign.example'})
+                self.assertEqual(status, 421)
+                self.assertIn(('X-Content-Type-Options', 'nosniff'), headers)
+                self.assertIn(('Content-Security-Policy', "default-src 'self'"), headers)
+        for path in ('/api/directory', '/api/quota'):
+            for method in ('POST', 'HEAD', 'PUT', 'OPTIONS'):
+                status, headers, _ = request(path, method)
+                self.assertEqual(status, 405)
+                self.assertIn(('Allow', 'GET'), headers)
+        for path, current in (('/', b'/'), ('/quota', b'/quota')):
+            html = request(path)[2]
+            self.assertIn(b'lang="zh-CN"', html)
+            self.assertIn(b'href="/"', html)
+            self.assertIn(b'href="/quota"', html)
+            self.assertIn(b'href="' + current + b'" aria-current="page"', html)
+        self.assertEqual(json.loads(request('/api/directory')[2]), {'schema_version': 1, 'agents': []})
         with patch('opena2a.cli_quota.run_command', side_effect=AssertionError('collected during a read')):
             status, headers, body = request('/api/quota')
             self.assertEqual(status, 200)
