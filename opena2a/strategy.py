@@ -10,6 +10,7 @@ from .cli_recommend import _clock, build_routing_catalog
 from .daemon.delivery import atomic_private_text
 from .quota.accounts import load_accounts
 from .quota.forecast import load_quota_rules
+from .router.dispatch_audit import latest_audit
 from .router.recommend import Candidate, RouteRequest, recommend
 from .router.rules import ROLES, RULES_PATH, RouteRulesError, load_route_rules
 from .store import open_db, open_db_readonly
@@ -83,10 +84,19 @@ def _backup_coverage(rules, catalog, accounts, today, ranked_routes) -> list[dic
     return rows
 
 
-def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
+def _dispatch_expectation(identifier, origin, dispatch):
+    missing = dispatch['counts']['unrecorded'] if dispatch and dispatch['complete'] else None
+    return {'id': identifier, 'kind': 'dispatch_recorded', 'origin': origin, 'routes': [],
+            'status': 'not_applicable' if missing is None else 'fail' if missing else 'pass', 'unrecorded': missing}
+
+
+def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, *, effective) -> dict:
     results = []
     plans = {account.id: (account.plan or '').lower() for account in accounts}
     for entry in expectations:
+        if entry.kind == 'dispatch_recorded':
+            results.append(_dispatch_expectation(entry.id, entry.origin, dispatch))
+            continue
         failed = []
         applicable = False
         for request, ranked in ranked_routes:
@@ -132,12 +142,23 @@ def _expectation_report(expectations, ranked_routes, rules, accounts) -> dict:
             'status': 'fail' if failed else 'pass' if applicable else 'not_applicable',
             'routes': failed,
         })
-    return {'configured': bool(expectations), 'violations': sum(row['status'] == 'fail' for row in results),
+    if effective and dispatch is not None and not any(entry.kind == 'dispatch_recorded' for entry in expectations):
+        results.append(_dispatch_expectation('dispatch-recorded', 'Human 2026-11-22', dispatch))
+    return {'configured': bool(results), 'violations': sum(row['status'] == 'fail' for row in results),
             'results': results}
 
 
+def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
+    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
+    requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
+    for request in requests:
+        yield request, recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                                 catalog=catalog, now=now, today=today)
+
+
 def audit(*, rules_path: Path | None = None, expectations_path: Path | None = None,
-          database: Path | None = None, initialize: bool = False, at: str | None = None) -> dict:
+          database: Path | None = None, initialize: bool = False, at: str | None = None,
+          dispatch=None) -> dict:
     """Evaluate strategies from one SQLite read transaction without recording decisions."""
     path = RULES_PATH if rules_path is None else rules_path
     try:
@@ -150,18 +171,15 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
     expectations, expectations_digest = load_expectations(rules, expectations_path)
     accounts, quota_rules = load_accounts(), load_quota_rules()
     now, today = _clock() if at is None else (at, utc_now(at).astimezone().date())
-    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
-    requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
     routes, ranked_routes = [], []
     connect = open_db if initialize else open_db_readonly
+    preview = (rules_path is not None and path.resolve() != RULES_PATH.resolve()) or expectations_path is not None
     with closing(connect(database)) as conn, conn:
         conn.execute('BEGIN')
         catalog = build_routing_catalog(conn, today)
-        for request in requests:
-            choice = recommend(
-                conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
-                catalog=catalog, now=now, today=today,
-            )
+        if dispatch is None:
+            dispatch = latest_audit(conn)
+        for request, choice in evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
             ranked = [item for item in (choice.primary, *choice.fallbacks) if item is not None]
             ranked_routes.append((request, ranked))
             shortlist_reasons = [reason for candidate in ranked[:4] for reason in candidate.reasons]
@@ -177,8 +195,8 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
     return {
         'version': _SNAPSHOT_VERSION, 'captured_at': now, 'rules_version': rules.version, 'routes': routes,
         'rules_digest': rules_digest, 'expectations_digest': expectations_digest,
-        'preview': (rules_path is not None and path.resolve() != RULES_PATH.resolve()) or expectations_path is not None,
-        'expectations': _expectation_report(expectations, ranked_routes, rules, accounts),
+        'preview': preview,
+        'expectations': _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, effective=not preview),
         'rule_metadata': {
             key: {'basis': _public_basis(meta.basis), 'confirm_with_human': meta.confirm_with_human}
             for key, meta in rules.metadata.items()

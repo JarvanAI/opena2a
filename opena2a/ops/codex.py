@@ -32,7 +32,7 @@ def advise_switch(conn, *, accounts, rows, active, has_credits, model, compatibl
     if not load_playbooks()[BOOK].supports(versions):
         return CodexAdvice('unsupported_version')
     now = format_utc(now)
-    age_limit = quota_rules.max_age_minutes
+    age_limit = quota_rules.age_minutes('codex-auth')
     if (active is None or active.status != 'known' or not is_account_id(active.account)
             or not _fresh(active.observed_at, now, age_limit)):
         return CodexAdvice('quota_stop_unverified')
@@ -41,7 +41,7 @@ def advise_switch(conn, *, accounts, rows, active, has_credits, model, compatibl
     pool = model['pool']
     if not any(row.agent == 'codex' and row.account == active.account and row.pool == pool
                and row.used_percent == 100 and current_window(row, now)
-               and _fresh(row.observed_at, now, age_limit) for row in rows):
+               and _fresh(row.observed_at, now, quota_rules.age_minutes(row.source)) for row in rows):
         return CodexAdvice('quota_stop_unverified')
     if has_credits is not False:
         return CodexAdvice('credits_available' if has_credits is True else 'credits_unknown')
@@ -57,7 +57,7 @@ def advise_switch(conn, *, accounts, rows, active, has_credits, model, compatibl
                     and row.pool == target_pool and row.period is not None]
         expected = rules.expected_periods(account, target_pool)
         if (not expected or not set(expected) <= {row.period for row in readings}
-                or any(not current_window(row, now) or not _fresh(row.observed_at, now, age_limit)
+                or any(not current_window(row, now) or not _fresh(row.observed_at, now, quota_rules.age_minutes(row.source))
                        or row.used_percent >= 100 for row in readings)):
             continue
         quota, _ = _quota_evidence(conn, account, target_pool, readings, None, rules, quota_rules, now)

@@ -158,11 +158,11 @@ class DeliveryTests(unittest.TestCase):
             self.assertFalse(channel.path.exists())
 
             summary = dict(type='daily_summary', day='2031-05-01', at=START, automatic_completed=1,
-                           ongoing_failures=2, human_required=3)
+                           ongoing_failures=2, human_required=3, dispatch_compliance={'recorded': 3, 'total': 4})
             self.assertEqual(channel.summary(summary), 'recorded')
             self.assertEqual(channel.latest_summary(), summary)
             self.assertEqual(partner.request.call_count, 2)
-            self.assertIn('daily_summary', json.loads(partner.request.call_args.args[2])['content']['text'])
+            self.assertIn('\n派活记录合规率 75.0% (3/4)', json.loads(partner.request.call_args.args[2])['content']['text'])
         for private in (url, secret):
             self.assertTrue(private not in '\n'.join(self.conn.iterdump()))
             self.assertTrue(private not in channel.path.read_text())
@@ -250,7 +250,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(_daily_summary(self.conn, channel, START), 'recorded')
             summary_argv = popen.call_args.args[0]
             self.assertTrue(summary_argv[-4:-1] == [
-                '--text', 'daily_summary automatic_completed=0 ongoing_failures=0 human_required=0',
+                '--text', 'daily_summary automatic_completed=0 ongoing_failures=0 human_required=0\n派活记录合规率 暂不可用',
                 '--idempotency-key',
             ], 'unexpected summary invocation')
             self.assertRegex(summary_argv[-1], r'^receipt_[a-f0-9]{32}$')

@@ -7,11 +7,11 @@ import sqlite3
 import sys
 
 from .catalog.inventory import AGENTS
-from .daemon.service import collect_scheduled
+from .daemon.service import collect_scheduled, refresh_after_switch
 from .paths import data_dir
 from .quota.accounts import AccountError, load_accounts
 from .quota.cache_stats import collect_cache_stats, summarize
-from .quota.collect import COLLECTABLE_SOURCES, collect_quota, needs_refresh
+from .quota.collect import COLLECTABLE_SOURCES, collect_quota
 from .quota.forecast import load_quota_rules
 from .quota.model import QuotaSourceError
 from .quota.snapshot import read_snapshot
@@ -55,7 +55,7 @@ def _refresh(conn, accounts, args, rules) -> int:
     result = collect_scheduled(
         conn, root=data_dir(), collector=collect_quota, force=True, accounts=accounts,
         runner=run_command, sources=args.source,
-        max_age_minutes=rules.max_age_minutes,
+        max_age_minutes=rules,
     )
     if result is None:
         return 2
@@ -73,13 +73,13 @@ def _balance_state(row, sources) -> str:
 
 
 def _show(conn, accounts, args, rules) -> int:
-    if not args.cached and needs_refresh(conn, max_age_minutes=rules.max_age_minutes):
+    if not args.cached:
         collected = collect_scheduled(
             conn, root=data_dir(), collector=collect_quota, accounts=accounts, runner=run_command,
-            schedule_minutes=rules.max_age_minutes, max_age_minutes=rules.max_age_minutes,
+            quota_rules=rules,
         )
         if collected is not None:
-            print(f'refreshing quota (older than {rules.max_age_minutes} minutes)', file=sys.stderr)
+            print('refreshing due quota sources', file=sys.stderr)
 
     if args.agent:
         accounts = [account for account in accounts if account.agent in args.agent]
@@ -182,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
         help='--source orca alone cannot attribute quotas for agents with multiple accounts. '
              'Codex, Antigravity, and Grok require their matching switch-tool sources.',
     )
+    switched = commands.add_parser('switch-complete', help='Refresh quota after verifying an account switch.')
+    switched.add_argument('--agent', required=True, choices=('antigravity', 'codex', 'grok'))
+    switched.add_argument('--account', required=True, help='Configured account placeholder.')
     show = commands.add_parser('show', help='Display current quota and forecasts')
     show.add_argument('--json', action='store_true')
     show.add_argument('--agent', action='append', choices=AGENTS)
@@ -200,6 +203,16 @@ def main(argv: list[str] | None = None) -> int:
         with closing(open_db()) as conn:
             if args.command == 'refresh':
                 return _refresh(conn, accounts, args, rules)
+            if args.command == 'switch-complete':
+                if not any(account.tracked and (account.agent, account.id) == (args.agent, args.account)
+                           for account in accounts):
+                    print('switch_account_unknown', file=sys.stderr)
+                    return 2
+                requested = refresh_after_switch(conn, root=data_dir(), accounts=accounts, quota_rules=rules,
+                                                 agent=args.agent, account=args.account,
+                                                 collector=collect_quota, runner=run_command)
+                print('refresh requested' if requested else 'refresh already scheduled or throttled')
+                return 0
             return _show(conn, accounts, args, rules)
     except AccountError as error:
         if error.code == 'missing':

@@ -2,6 +2,12 @@
 version = 1
 
 [[expectation]]
+id = "dispatch-recorded"
+kind = "dispatch_recorded"
+origin = "Human 2030-01-01"
+summary = "示例要求派活必须有记录"
+
+[[expectation]]
 id = "rootorc-pro-no-fable"
 kind = "exclude"
 role = "rootorc"

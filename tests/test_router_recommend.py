@@ -239,7 +239,7 @@ class RecommendTests(unittest.TestCase):
         ]
         unavailable = self.route(models, [CODEX, CODEX_B, AGY])
         self.assertIsNone(unavailable['primary'])
-        self.active('agy-auth', AGY, '2030-01-01T11:01:00Z')
+        self.active('agy-auth', AGY, '2030-01-01T08:59:00Z')
         self.active('codex-auth', CODEX)
         self.usage(AGY, 'gemini', 38)
         route = self.route(models, [CODEX, CODEX_B, AGY, ULTRA])
@@ -289,7 +289,7 @@ class RecommendTests(unittest.TestCase):
         route = self.route([model], [account])
         self.assertEqual(route['primary']['account'], account.id)
 
-        self.usage(account, 'gemini', 100, at='2030-01-01T11:45:00Z')
+        self.usage(account, 'gemini', 100, at='2030-01-01T11:29:00Z')
         exhausted = self.route([model], [account])
         self.assertIsNone(exhausted['primary'])
         exclusion, = [row for row in exhausted['excluded'] if row['account'] == account.id]
@@ -321,7 +321,7 @@ class RecommendTests(unittest.TestCase):
         self.usage(AGY, 'gemini', 81)
         self.usage(ULTRA, 'gemini', 26, period='5h')
         self.usage(ULTRA, 'gemini', 25)
-        self.usage(ULTRA, 'gemini', 85, period='monthly', at='2030-01-01T11:30:00Z')
+        self.usage(ULTRA, 'gemini', 85, period='monthly', at='2030-01-01T11:29:00Z')
         models = [combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini')]
 
         route = self.route(models, [AGY, ULTRA])
@@ -386,7 +386,7 @@ class RecommendTests(unittest.TestCase):
                 self.assertEqual([(c['quota']['pool'], c['quota']['tasks_remaining']) for c in candidates], expected)
 
     def test_stale_agy_identity_with_profile_uses_agyw(self):
-        self.active('agy-auth', ULTRA, '2030-01-01T11:30:00Z')
+        self.active('agy-auth', ULTRA, '2030-01-01T08:59:00Z')
         model = combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini')
         route = self.route([model], [ULTRA])
         self.assertEqual(route['primary']['launch']['method'], 'agyw')
@@ -405,7 +405,7 @@ class RecommendTests(unittest.TestCase):
 
     def test_stale_full_without_reset_ranks_nearly_exhausted(self):
         self.active('grok-switch', GROK)
-        self.usage(GROK, 'default', 100, at='2030-01-01T11:45:00Z', reset=None)
+        self.usage(GROK, 'default', 100, at='2030-01-01T11:29:00Z', reset=None)
         models = [combo('grok', 'grok-4.7', 'high'), combo('cursor', 'grok-4.7-low', pool='cursor-models')]
         route = self.route(models, [GROK, CURSOR], role='worker')
         self.assertEqual(route['primary']['agent'], 'cursor')
@@ -470,7 +470,7 @@ class RecommendTests(unittest.TestCase):
     def test_stale_quota_does_not_claim_exhausted_or_push(self):
         self.active('codex-auth', CODEX)
         models = [combo('codex', 'gpt-6.2-sol', 'high', 'high')]
-        old = '2030-01-01T11:45:00Z'
+        old = '2030-01-01T11:29:00Z'
         cards = ResetCredits(CODEX.id, old, 3, ('2030-01-03T12:00:00Z',) * 3)
         self.usage(CODEX, 'default', 100, at=old, reset='2030-01-01T11:50:00Z', credits=[cards])
         route = self.route(models, [CODEX])
@@ -487,7 +487,7 @@ class RecommendTests(unittest.TestCase):
     def test_stale_full_window_before_reset_is_exhausted(self):
         self.active('codex-auth', CODEX)
         model = combo('codex', 'gpt-6.2-sol', 'high', 'high')
-        self.usage(CODEX, 'default', 100, at='2030-01-01T11:45:00Z')
+        self.usage(CODEX, 'default', 100, at='2030-01-01T11:29:00Z')
         route = self.route([model], [CODEX])
         self.assertIsNone(route['primary'])
         self.assertIn('stale_exhausted', {item['fact'] for item in route['excluded']})
@@ -552,7 +552,7 @@ class RecommendTests(unittest.TestCase):
         for observed, reset, deltas, prediction in (
             (NOW, RESET, samples[:2], fresh),
             (NOW, RESET, [TaskDelta('weekly', 6, 'concurrent')] * 3, fresh),
-            ('2030-01-01T11:40:00Z', RESET, samples, fresh),
+            ('2030-01-01T11:29:00Z', RESET, samples, fresh),
             (NOW, NOW, samples, fresh),
             (NOW, RESET, samples, Forecast('insufficient')),
         ):

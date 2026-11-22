@@ -10,6 +10,7 @@ from uuid import uuid4
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..timeutil import format_utc, utc_now
+from ..quota.collect import source_age
 from .orca import Session, session_reference
 
 _KEY = re.compile(r'[a-f0-9]{64}')
@@ -346,7 +347,8 @@ def _window(row, now, active, rules):
         return None
     try:
         current, observed, resets = utc_now(now), utc_now(row.observed_at), utc_now(row.resets_at)
-        if not timedelta() <= current - observed <= timedelta(minutes=rules.max_age_minutes) or resets <= current:
+        age = source_age(rules.max_age_minutes, row.source)
+        if not timedelta() <= current - observed <= timedelta(minutes=age) or resets <= current:
             return None
     except (ValueError, TypeError, OverflowError):
         return None
@@ -380,7 +382,8 @@ def _account_signals(conn, rows, credits, active, now, rules):
               agent=row.agent, pool=row.pool, period=row.period, resets_at=reset)
         limited.append(row)
         if any(credit.account == row.account and credit.available > 0
-               and utc_now(credit.observed_at) >= utc_now(now) - timedelta(minutes=rules.max_age_minutes)
+               and utc_now(credit.observed_at) >= utc_now(now) - timedelta(
+                   minutes=source_age(rules.max_age_minutes, 'codex-auth'))
                and any(expiry > now for expiry in credit.expiries) for credit in credits):
             _open(conn, 'reset_card_available', 'account', key, 'verified_reset_credit', now,
                   severity='human', account=row.account, agent=row.agent, pool=row.pool,

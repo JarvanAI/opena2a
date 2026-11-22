@@ -104,6 +104,13 @@ function renderCoverage(view) {
   byId('coverage').replaceChildren(...rows);
 }
 
+function renderDispatchAudit(audit) {
+  const counts = audit?.counts;
+  byId('dispatch-audit').textContent = audit?.complete
+    ? `首选 ${counts.primary} · 备选 ${counts.fallback} · 有理由的偏离 ${counts.deviation} · 无记录 ${counts.unrecorded} · ${audit.captured_at}`
+    : '暂无完整的派活对账。';
+}
+
 async function refresh() {
   const reload = byId('reload');
   const status = byId('snapshot-status');
@@ -113,6 +120,7 @@ async function refresh() {
     const response = await fetch('/api/strategy', { cache: 'no-store' });
     if (!response.ok) throw new Error('strategy_unavailable');
     const view = await response.json();
+    renderDispatchAudit(view.dispatch_audit);
     byId('route-section').hidden = !view.snapshot;
     byId('details').hidden = !view.snapshot;
     if (!view.snapshot) {
@@ -124,6 +132,7 @@ async function refresh() {
     renderExpectations(view.expectations);
     renderCoverage(view);
   } catch (_) {
+    renderDispatchAudit(null);
     status.className = 'warning';
     status.textContent = '无法读取当前策略快照。';
   } finally {

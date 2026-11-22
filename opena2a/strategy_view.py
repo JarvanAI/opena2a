@@ -1,11 +1,14 @@
 """Project saved strategies onto a read-only dashboard."""
 
 from pathlib import Path
+from contextlib import closing
 
 from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
+from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
 from .router.rules import RouteRulesError
+from .store import open_db_readonly
 from .strategy import compare, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_settings
 
@@ -34,8 +37,15 @@ def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
         'routes': [], 'expectations': None, 'backup_coverage': [],
+        'dispatch_audit': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
+    database = root.parent / 'opena2a.sqlite'
+    if database.is_file():
+        with closing(open_db_readonly(database)) as conn:
+            dispatches = latest_audit(conn)
+        if dispatches is not None:
+            view['dispatch_audit'] = {key: dispatches[key] for key in ('complete', 'counts', 'captured_at')}
     latest = next(latest_snapshots(root, effective_only=True), None)
     if latest is None:
         return view

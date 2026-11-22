@@ -1,5 +1,7 @@
 max_age_minutes = 10
-inactive_poll_minutes = 60
+network_interval_minutes = 180
+local_interval_minutes = 30
+inactive_poll_minutes = 360
 
 [forecast]
 lookback_hours = 3

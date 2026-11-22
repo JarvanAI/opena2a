@@ -151,5 +151,6 @@ class DaemonQuotaIntervalTests(unittest.TestCase):
     def test_inactive_interval_only_changes_daemon_scheduling(self):
         from opena2a.quota.forecast import load_quota_rules
         rules = load_quota_rules()
-        self.assertEqual(rules.inactive_poll_minutes, 60)
-        self.assertEqual(rules.max_age_minutes, 10)
+        self.assertEqual(rules.inactive_poll_minutes, 360)
+        self.assertEqual(rules.age_minutes('agy-auth'), 180)
+        self.assertEqual(rules.age_minutes('orca'), 30)

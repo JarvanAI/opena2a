@@ -252,7 +252,7 @@ def _valid_credits(credits: ResetCredits | None, now: str, rules: QuotaRules) ->
     if credits is None:
         return 0
     age = utc_now(now) - utc_now(credits.observed_at)
-    if not timedelta() <= age <= timedelta(minutes=rules.max_age_minutes):
+    if not timedelta() <= age <= timedelta(minutes=rules.age_minutes('codex-auth')):
         return 0
     return min(credits.available, sum(expiry > now for expiry in credits.expiries))
 
@@ -379,10 +379,10 @@ def recommend(
         (row['agent'], row['model'], row['effort'], row['pool']): (rank, choice)
         for rank, (choice, row) in enumerate(rules.rootorc_rows(catalog.rows))
     } if request.role == 'rootorc' else {}
-    active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
-    credits = {item.account: item for item in latest_credits(conn, quota_rules.max_age_minutes)}
+    active = latest_active(conn, accounts, now, quota_rules)
+    credits = {item.account: item for item in latest_credits(conn, quota_rules, now=now)}
     quota_rows = {}
-    for row in latest_quota(conn, accounts, now, quota_rules.max_age_minutes):
+    for row in latest_quota(conn, accounts, now, quota_rules):
         if row.period in PERIODS and row.pool in POOLS and row.source in SOURCES:
             quota_rows.setdefault((row.account, row.pool), []).append(row)
     pools = {}

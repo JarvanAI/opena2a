@@ -24,7 +24,8 @@ the affected sessions from structured Orca evidence.
 3. Check that the daemon answers and that fresh codex-auth cache and Orca
    rate-limit evidence agree on the new active identity. Verify `plan_type`
    in a fresh test turn or the resumed session. Profiles sharing a plan must
-   be distinguished by active identity.
+   be distinguished by active identity. Request fresh quota with
+   `opena2a quota switch-complete --agent codex --account '<account>'`.
 4. For an affected live Dispatch worker, check `git status` if the stopped
    turn may have modified files. Send “继续” once by Orca mail to the original
    interactive Run. Retain the original request nonce when replaying mail

@@ -27,7 +27,10 @@ from ..ops.grok import advise_isolation
 from ..ops.playbooks import PlaybookError, load_playbooks
 from ..paths import config_dir
 from ..quota.accounts import AccountError
-from ..quota.collect import COLLECTABLE_SOURCES, collect_quota, latest_active, latest_credits, latest_quota, needs_refresh
+from ..quota.collect import (
+    COLLECTABLE_SOURCES, collect_quota, due_sources, latest_active, latest_credits, latest_quota, needs_refresh,
+)
+from ..quota.refresh import pending_sources, request_refresh
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
 from ..router.rules import load_route_rules
@@ -218,15 +221,35 @@ def private_lock(path, *, blocking=True):
 
 
 def collect_scheduled(conn, *, root, collector=collect_quota, now=None, schedule_minutes=10,
-                      blocking=True, force=False, **options):
+                      blocking=True, force=False, quota_rules=None, inactive=False, pending_only=False, **options):
     """Recheck cadence after acquiring the same lock used by all collection entry points."""
     try:
         with private_lock(Path(root) / 'quota-collection.lock', blocking=blocking):
+            if quota_rules is not None and not force:
+                now = format_utc(now)
+                due = set() if pending_only else due_sources(conn, options['accounts'], now, quota_rules, inactive=inactive)
+                requested = pending_sources(conn, now, claim=True)
+                selected = [source for source in COLLECTABLE_SOURCES if source in due or source in requested]
+                if selected:
+                    if requested:
+                        options['force_sources'] = requested
+                    return collector(conn, now=now, sources=selected, max_age_minutes=quota_rules, **options)
+                return None
             if force or needs_refresh(conn, now, schedule_minutes):
                 return collector(conn, now=now, **options)
     except LockBusy:
         pass
     return None
+
+
+def refresh_after_switch(conn, *, root, accounts, quota_rules, agent, account, now=None,
+                         collector=collect_quota, runner=run_command):
+    now = format_utc(now)
+    requested = request_refresh(conn, 'switch', account, agent, now)
+    if health(root, now=now)[0] != 0:
+        collect_scheduled(conn, root=root, collector=collector, runner=runner, accounts=accounts,
+                          now=now, quota_rules=quota_rules, pending_only=True, blocking=False)
+    return requested
 
 
 def _service_secret(root, *, create=True):
@@ -399,7 +422,7 @@ def _playbook_versions(book_id, runner):
     return versions
 
 
-def _daily_summary(conn, channel, now):
+def _daily_summary(conn, channel, now, *, registry=None, runner=run_command):
     at = utc_now(now).astimezone()
     day = at.date().isoformat()
     if conn.execute('SELECT 1 FROM daemon_summary_days WHERE day = ?', (day,)).fetchone():
@@ -421,8 +444,26 @@ def _daily_summary(conn, channel, now):
             count(CASE WHEN severity = 'human' OR escalation_code = 'human_required' THEN 1 END)
         FROM daemon_events WHERE closed_at IS NULL AND resolved_at IS NULL
     """).fetchone()
+    compliance = None
+    if registry is not None:
+        from ..router.dispatch_audit import reconcile, save_audit
+        from .orca import RuntimeReader
+
+        midnight = at.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Resolve each local midnight independently on days when the UTC offset changes.
+        since = format_utc((midnight.replace(tzinfo=None) - timedelta(days=1)).astimezone())
+        until = format_utc(midnight.replace(tzinfo=None).astimezone())
+        try:
+            reader = RuntimeReader(registry, runner, registry.secret, budget=20)
+            audit = reconcile(conn, reader, since=since, until=until)
+            save_audit(conn, audit, now)
+            total = sum(audit['counts'].values())
+            compliance = {'recorded': total - audit['counts']['unrecorded'], 'total': total}
+        except (CommandError, sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+            pass
     result = channel.summary(dict(type='daily_summary', day=day, at=now, automatic_completed=completed,
-                                  ongoing_failures=open_events[0], human_required=open_events[1]))
+                                  ongoing_failures=open_events[0], human_required=open_events[1],
+                                  dispatch_compliance=compliance))
     if result in ('recorded', 'desktop_unavailable', FEISHU_FAILED):
         with conn:
             conn.execute('INSERT OR IGNORE INTO daemon_summary_days VALUES (?, ?)', (day, now))
@@ -462,34 +503,69 @@ def run_cycle(
         codes.add('registry_unconfigured')
     if stop is not None and stop.is_set():
         return CycleResult(snapshot, False, codes=tuple(sorted(codes)))
-    threshold = quota_rules.inactive_poll_minutes if snapshot.activity == 'inactive' else quota_rules.max_age_minutes
-    due = bool(accounts) and needs_refresh(conn, now, threshold)
+    inactive = snapshot.activity == 'inactive'
+    due = bool(accounts) and bool(due_sources(conn, accounts, now, quota_rules, inactive=inactive)
+                                  or pending_sources(conn, now))
     collected = None
     if due:
         try:
             if schedule is not None:
-                collected = schedule(threshold, now)
+                collected = schedule(inactive, now)
             else:
                 collected = collect_scheduled(conn, root=root, collector=collect_quota, blocking=False,
-                                              schedule_minutes=threshold, accounts=accounts, now=now,
-                                              runner=runner, max_age_minutes=quota_rules.max_age_minutes, stop=stop)
+                                              quota_rules=quota_rules, inactive=inactive, accounts=accounts, now=now,
+                                              runner=runner, stop=stop)
         except (sqlite3.Error, CommandError, OSError, ValueError):
             codes.add('quota_collection_failed')
-    rows = latest_quota(conn, accounts, now, quota_rules.max_age_minutes)
-    active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
-    credits = latest_credits(conn, quota_rules.max_age_minutes)
+    rows = latest_quota(conn, accounts, now, quota_rules)
+    active = latest_active(conn, accounts, now, quota_rules)
+    credits = latest_credits(conn, quota_rules, now=now)
     try:
         windows = tuple(unused_quota_windows(conn, accounts, rows, credits, active, load_route_rules(), quota_rules, now))
     except (OSError, ValueError):
         windows = ()
         codes.add('catalog_check_failed')
     if not dry_run and (stop is None or not stop.is_set()):
-        from ..ops.rootorc_handoff import poll_backups
+        from ..ops.rootorc_handoff import poll_backups, quota_threshold
+
+        for account in accounts:
+            if account.tracked and account.agent == 'claude' and quota_threshold(
+                rows, account.id, now, quota_rules.age_minutes('orca'), margin=5,
+            ) in ('threshold', 'exhausted'):
+                request_refresh(conn, 'claude_backup', account.id, account.agent, now)
         poll_backups(conn, root=root, snapshot=snapshot, rows=rows,
                      quota_rules=quota_rules, now=now, runner=runner)
     events = detect_events(conn, snapshot, rows, now=now,
-                           rules=DetectionRules(rules.startup_minutes, rules.idle_minutes, quota_rules.max_age_minutes),
+                           rules=DetectionRules(rules.startup_minutes, rules.idle_minutes, quota_rules),
                            active_accounts=active, credits=credits, unused_windows=windows)
+    if not dry_run and (stop is None or not stop.is_set()):
+        for event in events:
+            if event.first_at != now or event.code not in ('quota_limit', 'agy_unauthorized', 'authentication_failed'):
+                continue
+            if event.account is not None:
+                account = event.account
+            else:
+                session = next((item for item in snapshot.sessions if item.key == event.scope_key), None)
+                if session is None or session.home != 'default':
+                    continue
+                identity = active.get(event.agent)
+                known = [item.id for item in accounts if item.agent == event.agent and item.tracked]
+                account = identity.account if identity and identity.status == 'known' else (
+                    known[0] if identity is None and len(known) == 1 else None)
+            request_refresh(conn, 'limit' if event.code == 'quota_limit' else 'auth', account, event.agent, now)
+        if accounts and pending_sources(conn, now):
+            due = True
+            if schedule is not None:
+                schedule(inactive, now)
+            else:
+                try:
+                    updated = collect_scheduled(conn, root=root, collector=collect_quota, blocking=False,
+                                                quota_rules=quota_rules, pending_only=True,
+                                                accounts=accounts, now=now, runner=runner, stop=stop)
+                    if updated is not None:
+                        collected = updated
+                except (sqlite3.Error, CommandError, OSError, ValueError):
+                    codes.add('quota_collection_failed')
     if transport is None:
         transport = OrcaTransport(snapshot, summary_channel or HumanChannel(root, mode=human_channel or 'file', runner=runner),
                                   runner=runner, wait_minutes=rules.delivery_wait_minutes)
@@ -538,7 +614,8 @@ def run_cycle(
             else:
                 schedule_ops(candidate.id, now)
         if summary_channel is not None:
-            summary = _daily_summary(conn, summary_channel, now)
+            audit_registry = replace(registry, runtime_id=snapshot.runtime_id) if snapshot.runtime_id else None
+            summary = _daily_summary(conn, summary_channel, now, registry=audit_registry, runner=runner)
             if summary != 'recorded':
                 codes.add(FEISHU_FAILED if summary == FEISHU_FAILED else 'summary_delivery_failed')
     codes.update(code for code in delivery if code in _DEGRADED)
@@ -645,11 +722,11 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
     recovery_status = None
     last_costs = {}
 
-    def batch(threshold, now):
+    def batch(inactive, now):
         with closing(open_db(path)) as other:
             return collect_scheduled(other, root=root, collector=collect_quota, now=now,
-                                     schedule_minutes=threshold, blocking=False, accounts=accounts, runner=managed,
-                                     max_age_minutes=quota_rules.max_age_minutes, stop=stop)
+                                     quota_rules=quota_rules, inactive=inactive, blocking=False,
+                                     accounts=accounts, runner=managed, stop=stop)
 
     def reason(event_id, now):
         with closing(open_db(path)) as other:
@@ -691,10 +768,10 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-dsh') as ops_executor,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-playbooks') as recovery_executor):
-            def schedule(threshold, now):
+            def schedule(inactive, now):
                 nonlocal future
                 if future is None and not stop.is_set():
-                    future = executor.submit(batch, threshold, now)
+                    future = executor.submit(batch, inactive, now)
                 return None
 
             def schedule_ops(event_id, now):
@@ -762,9 +839,12 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                           schedule_continuation=None if once else schedule_continuation)
                         codes.update(cycle.codes)
                         if not dry_run and not stop.is_set():
+                            from ..strategy_version import refresh_version
                             from .strategy import watch_strategy
 
                             try:
+                                if accounts:
+                                    refresh_version(conn, now, utc_now(now).astimezone().date())
                                 codes.update(watch_strategy(conn, root=root, channel=summary_channel, now=now))
                             except (AccountError, OSError, ValueError, sqlite3.Error, AttributeError, KeyError,
                                     TypeError, OverflowError):

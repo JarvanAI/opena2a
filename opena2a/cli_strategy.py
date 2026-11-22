@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
 from .cli_recommend import FixedErrorParser, print_route_error
 from .paths import data_dir
 from .quota.accounts import AccountError
-from .store import StoreError
+from .runner import CommandError
+from .store import StoreError, open_db
 from .strategy import CHOICE_FIELDS, audit, compare, confirm, select_snapshots, snapshot
 
 def _choice_text(choice: dict | None) -> str:
@@ -60,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     capture.add_argument('--label', default='strategy', help='Assign a short name to the snapshot.')
     check = commands.add_parser('check', help='Check private expectations against cached routing.')
     check.add_argument('--json', action='store_true')
+    check.add_argument('--run', help='Reconcile this Orca Run before checking dispatch records.')
+    commands.add_parser('version', help='Print the effective strategy version.')
     for command in (capture, check):
         command.add_argument('--rules', type=Path, help='Preview an alternate routing rules TOML file.')
         command.add_argument('--expectations', type=Path, help='Preview an alternate private expectations file.')
@@ -75,15 +79,32 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'snapshot':
             print(snapshot(root, args.label, rules_path=args.rules, expectations_path=args.expectations))
         elif args.command == 'check':
-            report = audit(rules_path=args.rules, expectations_path=args.expectations)['expectations']
+            dispatch = None
+            if args.run:
+                from .router.dispatch_audit import audit_run
+                from .timeutil import format_utc
+
+                with closing(open_db()) as conn:
+                    dispatch = audit_run(conn, args.run, None, format_utc())
+            report = audit(rules_path=args.rules, expectations_path=args.expectations, dispatch=dispatch)['expectations']
             if args.json:
                 print(json.dumps(report, ensure_ascii=False))
             else:
                 for row in report['results']:
+                    if row.get('kind') == 'dispatch_recorded' and row['status'] == 'fail':
+                        print(f"{row['id']} {row['unrecorded']} unrecorded")
                     for route in row['routes']:
                         scope = '/'.join(filter(None, (route['role'], route['task_kind'], route['specialty'])))
                         print(f"{row['id']} {scope}")
             return int(bool(report['violations']))
+        elif args.command == 'version':
+            from .cli_recommend import _clock
+            from .strategy_version import refresh_version
+
+            now, today = _clock()
+            with closing(open_db()) as conn:
+                version = refresh_version(conn, now, today)
+            print(version)
         elif args.command == 'confirm':
             receipt = confirm(root, args.snapshot)
             print(receipt['snapshot'])
@@ -94,5 +115,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_diff(result)
         return 0
+    except CommandError as error:
+        print(error.code, file=sys.stderr)
+        return 2
     except (AccountError, StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, OverflowError) as error:
         return print_route_error(error)

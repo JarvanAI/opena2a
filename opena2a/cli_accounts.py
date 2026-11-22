@@ -63,10 +63,10 @@ def _subscriptions(conn, accounts, now):
     windows = defaultdict(list)
     active, credits = {}, {}
     if conn is not None:
-        max_age = load_quota_rules().max_age_minutes
+        rules = load_quota_rules()
         at = format_utc(now)
         conn.execute('BEGIN')
-        for row in latest_quota(conn, accounts, at, max_age):
+        for row in latest_quota(conn, accounts, at, rules):
             if row.pool not in POOLS:
                 continue
             recorded, next_reset, source = _reset_times(conn, row, now)
@@ -75,9 +75,9 @@ def _subscriptions(conn, accounts, now):
                 'observed_at': row.observed_at, 'stale': 'stale' in row.flags,
                 'last_recorded_reset_at': recorded, 'next_reset_at': next_reset, 'next_reset_source': source,
             })
-        active = {agent: entry.account for agent, entry in latest_active(conn, accounts, at, max_age).items()}
+        active = {agent: entry.account for agent, entry in latest_active(conn, accounts, at, rules).items()}
         credits = {item.account: {'available': item.available, 'expiries': item.expiries}
-                   for item in latest_credits(conn, max_age)}
+                   for item in latest_credits(conn, rules)}
 
     today = now.astimezone().date()
     result = []

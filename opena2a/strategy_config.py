@@ -28,7 +28,7 @@ _TRIGGER = re.compile(r'[^\W\d_][^\W\d_\s]*(?: [^\W\d_]+)*', re.UNICODE)
 class Expectation:
     id: str
     kind: str
-    role: str
+    role: str | None
     task: str | None
     specialty: str | None
     models: tuple[ModelSelector, ...]
@@ -128,6 +128,18 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         identifier, kind, role = (entry.get(key) for key in ('id', 'kind', 'role'))
         task, specialty, plan = (entry.get(key) for key in ('task', 'specialty', 'plan'))
         origin, summary = entry.get('origin'), entry.get('summary')
+        if kind == 'dispatch_recorded':
+            if (entry.keys() - {'id', 'kind', 'origin', 'summary'} or not _matches(identifier, _IDENTIFIER)
+                    or identifier in ids or not _matches(origin, _ORIGIN)
+                    or not isinstance(summary, str) or not summary.strip()):
+                raise RouteRulesError(code)
+            try:
+                date.fromisoformat(origin.removeprefix('Human '))
+            except ValueError:
+                raise RouteRulesError(code) from None
+            ids.add(identifier)
+            expectations.append(Expectation(identifier, kind, None, None, None, (), None, origin))
+            continue
         if not _matches(identifier, _IDENTIFIER) or identifier in ids or role not in ROLES:
             raise RouteRulesError(code)
         if kind not in ('exclude', 'allow_only', 'prefer_when_present', 'chain'):

@@ -219,14 +219,17 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/rules/quota.toml',
         'opena2a/quota/collect.py',
         'opena2a/cli_recommend.py',
+        'opena2a/cli_dispatch.py',
         'opena2a/data/rules/recommend.toml',
         'opena2a/data/strategy-expectations.example.toml',
         'opena2a/data/rsi.example.toml',
         'opena2a/strategy.py',
+        'opena2a/strategy_version.py',
         'opena2a/strategy_view.py',
         'opena2a/router/__init__.py',
         'opena2a/router/rules.py',
         'opena2a/router/records.py',
+        'opena2a/router/dispatch_audit.py',
         'opena2a/router/capacity.py',
         'opena2a/router/recommend.py',
         'opena2a/router/launch.py',
@@ -510,9 +513,10 @@ def check_package():
             executable = entrypoint.with_name('session-' + command + entrypoint.suffix)
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
-        for command in (('session', 'relocate'), ('rootorc', 'backup'), ('rootorc', 'takeover')):
+        for command in (('session', 'relocate'), ('rootorc', 'backup'), ('rootorc', 'takeover'),
+                        ('strategy', 'version'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
-        for command in ('recommend', 'report'):
+        for command in ('recommend', 'report', 'dispatch'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
         result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
         if not all(flag in result.stdout for flag in ('--confirm', '--pause-until', '--event-id', '--step')):

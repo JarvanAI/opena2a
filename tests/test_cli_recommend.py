@@ -26,7 +26,7 @@ from opena2a import cli_recommend
 
 NOW = '2030-01-01T12:00:00Z'
 END = '2030-01-01T12:07:00Z'
-OLD = '2030-01-01T11:30:00Z'
+OLD = '2030-01-01T08:30:00Z'
 RESET = '2030-01-01T16:00:00Z'
 ACCOUNT = '<agy-test>'
 PROFILE = 'Fixture_Home-01'
@@ -106,6 +106,55 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         return json.loads(out)
 
+    def test_brief_is_default_and_version_tracks_effective_choices(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW)
+        args = ('recommend', '--role', 'suborc', '--task', 'investigation')
+        code, out, err = self.invoke(*args, '--brief')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(len(out.splitlines()), (3, 4))
+        self.assertRegex(out.splitlines()[0], r'^route r-\w+ strategy v1 facts ')
+        self.assertRegex(self.invoke(*args)[1].splitlines()[0], r' strategy v1 facts ')
+        self.assertIn('Primary c-1', self.invoke(*args, '--explain')[1])
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '1\n', ''))
+        self.observation(self.conn, 'weekly', END)
+        self.clock = END
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '1\n', ''))
+        (self.config / 'accounts.toml').write_text(CONFIG.replace(ACCOUNT, '<changed>'), encoding='utf-8')
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '2\n', ''))
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '2\n', ''))
+
+    def test_version_notices_a_launch_change_when_active_identity_ages_out(self):
+        self.prepare()
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '1\n', ''))
+        self.clock = '2030-01-01T15:00:00Z'
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '1\n', ''))
+        self.clock = '2030-01-01T15:00:01Z'
+        self.assertEqual(self.invoke('strategy', 'version'), (0, '2\n', ''))
+
+    def test_high_usage_with_healthy_daemon_queues_refresh_without_collecting(self):
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW, 92)
+        self.observation(self.conn, '5h', NOW, 93)
+        heartbeat = Path(os.environ['OPENA2A_DATA_DIR']) / 'daemon-health.json'
+        heartbeat.write_text(json.dumps({'mode': 'continuous', 'last_iteration_at': NOW}))
+        route = self.read_route()
+        self.assertIsNotNone(route['primary'])
+        row = self.conn.execute('SELECT kind, account FROM quota_refresh_requests').fetchone()
+        self.assertEqual(tuple(row), ('recommend', ACCOUNT))
+
+    def test_forecast_risk_refreshes_only_the_related_source_without_a_daemon(self):
+        from opena2a.quota.forecast import Forecast
+
+        self.prepare()
+        self.observation(self.conn, 'weekly', NOW)
+        with (patch('opena2a.router.recommend.forecast', return_value=Forecast('exhausts_before_reset')),
+              patch.object(cli_recommend, 'collect_quota', return_value=CollectResult({}, {}, [])) as collector):
+            self.read_route()
+            self.read_route()
+        collector.assert_called_once()
+        self.assertEqual(collector.call_args.kwargs['sources'], ['agy-auth'])
+
     def report(self, route, phase, *options, candidate=None):
         candidate = candidate if candidate is not None else route['primary']['candidate_id']
         return self.invoke(
@@ -167,12 +216,12 @@ class CliRecommendTests(unittest.TestCase):
         for source in SOURCES:
             _save_run(self.conn, source, OLD, ParseResult(), None)
         for phase, extra in [('start', ()), ('finish', ('--status', 'completed'))]:
-            self.clock = NOW if phase == 'start' else '2030-01-01T12:22:00Z'
+            self.clock = NOW if phase == 'start' else '2030-01-01T15:01:00Z'
             route = self.read_route()
 
             def refresh(conn, **kwargs):
-                self.assertNotIn('sources', kwargs)
-                for source in SOURCES:
+                self.assertEqual(set(kwargs['sources']), set(SOURCES) - ({'agy-auth'} if phase == 'start' else set()))
+                for source in kwargs['sources']:
                     _save_run(conn, source, self.clock, ParseResult(), None)
                 readings = self.observation(conn, 'weekly', self.clock, 32)
                 return CollectResult(dict.fromkeys(SOURCES, 'ok'), {}, [], readings)
@@ -223,7 +272,7 @@ class CliRecommendTests(unittest.TestCase):
     def test_report_skips_refresh_for_duplicate_or_missing_start(self):
         self.prepare()
         route = self.read_route()
-        with (patch.object(cli_recommend, 'needs_refresh', return_value=True) as refresh,
+        with (patch.object(cli_recommend, 'collect_scheduled') as refresh,
               patch.object(cli_recommend, 'collect_quota', return_value=CollectResult({}, {}, [])) as collect):
             self.assertEqual(self.report(route, 'finish', '--status', 'completed'), (2, '', 'start_missing\n'))
             start = self.report(route, 'start', '--cached')
@@ -361,6 +410,84 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(first, self.report(route, 'finish', '--status', 'completed', '--cached'))
         self.assertEqual(self.report(route, 'finish', '--status', 'failed', '--cached')[0], 2)
 
+    def test_dispatch_records_the_selected_candidate_or_deviation(self):
+        self.prepare()
+        (self.config / 'accounts.toml').write_text(CONFIG + CONFIG.replace(ACCOUNT, '<alternate>')
+                                                    .replace(PROFILE, 'Fixture_Alternate')
+                                                    .replace(SOURCE_ID, 'fixture-other-source'), encoding='utf-8')
+        for index, (options, selection) in enumerate((
+            ((), 'c-1'), (('--candidate', 'c-2'), 'c-2'),
+            (('--deviate', '--agent', 'codex', '--model', 'fixture-model', '--effort', 'high',
+              '--reason', 'human_directive'), 'deviation:human_directive'),
+        )):
+            dispatch = f'ctx_fixture_{index}'
+            state = 'outcome_unknown' if index == 1 else 'ready'
+            replies = [dict(terminal={'handle': 'term_fixture'}),
+                       dict(dispatchId=dispatch, taskId='task_fixture', runId='run_fixture', state=state)]
+
+            def run_orca(argv, **kwargs):
+                result = replies[0] if argv[1:3] == ['terminal', 'create'] else replies[1]
+                return subprocess.CompletedProcess(argv, 0, json.dumps({'ok': True, 'result': result}), '')
+
+            with (patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca-fixture'}),
+                  patch('shutil.which', return_value='/fixture/orca'), patch('subprocess.run', side_effect=run_orca)):
+                code, out, err = self.invoke('dispatch', '--role', 'suborc', '--task', 'investigation',
+                                             *options, '--', '--worktree', 'current', '--spec', 'Fixture task')
+            self.assertEqual((code, err), (0, ''))
+            self.assertRegex(out, rf'^dispatched {dispatch} route r-\w+ {selection}\n$')
+            self.assertEqual(self.invoke('report', '--phase', 'finish', '--dispatch-id', dispatch,
+                                         '--status', 'completed', '--cached')[0], 0)
+        links = self.conn.execute('SELECT dispatch_id, reason FROM dispatch_links ORDER BY dispatch_id').fetchall()
+        self.assertEqual([tuple(row) for row in links], [('ctx_fixture_0', None), ('ctx_fixture_1', None),
+                                                        ('ctx_fixture_2', 'human_directive')])
+        self.assert_dispatch_audit()
+
+    def assert_dispatch_audit(self):
+        workers = [dict(dispatchId=f'ctx_fixture_{index}', taskId=f'task_fixture_{index}', runId='run_fixture')
+                   for index in range(4)]
+
+        def orca(reader, *args, **kwargs):
+            if args == ('status',):
+                return {'runtime': {'state': 'ready', 'reachable': True, 'runtimeId': 'runtime_fixture'}}
+            if args[1] == 'worker-list':
+                return {'scope': {'source': 'flag', 'run': 'run_fixture'}, 'workers': workers,
+                        'page': {'hasMore': False, 'nextCursor': None}}
+            dispatch = args[3]
+            worker = next(row for row in workers if row['dispatchId'] == dispatch)
+            return {'dispatch': {'id': dispatch, 'runId': 'run_fixture', 'taskId': worker['taskId'],
+                                 'dispatchedAt': NOW}}
+
+        with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
+            code, out, err = self.invoke('dispatch', 'audit', '--run', 'run_fixture', '--since', NOW, '--json')
+        self.assertEqual((code, err), (0, ''))
+        result = json.loads(out)
+        self.assertEqual(result['counts'], {'primary': 1, 'fallback': 1, 'deviation': 1, 'unrecorded': 1})
+        self.assertEqual(next(row['dispatch_id'] for row in result['details'] if row['category'] == 'unrecorded'),
+                         'ctx_fixture_3')
+        check = self.invoke('strategy', 'check', '--json')
+        self.assertEqual(check[0], 1)
+        self.assertEqual(json.loads(check[1])['violations'], 1)
+        workers.extend(dict(dispatchId=f'ctx_extra_{i}', runId='run_fixture', dispatchedAt=END) for i in range(12))
+        with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
+            code, out, err = self.invoke('dispatch', 'audit', '--run', 'run_fixture', '--since', END, '--json')
+        self.assertEqual((code, err), (0, ''))
+        result = json.loads(out)
+        self.assertEqual(result['counts']['unrecorded'], 12)
+        self.assertEqual(result['counts']['primary'], 0)
+        self.assertEqual(len(result['details']), 10)
+
+    def test_report_backfills_an_existing_start_by_exact_route_candidate(self):
+        self.prepare()
+        route = self.read_route()
+        self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
+        binding = ('--dispatch-id', 'ctx_backfill', '--run', 'run_fixture', '--cached')
+        for _ in range(2):
+            self.assertEqual(self.report(route, 'start', *binding)[0], 0)
+        self.assertEqual(self.report(route, 'start', '--dispatch-id', 'ctx_conflict', '--cached')[0], 2)
+        row = self.conn.execute('SELECT dispatch_id, run_id, route_id, candidate_id FROM dispatch_links').fetchone()
+        self.assertEqual(tuple(row), ('ctx_backfill', 'run_fixture', route['route_id'], 'c-1'))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM outcomes').fetchone()[0], 1)
+
     def test_launch_script_only_emits_receipt_fields(self):
         self.prepare()
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
@@ -397,7 +524,7 @@ class CliRecommendTests(unittest.TestCase):
     def test_text_agyw_launch_puts_command_on_its_own_line(self):
         self.prepare()
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
-        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation')
+        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation', '--explain')
         self.assertEqual((code, err), (0, ''))
         steps = [line.strip() for line in out.splitlines()
                  if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
@@ -453,7 +580,7 @@ class CliRecommendTests(unittest.TestCase):
               patch.object(routing, 'load_task_deltas', return_value=[TaskDelta('weekly', 6)] * 3),
               patch.object(cli_recommend, 'collect_quota', side_effect=AssertionError('external call'))):
             route = self.read_route()
-            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation')
+            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation', '--explain')
         self.assertEqual((code, err), (0, ''))
         self.assertIn('about 3.0 tasks unused at reset', out)
         self.assertEqual(next(w for w in route['primary']['quota']['windows'] if w['period'] == 'weekly')

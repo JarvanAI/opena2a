@@ -19,6 +19,7 @@ from .switch_tools import parse_agy_auth, parse_codex_auth, parse_grok_switch, r
 
 SOURCES = ('agy-auth', 'grok-switch', 'codex-auth', 'orca', 'codex-log')
 COLLECTABLE_SOURCES = (*SOURCES, 'deepseek')
+NETWORK_SOURCES = frozenset({'agy-auth', 'codex-auth', 'deepseek'})
 SOURCE_PRIORITY = {'orca': 0, 'codex-log': 1, 'codex-auth': 2, 'agy-auth': 2, 'grok-switch': 2}
 _LATEST_ORDER = (
     'observed_at DESC, CASE source '
@@ -82,6 +83,10 @@ def _age_minutes(observed_at: str, now: str) -> float:
     return (utc_now(now) - utc_now(observed_at)).total_seconds() / 60
 
 
+def source_age(limit, source):
+    return limit if isinstance(limit, (int, float)) else limit.age_minutes(source)
+
+
 def _latest_configured_cache(usages: dict[str, dict], accounts: list[Account]) -> str | None:
     dates = []
     for account in accounts:
@@ -95,11 +100,11 @@ def _latest_configured_cache(usages: dict[str, dict], accounts: list[Account]) -
     return max(dates, default=None)
 
 
-def _collect_codex_auth(home, accounts, runner, now, max_age_minutes):
+def _collect_codex_auth(home, accounts, runner, now, max_age_minutes, force=False):
     usages, current, warnings = read_codex_auth(home)
     latest = _latest_configured_cache(usages, accounts)
     if any(account.tracked and account.agent == 'codex' and account.source_key for account in accounts):
-        if latest is None or _age_minutes(latest, now) > max_age_minutes:
+        if force or latest is None or _age_minutes(latest, now) >= max_age_minutes:
             try:
                 runner(['codex-auth', 'refresh-usage', '--all'], timeout=_COMMAND_TIMEOUT)
             except CommandError as err:
@@ -135,9 +140,9 @@ def _collect_codex_log(home, accounts, now, active):
     return result
 
 
-def _collect_source(source, accounts, runner, now, home, active, max_age_minutes):
+def _collect_source(source, accounts, runner, now, home, active, max_age_minutes, force):
     if source == 'codex-auth':
-        return _collect_codex_auth(home, accounts, runner, now, max_age_minutes)
+        return _collect_codex_auth(home, accounts, runner, now, max_age_minutes, force)
     if source == 'codex-log':
         return _collect_codex_log(home, accounts, now, active)
     if source == 'agy-auth':
@@ -202,14 +207,25 @@ def _save_run(conn, source: str, now: str, parsed: ParseResult, error: str | Non
 
 def collect_quota(
     conn, *, accounts: list[Account], runner=run_command, now: str | None = None,
-    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes: int = 10, stop=None,
+    sources: list[str] | None = None, codex_home: Path | None = None, max_age_minutes=10, stop=None,
+    force_sources=(),
 ) -> CollectResult:
     now = format_utc(now)
     home = codex_home if codex_home is not None else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     result = CollectResult({}, {}, [])
-    active = {}
     dsh_accounts = [account for account in accounts if account.agent == 'dsh']
     selected = sources if sources is not None else (COLLECTABLE_SOURCES if dsh_accounts else SOURCES)
+    previous = latest_active(conn, accounts, now, max_age_minutes)
+    active = {agent: fact.account for agent, fact in previous.items() if fact.status == 'known'}
+    if 'codex-auth' not in selected and ({'codex-log', 'orca'} & set(selected)):
+        _, current, _ = read_codex_auth(home)
+        # Codex's local activation pointer keeps log attribution current between network polls.
+        active.pop('codex', None)
+        active.update(parse_codex_auth({}, current, accounts).active)
+        if active.get('codex') and previous['codex'].account not in (None, active['codex']):
+            from .refresh import request_refresh
+
+            request_refresh(conn, 'switch', active['codex'], 'codex', now)
     for source in COLLECTABLE_SOURCES:
         if stop is not None and stop.is_set():
             break
@@ -243,14 +259,23 @@ def collect_quota(
                 network_calls = 1
                 parsed.balances = fetch_balance(dsh_accounts[0].id, key, now)
             else:
-                parsed = _collect_source(source, accounts, measured, now, home, active, max_age_minutes)
+                parsed = _collect_source(source, accounts, measured, now, home, active,
+                                         source_age(max_age_minutes, source), source in force_sources)
         except (CommandError, QuotaSourceError) as err:
             error = err.code
         except json.JSONDecodeError:
             error = 'bad_json'
         if error is None and source != 'grok-switch' and not (parsed.observations or parsed.credits or parsed.balances):
             error = 'no_data'
-        active.update(parsed.active)
+        agent = _ACTIVE_AGENTS.get(source)
+        if agent is not None and agent in parsed.active:
+            active[agent] = parsed.active[agent]
+            if previous[agent].account not in (None, active[agent]):
+                from .refresh import request_refresh
+
+                request_refresh(conn, 'switch', active[agent], agent, now)
+        elif agent is not None:
+            active.pop(agent, None)
         result.reading_keys.update(_save_run(conn, source, now, parsed, error))
         result.statuses[source] = error or 'ok'
         result.counts[source] = len(parsed.observations) + len(parsed.balances)
@@ -261,7 +286,7 @@ def collect_quota(
     return result
 
 
-def latest_active(conn, accounts: list[Account], now: str, max_age_minutes: int = 10) -> dict[str, ActiveAccount]:
+def latest_active(conn, accounts: list[Account], now: str, max_age_minutes=10) -> dict[str, ActiveAccount]:
     tracked = {(account.agent, account.id) for account in accounts if account.tracked}
     result = {agent: ActiveAccount(None, None, 'unknown') for agent in _ACTIVE_AGENTS.values()}
     rows = conn.execute("""
@@ -277,13 +302,13 @@ def latest_active(conn, accounts: list[Account], now: str, max_age_minutes: int 
         agent = _ACTIVE_AGENTS[row['source']]
         account, observed = row['account'], row['started_at']
         if agent == row['agent'] and (agent, account) in tracked:
-            status = 'stale' if _age_minutes(observed, now) > max_age_minutes else 'known'
+            status = 'stale' if _age_minutes(observed, now) > source_age(max_age_minutes, row['source']) else 'known'
             result[agent] = ActiveAccount(account, observed, status)
     return result
 
 
 def latest_quota(
-    conn, accounts: list[Account], now: str | None = None, max_age_minutes: int = 10,
+    conn, accounts: list[Account], now: str | None = None, max_age_minutes=10,
 ) -> list[QuotaRow]:
     now = format_utc(now)
     rows = conn.execute(f"""
@@ -309,7 +334,7 @@ def latest_quota(
         for row in observations:
             age = _age_minutes(row['observed_at'], now)
             flags = []
-            if age > max_age_minutes:
+            if age > source_age(max_age_minutes, row['source']):
                 flags.append('stale')
             if row['resets_at'] is not None and row['resets_at'] < now:
                 flags.append('reset_passed')
@@ -320,11 +345,12 @@ def latest_quota(
     return result
 
 
-def latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]:
+def latest_credits(conn, max_age_minutes=10, *, now=None) -> list[ResetCredits]:
     order = f'{_LATEST_ORDER}, reset_credits.rowid DESC'
     rows = conn.execute(f"""
         WITH ranked AS (
-            SELECT account, observed_at, available,
+            SELECT account, observed_at, available, source,
+                   first_value(source) OVER expiry_order AS expiry_source,
                    first_value(observed_at) OVER expiry_order AS expiry_observed_at,
                    first_value(expiries) OVER expiry_order AS expiries,
                    row_number() OVER (PARTITION BY account ORDER BY {order}) AS rank
@@ -337,7 +363,11 @@ def latest_credits(conn, max_age_minutes: int = 10) -> list[ResetCredits]:
     credits = []
     for row in rows:
         expiries = ()
-        if _age_minutes(row['expiry_observed_at'], row['observed_at']) <= max_age_minutes:
+        if now is not None and _age_minutes(row['observed_at'], now) > source_age(max_age_minutes, row['source']):
+            continue
+        expiry_age = source_age(max_age_minutes, row['expiry_source'])
+        if (_age_minutes(row['expiry_observed_at'], row['observed_at']) <= expiry_age
+                and (now is None or _age_minutes(row['expiry_observed_at'], now) <= expiry_age)):
             expiries = tuple(json.loads(row['expiries']))
         credits.append(ResetCredits(row['account'], row['observed_at'], row['available'], expiries))
     return credits
@@ -361,7 +391,7 @@ def latest_balances(conn, accounts, now, max_age_minutes):
     """)
     return [
         dict(row, is_available=bool(row['is_available']),
-             stale=_age_minutes(row['observed_at'], now) > max_age_minutes)
+             stale=_age_minutes(row['observed_at'], now) > source_age(max_age_minutes, 'deepseek'))
         for row in rows if row['account'] in ids
     ]
 
@@ -375,3 +405,11 @@ def needs_refresh(conn, now: str | None = None, max_age_minutes: int = 10) -> bo
         source not in newest or _age_minutes(newest[source], now) > max_age_minutes
         for source in SOURCES
     )
+
+
+def due_sources(conn, accounts, now, rules, *, inactive=False):
+    newest = dict(conn.execute('SELECT source, max(started_at) FROM quota_runs GROUP BY source'))
+    selected = COLLECTABLE_SOURCES if any(account.agent == 'dsh' for account in accounts) else SOURCES
+    return {source for source in selected if source not in newest or _age_minutes(newest[source], now) >= (
+        rules.inactive_poll_minutes if inactive and source in NETWORK_SOURCES else rules.age_minutes(source)
+    )}
