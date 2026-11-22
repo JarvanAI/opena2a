@@ -1,7 +1,8 @@
 """Run local quota collection, runtime observation, and receipt delivery."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from hashlib import sha256
@@ -71,7 +72,8 @@ _DEGRADED = frozenset({
     'a2aops_unavailable', 'a2aops_timeout', 'a2aops_session_unknown', 'a2aops_failed',
     'a2aops_invalid_intent', 'a2aops_no_result',
     'playbook_unavailable', 'playbook_review_required', 'summary_delivery_failed', 'agy_continue_unverified', FEISHU_FAILED,
-    'strategy_watch_failed', 'strategy_notice_failed', DAEMON_CODE_STALE,
+    'strategy_watch_failed', 'strategy_notice_failed', 'strategy_review_unavailable',
+    'strategy_review_timeout', 'strategy_review_failed', DAEMON_CODE_STALE,
     *(f'cycle_failed:{code}' for _, code in _CYCLE_ERRORS),
 })
 _DELIVERY_RESULT = frozenset({
@@ -741,6 +743,7 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
     ops_status = None
     recovery_future = None
     recovery_status = None
+    review_jobs = {}
     last_costs = {}
 
     def batch(inactive, now):
@@ -793,7 +796,13 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
 
         with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-quota') as executor,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-dsh') as ops_executor,
-              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-playbooks') as recovery_executor):
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix='opena2a-playbooks') as recovery_executor,
+              (nullcontext() if dry_run or once else ThreadPoolExecutor(
+                  max_workers=1, thread_name_prefix='opena2a-strategy-review',
+              )) as review_executor):
+            def schedule_review(action):
+                return review_executor.submit(copy_context().run, action)
+
             def schedule(inactive, now):
                 nonlocal future
                 if future is None and not stop.is_set():
@@ -881,7 +890,11 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                             try:
                                 if accounts:
                                     refresh_version(conn, now, utc_now(now).astimezone().date())
-                                codes.update(watch_strategy(conn, root=root, channel=summary_channel, now=now))
+                                codes.update(watch_strategy(
+                                    conn, root=root, channel=summary_channel, now=now,
+                                    schedule_review=schedule_review if review_executor is not None else None,
+                                    review_jobs=review_jobs, stop=stop,
+                                ))
                             except (AccountError, OSError, ValueError, sqlite3.Error, AttributeError, KeyError,
                                     TypeError, OverflowError):
                                 codes.add('strategy_watch_failed')

@@ -5,7 +5,6 @@ from importlib.resources import files
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import tempfile
 from uuid import uuid4
@@ -15,12 +14,11 @@ from ..daemon.events import DISPOSITION_CODES, event_view, write_disposition
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc
 from .agy_switch_receipts import event_receipt
+from .dsh import require_version, run_dsh, valid_session_id as _session_id
 from .playbooks import load_playbooks, read_body
 
 
-_SESSION_ID = re.compile(r'session-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 _STARTING = 'starting\n'
-_VERSION = '0.2.2-rc.3'
 _FAILURE = {
     'not_installed': 'a2aops_unavailable',
     'harness_unverified': 'a2aops_unavailable',
@@ -43,10 +41,6 @@ def authorize_intent(view, intent):
             or code not in DISPOSITION_CODES.get(action, ())):
         return None
     return action, code
-
-
-def _session_id(value):
-    return isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
 
 
 @contextmanager
@@ -156,12 +150,6 @@ class NativeDsh:
         self.runner = runner
         self.stop = stop
 
-    def _run(self, argv, env, timeout, max_bytes):
-        options = dict(env=env, timeout=timeout, max_bytes=max_bytes)
-        if self.runner is run_command:
-            options.update(stop=self.stop, cwd='/')
-        return self.runner(argv, **options)
-
     def __call__(self, event, session, _request):
         return self._turn(event, session)
 
@@ -180,8 +168,7 @@ class NativeDsh:
                'DSH_TELEMETRY_MODE': 'OFF'}
         if not probe and 'DEEPSEEK_API_KEY' in os.environ:
             env['DEEPSEEK_API_KEY'] = os.environ['DEEPSEEK_API_KEY']
-        if self._run(['dsh', '--version'], env, 5, 4096).strip() != _VERSION:
-            raise CommandError('harness_unverified')
+        require_version(self.runner, env, stop=self.stop)
         resources = files('opena2a').joinpath('data', 'a2aops')
         with tempfile.TemporaryDirectory(prefix='turn-', dir=home) as name:
             turn = Path(name)
@@ -205,7 +192,7 @@ class NativeDsh:
             argv.extend(['--json', event['id']])
             error = None
             try:
-                stdout = self._run(argv, env, 120, 1024 * 1024)
+                stdout = run_dsh(self.runner, argv, env, timeout=120, max_bytes=1024 * 1024, stop=self.stop)
             except CommandError as failure:
                 error = failure
                 stdout = ''

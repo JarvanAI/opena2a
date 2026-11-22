@@ -253,3 +253,94 @@ summary = "Fixture private rule summary"
     def test_bad_label_and_missing_snapshots_return_safe_errors(self):
         self.assertEqual(self.invoke('snapshot', '--label', '../fixture-private'), (2, '', 'strategy_label\n'))
         self.assertEqual(self.invoke('diff'), (2, '', 'strategy_snapshots_missing\n'))
+
+    def test_review_dry_run_cache_and_refresh_use_existing_snapshots(self):
+        from test_strategy_review import GOOD
+
+        before = self.snapshot('--label', 'before')
+        accounts = self.data.parent / 'config' / 'accounts.toml'
+        accounts.write_text(accounts.read_text().replace('<claude-test>', '<claude-next>'))
+        after = self.snapshot('--label', 'after')
+        args = ('--from', before.name, '--to', after.name)
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
+            code, out, err = self.invoke('review', *args, '--dry-run', '--json')
+            self.assertEqual((code, err), (0, ''))
+            result = json.loads(out)
+            self.assertTrue(result['has_substantive_changes'])
+            self.assertFalse(result['cache_hit'])
+            self.assertGreater(result['estimated_input_tokens'], 0)
+            self.assertNotIn('<claude-', out)
+            self.assertEqual(self.invoke('review', *args, '--cached'), (1, '', 'review_not_found\n'))
+            provider.assert_not_called()
+            provider.return_value.review.return_value = {**GOOD, 'verdict': 'needs_human'}
+            code, out, err = self.invoke('review', *args, '--json')
+            self.assertEqual((code, err), (1, ''))
+            self.assertEqual(json.loads(out)['result']['verdict'], 'needs_human')
+            code, out, err = self.invoke('review', *args, '--cached', '--json')
+            self.assertEqual((code, err), (1, ''))
+            self.assertEqual(json.loads(out)['status'], 'cached')
+            provider.return_value.review.assert_called_once()
+            provider.return_value.review.return_value = GOOD
+            self.assertEqual(self.invoke('review', *args, '--refresh', '--json')[0], 0)
+            self.assertEqual(provider.return_value.review.call_count, 2)
+
+    def test_review_probe_failure_and_argument_errors_have_safe_exit_codes(self):
+        from opena2a.strategy_review import ReviewError
+        from opena2a.runner import CommandError
+
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
+            provider.return_value.probe.return_value = 'strategy_review_harness_verified'
+            self.assertEqual(self.invoke('review', '--probe'), (0, 'strategy_review_harness_verified\n', ''))
+            provider.return_value.probe.side_effect = ReviewError('review_provider_unavailable')
+            self.assertEqual(self.invoke('review', '--probe'), (2, '', 'review_provider_unavailable\n'))
+            self.assertEqual(self.invoke('review', '--cached', '--refresh'), (2, '', 'invalid_arguments\n'))
+            self.assertEqual(self.invoke('review'), (2, '', 'strategy_snapshots_missing\n'))
+        with patch('opena2a.router.dispatch_audit.audit_run', side_effect=CommandError('timeout')):
+            self.assertEqual(self.invoke('check', '--run', 'fixture-run'), (2, '', 'timeout\n'))
+
+    def test_review_empty_or_confirmed_self_comparison_uses_no_provider_call(self):
+        self.expectation('claude/opus/xhigh')
+        after = self.snapshot()
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
+            code, out, err = self.invoke('review', '--from', after.name, '--to', after.name, '--json')
+            self.assertEqual((code, err), (0, ''))
+            self.assertEqual(json.loads(out)['error_code'], 'review_no_changes')
+            provider.return_value.review.assert_not_called()
+
+    def test_review_json_includes_failure_record_and_refresh_obeys_limit(self):
+        from opena2a.strategy_review import ReviewError
+        from test_strategy_review import GOOD
+
+        before = self.snapshot()
+        accounts = self.data.parent / 'config' / 'accounts.toml'
+        accounts.write_text(accounts.read_text().replace('<claude-test>', '<claude-next>'))
+        after = self.snapshot()
+        settings = self.data.parent / 'config' / 'rsi.toml'
+        settings.write_text('version = 1\n[llm_review]\nmax_daily_calls = 1\n')
+        settings.chmod(0o600)
+        args = ('--from', before.name, '--to', after.name, '--json')
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
+            provider.return_value.review.side_effect = ReviewError('review_timeout')
+            code, out, err = self.invoke('review', *args)
+            self.assertEqual((code, err), (2, 'review_timeout\n'))
+            self.assertEqual(json.loads(out)['status'], 'failed')
+            self.assertEqual(self.invoke('review', *args, '--refresh')[2], 'review_daily_limit\n')
+            provider.return_value.review.assert_called_once()
+            provider.return_value.review.side_effect = None
+            provider.return_value.review.return_value = GOOD
+            self.assertEqual(self.invoke('review', *args, '--refresh', '--ignore-limit')[0], 0)
+            self.assertEqual(provider.return_value.review.call_count, 2)
+
+    def test_review_dry_run_uses_non_ascii_token_rate(self):
+        from math import ceil
+
+        from opena2a.strategy_review_diff import ReviewDiff, compact_json
+
+        self.snapshot()
+        payload = {'fixture': '策略核对测试数据'}
+        text = compact_json(payload)
+        with patch('opena2a.strategy_review_diff.build_diff', return_value=ReviewDiff(payload, text, False)):
+            code, out, err = self.invoke('review', '--dry-run', '--json')
+        self.assertEqual((code, err), (0, ''))
+        non_ascii = len(payload['fixture'])
+        self.assertEqual(json.loads(out)['estimated_input_tokens'], ceil((len(text) - non_ascii) / 3.75 + 6))

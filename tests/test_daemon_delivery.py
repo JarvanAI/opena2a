@@ -665,3 +665,19 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual([call[0] for call in self.transport.calls], ['mail', 'nudge'])
         self.advance(AFTER_15)
         self.assertEqual(self.row()['human_at'], AFTER_15)
+
+    def test_strategy_review_notice_rejects_unrecognized_labels_and_retries_failed_delivery(self):
+        from opena2a.daemon.delivery import FEISHU_FAILED, HumanChannel
+
+        channel = HumanChannel(self.root)
+        with patch.object(channel, '_send_feishu', side_effect=[False, True]) as sender:
+            self.assertEqual(channel.strategy_notice({}, '核对策略', START, mode='feishu',
+                                                     review=('needs_human', 3)), 'write_failed')
+            self.assertEqual(channel.strategy_notice({'human_review': 2}, '核对策略', START, mode='feishu',
+                                                     review=('fixture-text', 3)), 'write_failed')
+            options = {'mode': 'feishu', 'review': ('suspect_regression', 2)}
+            self.assertEqual(channel.strategy_notice({}, '核对策略', START, **options), FEISHU_FAILED)
+            self.assertEqual(channel.strategy_notice({}, '核对策略', START, **options), 'recorded')
+            self.assertEqual(channel.strategy_notice({}, '核对策略', START, **options), 'recorded')
+        self.assertEqual(sender.call_count, 2)
+        self.assertEqual(sender.call_args_list[0], sender.call_args_list[1])

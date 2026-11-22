@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
+from math import ceil
 from pathlib import Path
 import sqlite3
+import sys
 
 from .cli_recommend import FixedErrorParser, print_route_error
 from .paths import data_dir
 from .quota.accounts import AccountError
+from .router.rules import RouteRulesError
 from .runner import CommandError
 from .store import StoreError, open_db
-from .strategy import CHOICE_FIELDS, audit, compare, confirm, select_snapshots, snapshot
+from .strategy import CHOICE_FIELDS, audit, compare, confirm, read_snapshot, select_snapshots, snapshot
+
 
 def _choice_text(choice: dict | None) -> str:
     if choice is None:
@@ -55,6 +59,68 @@ def _print_diff(result: dict) -> None:
         print(f"{result['human_review_count']} 个组合需要 Human 核对")
 
 
+def _review(root: Path, args) -> int:
+    from .strategy_config import load_settings
+    from .strategy_review import DshStrategyReviewer, ReviewError, cached_review, run_review
+    from .strategy_review_diff import build_diff
+
+    if (args.ignore_limit and not args.refresh) or (args.probe and (args.before or args.after)):
+        raise RouteRulesError('invalid_arguments')
+    settings = load_settings().llm_review
+    if args.probe:
+        try:
+            message = DshStrategyReviewer(root.parent, settings.model).probe()
+        except ReviewError as error:
+            print(error.code, file=sys.stderr)
+            return 2
+        print(json.dumps({'status': message}) if args.json else message)
+        return 0
+    start, end, source = select_snapshots(root, args.before, args.after, allow_first=True)
+    new = read_snapshot(end)
+    old = None if start is None else new if start.resolve() == end.resolve() else read_snapshot(start)
+    diff = build_diff(old, new, source, max_input_chars=settings.max_input_chars)
+    if args.dry_run or args.cached:
+        cached = cached_review(root, diff, settings) if diff.has_substantive_changes else None
+        if args.dry_run:
+            ascii_chars = sum(char.isascii() for char in diff.text)
+            report = {
+                'payload': diff.payload, 'input_chars': len(diff.text), 'input_bytes': len(diff.text.encode()),
+                'estimated_input_tokens': ceil(ascii_chars / 3.75 + (len(diff.text) - ascii_chars) * 0.75),
+                'cache_hit': cached is not None, 'has_substantive_changes': diff.has_substantive_changes,
+            }
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False))
+            else:
+                print(diff.text)
+                print(f"{report['input_chars']} characters, {report['input_bytes']} bytes, "
+                      f"~{report['estimated_input_tokens']} input tokens, "
+                      f"cache {'hit' if report['cache_hit'] else 'miss'}")
+            return 0
+        if cached is None:
+            print('review_not_found', file=sys.stderr)
+            return 1
+        record = {**cached, 'status': 'cached'}
+    else:
+        record = run_review(root, diff, settings, DshStrategyReviewer(root.parent, settings.model),
+                            from_snapshot=start.name if start else None, to_snapshot=end.name,
+                            refresh=args.refresh, ignore_limit=args.ignore_limit)
+
+    code = record['error_code']
+    if args.json:
+        print(json.dumps(record, ensure_ascii=False))
+    if code and code != 'review_no_changes':
+        print(code, file=sys.stderr)
+        return 2
+    result = record['result']
+    if not args.json and code:
+        print(code)
+    elif not args.json:
+        print(f"{result['verdict']} · {result['summary']}")
+        for finding in result['findings']:
+            print(' '.join(filter(None, (finding['severity'], finding['scope'], finding['rule_id'], finding['message']))))
+    return int(result is not None and result['verdict'] != 'ok')
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = FixedErrorParser(prog='opena2a strategy', description='Preview routing using cached local facts.')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -70,9 +136,17 @@ def main(argv: list[str] | None = None) -> int:
     approval = commands.add_parser('confirm', help='Record a checked snapshot after Human confirmation.')
     approval.add_argument('--snapshot', required=True, help='Filename of a private strategy snapshot.')
     diff = commands.add_parser('diff', help='Compare routing snapshots (defaults to the last confirmed baseline).')
-    diff.add_argument('--from', dest='before', type=Path, help='Old snapshot filename or path.')
-    diff.add_argument('--to', dest='after', type=Path, help='New snapshot filename or path.')
-    diff.add_argument('--json', action='store_true')
+    review = commands.add_parser('review', help='Request or read an advisory review of a saved strategy diff.')
+    for comparison in (diff, review):
+        comparison.add_argument('--from', dest='before', type=Path, help='Old snapshot filename or path.')
+        comparison.add_argument('--to', dest='after', type=Path, help='New snapshot filename or path.')
+        comparison.add_argument('--json', action='store_true')
+    modes = review.add_mutually_exclusive_group()
+    modes.add_argument('--dry-run', action='store_true', help='Show the redacted input and estimated input tokens.')
+    modes.add_argument('--cached', action='store_true', help='Read only a matching local review.')
+    modes.add_argument('--refresh', action='store_true', help='Request a fresh review, bypassing cache and cooldown.')
+    modes.add_argument('--probe', action='store_true', help='Verify the DSH sandbox offline.')
+    review.add_argument('--ignore-limit', action='store_true', help='Allow --refresh to exceed the daily call limit.')
     try:
         args = parser.parse_args(argv)
         root = data_dir() / 'strategy'
@@ -108,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'confirm':
             receipt = confirm(root, args.snapshot)
             print(receipt['snapshot'])
+        elif args.command == 'review':
+            return _review(root, args)
         else:
             result = compare(*select_snapshots(root, args.before, args.after))
             if args.json:

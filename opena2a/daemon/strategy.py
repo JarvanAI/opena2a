@@ -1,6 +1,7 @@
 """Observe cached strategy inputs and publish throttled Human notices."""
 
 from datetime import date
+from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,13 +9,22 @@ from pathlib import Path
 from ..catalog.inventory import latest_inventory
 from ..paths import config_dir
 from ..router.rules import RULES_PATH, RouteRulesError
-from ..strategy import audit, compare, latest_audit, latest_snapshots, read_snapshot, save_snapshot, select_snapshots
+from ..strategy import (
+    audit, compare_snapshots, latest_audit, latest_snapshots, read_snapshot, save_snapshot, select_snapshots,
+)
 from ..strategy_config import EXPECTATIONS_FILE, RSI_FILE, load_settings
-from ..timeutil import utc_now
+from ..strategy_review import DshStrategyReviewer, run_review
+from ..strategy_review_diff import build_diff
+from ..timeutil import format_utc, utc_now
 from .delivery import FEISHU_FAILED, atomic_private_text
 
 _STATE = 'rsi-watch.json'
 _NOTICE_CATEGORIES = ('expectations', 'human_review')
+_REVIEW_CODES = {
+    'review_credential_missing': 'strategy_review_unavailable',
+    'review_provider_unavailable': 'strategy_review_unavailable',
+    'review_timeout': 'strategy_review_timeout',
+}
 
 
 def _file_digest(path: Path) -> str | None:
@@ -80,42 +90,140 @@ def _new_snapshot(conn, root, rules_path, settings, now, fingerprint):
     return path, data
 
 
-def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RULES_PATH) -> tuple[str, ...]:
-    """Run one read-only evaluation when configured source data changes."""
-    if not (config_dir() / RSI_FILE).is_file():
-        return ()
-    settings = load_settings()
-    if not settings.inputs:
-        return ()
-    state_path = root / 'strategy' / _STATE
+def _save_state(path, state):
+    atomic_private_text(path, json.dumps(state) + '\n')
+
+
+def _due(last, category, day, days):
+    return category not in last or (day - date.fromisoformat(last[category])).days >= days
+
+
+def _collect_reviews(jobs, codes):
+    completed = {}
+    for key, (future, standalone) in list(jobs.items()):
+        if not future.done():
+            continue
+        del jobs[key]
+        try:
+            record = future.result()
+            if record['status'] == 'failed':
+                codes.append(_REVIEW_CODES.get(record.get('error_code'), 'strategy_review_failed'))
+            elif record['status'] in ('ok', 'cached'):
+                result = record['result']
+                completed[key] = (standalone, (result['verdict'], len(result['findings'])))
+        except Exception:
+            codes.append('strategy_review_failed')
+    return completed
+
+
+def _delivered(code, codes):
+    if code != 'recorded':
+        codes.append(FEISHU_FAILED if code == FEISHU_FAILED else 'strategy_notice_failed')
+    return code == 'recorded'
+
+
+def _flush_notice(state_path, state, channel, completed, codes):
+    pending = state.get('pending_notice')
+    if pending is None:
+        return
+    result = completed.pop(pending['cache_key'], None)
+    created = utc_now(pending['created_at'])
+    review = result[1] if result else None
+    status = channel.strategy_notice(pending['counts'], pending['trigger'], pending['created_at'],
+                                     mode=pending['mode'], review=review)
+    if _delivered(status, codes):
+        day = created.astimezone().date().isoformat()
+        state['notified'].update({key: day for key in pending['counts']})
+        del state['pending_notice']
+    else:
+        pending['cache_key'] = None
+    _save_state(state_path, state)
+
+
+def _standalone_notice(state_path, state, channel, settings, now, completed, codes):
+    llm = settings.llm_review
+    day = utc_now(now).astimezone().date()
+    if (settings.channel == 'off' or not llm.enabled or 'suspect_regression' not in llm.notify_on
+            or not _due(state['notified'], 'llm_review', day, 1)):
+        return
+    notice = next((review for standalone, review in completed.values()
+                   if standalone and review[0] == 'suspect_regression'), None)
+    if notice is not None:
+        status = channel.strategy_notice({}, settings.review_triggers[0], now, mode=settings.channel, review=notice)
+        if _delivered(status, codes):
+            state['notified']['llm_review'] = day.isoformat()
+            _save_state(state_path, state)
+
+
+def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RULES_PATH,
+                   schedule_review=None, review_jobs=None, stop=None) -> tuple[str, ...]:
+    """Evaluate changed inputs and hand optional review work to the service executor."""
+    folder = root / 'strategy'
+    state_path = folder / _STATE
     state = _read_state(state_path)
+    last = state.setdefault('notified', {})
+    jobs = {} if review_jobs is None else review_jobs
+    codes = []
+    completed = _collect_reviews(jobs, codes)
+    _flush_notice(state_path, state, channel, completed, codes)
+    if not (config_dir() / RSI_FILE).is_file():
+        return tuple(codes)
+    settings = load_settings()
+    _standalone_notice(state_path, state, channel, settings, now, completed, codes)
+    if not settings.inputs:
+        return tuple(codes)
     fingerprint = _fingerprint(conn, rules_path, settings.inputs)
     if state.get('fingerprint') == fingerprint:
-        return ()
+        return tuple(codes)
     path, data = _new_snapshot(conn, root, rules_path, settings, now, fingerprint)
     counts = {'expectations': data['expectations']['violations'], 'human_review': 0}
-    codes = []
+    diff, start = None, None
+    llm = settings.llm_review
     try:
-        paths = select_snapshots(path.parent, None, path, effective_only=True)
-        counts['human_review'] = compare(*paths)['human_review_count']
+        start, _, source = select_snapshots(folder, None, path, effective_only=True, allow_first=True)
+        before = None if start is None else data if start == path else read_snapshot(start)
+        comparison = compare_snapshots(before, data, source) if before is not None else None
+        if comparison is not None:
+            counts['human_review'] = comparison['human_review_count']
+        if schedule_review is not None and llm.enabled:
+            diff = build_diff(before, data, source, max_input_chars=llm.max_input_chars, comparison=comparison)
     except RouteRulesError as error:
-        if error.code != 'strategy_snapshots_missing':
-            codes.append('strategy_watch_failed')
+        codes.append('strategy_review_failed' if error.code == 'review_payload_rejected' else 'strategy_watch_failed')
 
+    key = diff.cache_key(llm) if diff is not None and diff.has_substantive_changes else None
     day = utc_now(now).astimezone().date()
-    last = state.get('notified', {})
     due = {
         key: counts[key] for key in _NOTICE_CATEGORIES
-        if counts[key] and settings.channel != 'off' and (
-            key not in last or (day - date.fromisoformat(last[key])).days >= settings.throttle_days
-        )
+        if counts[key] and settings.channel != 'off' and _due(last, key, day, settings.throttle_days)
     }
-    last.update({key: day.isoformat() for key in due})
-    atomic_private_text(state_path, json.dumps({'fingerprint': fingerprint, 'notified': last}) + '\n')
+    pending = state.get('pending_notice')
     if due:
-        result = channel.strategy_notice(
-            due, settings.review_triggers[0], now, mode=settings.channel,
-        )
-        if result != 'recorded':
-            codes.append(FEISHU_FAILED if result == FEISHU_FAILED else 'strategy_notice_failed')
+        if pending is None:
+            state['pending_notice'] = {
+                'created_at': format_utc(now), 'cache_key': key, 'counts': due,
+                'mode': settings.channel, 'trigger': settings.review_triggers[0],
+            }
+        else:
+            for category, count in due.items():
+                previous = pending['counts'].get(category, 0)
+                pending['counts'][category] = max(previous, count)
+    state['fingerprint'] = fingerprint
+    _save_state(state_path, state)
+
+    if key is not None:
+        independent = not any(counts.values())
+        try:
+            if key in jobs:
+                future, standalone = jobs[key]
+                jobs[key] = (future, standalone and independent)
+            else:
+                action = partial(run_review, folder, diff, llm, DshStrategyReviewer(root, llm.model),
+                                 from_snapshot=start.name if start else None, to_snapshot=path.name,
+                                 automatic=True, stop=stop)
+                jobs[key] = (schedule_review(action), independent)
+        except (OSError, ValueError, RuntimeError):
+            codes.append('strategy_review_failed')
+            key = None
+    if due and pending is None and key is None:
+        _flush_notice(state_path, state, channel, {}, codes)
     return tuple(codes)

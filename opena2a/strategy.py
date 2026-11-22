@@ -232,7 +232,7 @@ def latest_snapshots(root: Path, *, effective_only: bool = False):
 
 
 def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
-                     effective_only: bool = False) -> tuple[Path, Path, str]:
+                     effective_only: bool = False, allow_first: bool = False) -> tuple[Path | None, Path, str]:
     def resolve(path: Path) -> Path:
         return path if path.is_file() else root / path
 
@@ -246,7 +246,8 @@ def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
         source = 'confirmed' if start is not None else 'previous'
         if start is None:
             start = next((path for path in recent if end is not None and path.name < end.name), None)
-    if start is None or end is None or not start.is_file() or not end.is_file():
+    if (end is None or not end.is_file()
+            or (start is None and not allow_first) or (start is not None and not start.is_file())):
         raise RouteRulesError('strategy_snapshots_missing')
     return start, end, source
 
@@ -335,7 +336,11 @@ def _rule_ids(row: dict | None) -> set[str]:
 
 
 def compare(before: Path, after: Path, source: str = 'explicit') -> dict:
-    old_snapshot, new_snapshot = read_snapshot(before), read_snapshot(after)
+    return {'from': before.name, 'to': after.name,
+            **compare_snapshots(read_snapshot(before), read_snapshot(after), source)}
+
+
+def compare_snapshots(old_snapshot: dict, new_snapshot: dict, source: str) -> dict:
     old, new = _keyed_routes(old_snapshot), _keyed_routes(new_snapshot)
     protected = set(load_settings().confirm_rules)
     for snapshot_data in (old_snapshot, new_snapshot):
@@ -370,7 +375,7 @@ def compare(before: Path, after: Path, source: str = 'explicit') -> dict:
         })
     total = len(comparisons)
     return {
-        'from': before.name, 'to': after.name, 'comparisons': comparisons,
+        'comparisons': comparisons,
         'baseline': source, 'human_review_count': sum(bool(row['confirm_rules']) for row in comparisons),
         'expectations': {'before': old_snapshot.get('expectations'), 'after': new_snapshot.get('expectations')},
         'summary': {'total': total, 'changed_combinations': total - summary['unchanged'], **summary},

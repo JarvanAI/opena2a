@@ -412,28 +412,46 @@ class HumanChannel:
             return None
         return next((item for item in _records(reversed(content.splitlines())) if _valid_summary(item)), None)
 
-    def strategy_notice(self, counts, trigger, now, *, mode):
+    def strategy_notice(self, counts, trigger, now, *, mode, review=None):
         descriptions = {
             'expectations': '{} 条期望违反',
             'human_review': '{} 个组合需要 Human 核对',
         }
-        if (not counts or counts.keys() - descriptions.keys()
+        labels = {'ok': '通过', 'needs_human': '建议核对', 'suspect_regression': '疑似回归'}
+        if (counts.keys() - descriptions.keys()
                 or any(type(count) is not int or count <= 0 for count in counts.values())):
             return 'write_failed'
+        if review is not None:
+            if (not isinstance(review, tuple) or len(review) != 2 or not isinstance(review[0], str)
+                    or review[0] not in labels or type(review[1]) is not int or not 0 <= review[1] <= 5):
+                return 'write_failed'
+            verdict, findings = review
+        if not counts and (review is None or verdict != 'suspect_regression'):
+            return 'write_failed'
         day = utc_now(now).astimezone().date().isoformat()
-        categories = sorted(counts)
+        categories = sorted(counts) or ['llm_review']
         record = {'type': 'strategy_notice', 'day': day, 'at': format_utc(now),
-                  'categories': categories, 'counts': counts}
-        status = self._record(record)
-        if status != 'recorded':
-            return 'recorded' if status == 'duplicate' else status
-        if mode != 'feishu':
-            return 'recorded'
-        text = '，'.join(descriptions[key].format(counts[key]) for key in categories)
-        receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:strategy:{day}:{categories}').hex
-        return 'recorded' if self._send_feishu(f'策略有 {text}。回复“{trigger}”开始。', receipt) else FEISHU_FAILED
+                  'categories': categories, 'counts': counts or {'llm_review': findings}}
+        if review is not None:
+            record['llm_review'] = {'verdict': verdict, 'findings_count': findings}
+        send = None
+        if mode == 'feishu':
+            detail = f'{labels[verdict]}，{findings} 项发现' if review is not None else ''
+            if counts:
+                text = '，'.join(descriptions[key].format(counts[key]) for key in categories)
+                if review is not None:
+                    text += f'（LLM 审查：{detail}）'
+            else:
+                text = f'LLM 审查发现{labels[verdict]}（{findings} 项发现）'
+            receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:strategy:{day}:{categories}').hex
 
-    def _record(self, record):
+            def send():
+                return self._send_feishu(f'策略有 {text}。回复“{trigger}”开始。', receipt)
+
+        status = self._record(record, deliver=send)
+        return 'recorded' if status == 'duplicate' else status
+
+    def _record(self, record, *, deliver=None):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with open(self.path, 'a+', encoding='utf-8',
@@ -446,6 +464,8 @@ class HumanChannel:
                 key = _record_key(record)
                 if any(_record_key(existing) == key for existing in _records(content.splitlines())):
                     return 'duplicate'
+                if deliver is not None and not deliver():
+                    return FEISHU_FAILED
                 separator = '\n' if content and not content.endswith('\n') else ''
                 handle.write(separator + json.dumps(record) + '\n')
                 handle.flush()
