@@ -27,20 +27,22 @@ class BackupBoundaries(unittest.TestCase):
                                                   'OPENA2A_CONFIG_DIR': str(self.root / 'config')}))
         self.conn = self.enterContext(closing(open_db(self.root / 'fixture.sqlite')))
 
-    def test_all_four_routes_use_real_catalog(self):
+    def test_backup_routes_use_the_same_chain_as_recommendation(self):
         from opena2a.ops.rootorc_handoff import catalog_routes
 
         codex = Account('<codex-fixture>', 'codex', 'plus', 'fixture-codex', None, True)
         output = ('claude-opus-5-5-high\tClaude Opus 5.5 (High)\n'
                   'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'
+                  'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
                   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n')
         cache = self.root / 'models.json'
         cache.write_text(json.dumps({'models': [{'slug': 'gpt-6.2-astra', 'visibility': 'list',
-                                                'supported_reasoning_levels': ['xhigh']}]}))
-        collect(self.conn, agents=['antigravity', 'codex'], runner=lambda argv: output, now=NOW, codex_cache_path=cache)
-        routes = catalog_routes(self.conn, [AGY, codex], NOW)
-        self.assertEqual([row['model'] for row in routes[:4]],
-                         ['claude-opus-5-5', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gpt-6.2-astra'])
+                                                'supported_reasoning_levels': ['high', 'xhigh']}]}))
+        collect(self.conn, agents=['antigravity', 'codex', 'claude'], runner=lambda argv: output, now=NOW,
+                codex_cache_path=cache)
+        routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
+        self.assertEqual([(row['model'], row['effort']) for row in routes],
+                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'xhigh'), ('gpt-6.2-astra', 'high')])
         self.assertEqual(routes[0]['effort'], 'high')
 
     def test_account_query_is_host_local_and_fenced(self):
@@ -97,8 +99,8 @@ class BackupBoundaries(unittest.TestCase):
         from opena2a.quota.forecast import load_quota_rules
 
         alt = replace(AGY, id='<agy-fallback>', agyw_profile='fixture-other')
-        model = dict(agent='antigravity', model='gemini-4-carbon', effort='high',
-                     cli_model_id='gemini-4-carbon-high', pool='gemini')
+        model = dict(agent='antigravity', model='gemini-4-neon', effort='xhigh',
+                     cli_model_id='gemini-4-neon-xhigh', pool='gemini')
         routes = backup_routes([model], [AGY, alt], date(2031, 5, 1))
         route_a = next(route for route in routes if route['account'] == AGY.id)
         route_b = next(route for route in routes if route['account'] == alt.id)
@@ -143,16 +145,16 @@ class BackupBoundaries(unittest.TestCase):
         cid = '0' * 32
         operation = '1920000000000-' + cid
         route = {'agent': 'codex', 'account': codex.id, 'profile': codex.source_key, 'pool': 'default',
-                 'model': 'gpt-6.2-astra', 'cli_model': 'gpt-6.2-astra', 'effort': None}
+                 'model': 'gpt-6.2-astra', 'cli_model': 'gpt-6.2-astra', 'effort': 'high'}
         agy = {'agent': 'antigravity', 'account': AGY.id, 'profile': AGY.agyw_profile, 'pool': 'gemini',
-               'model': 'gemini-4-carbon', 'cli_model': 'gemini-4-carbon-high', 'effort': 'high'}
+               'model': 'gemini-4-neon', 'cli_model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
         versions = {'orca': '1.4.263', 'agy': '1.5.13', 'agyw': '0.3.0'}
         with (patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[codex, AGY]) as accounts,
               patch('opena2a.daemon.service._playbook_versions', return_value=versions) as tools):
             prepared = host.prepare_launch(spec, cid, route, operation)
             self.assertEqual(prepared[1][:2], ('agent', 'launch'))
             self.assertEqual(prepared[1][prepared[1].index('--retry-launch') + 1], operation)
-            self.assertNotIn('--effort', prepared[1])
+            self.assertEqual(prepared[1][prepared[1].index('--effort') + 1], 'high')
             reader.query.side_effect = [{'outcome': {'kind': 'terminal', 'handle': 'term_new'},
                                          'operationId': operation}, {}]
             endpoint = SimpleNamespace(handle='term_new', path=str(self.root), workspace='fixture-worktree',

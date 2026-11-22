@@ -102,7 +102,7 @@ class CliRecommendTests(unittest.TestCase):
         ], active={'antigravity': ACCOUNT} if source == 'agy-auth' else {}), None)
 
     def read_route(self, role='suborc'):
-        code, out, err = self.invoke('recommend', '--role', role, '--task', 'design', '--json')
+        code, out, err = self.invoke('recommend', '--role', role, '--task', 'investigation', '--json')
         self.assertEqual((code, err), (0, ''))
         return json.loads(out)
 
@@ -111,6 +111,21 @@ class CliRecommendTests(unittest.TestCase):
         return self.invoke(
             'report', '--route-id', route['route_id'], '--candidate-id', candidate, '--phase', phase, '--json', *options,
         )
+
+    def test_task_descriptions_appear_in_help_and_json(self):
+        from opena2a.router.rules import load_route_rules
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exit:
+            main(['recommend', '--help'])
+        self.assertEqual(exit.exception.code, 0)
+        descriptions = load_route_rules().task_descriptions
+        self.assertEqual(set(descriptions), load_route_rules().task_kinds)
+        for task, description in descriptions.items():
+            self.assertIn(f'{task}  {description}', out.getvalue())
+            code, payload, err = self.invoke('recommend', '--role', 'suborc', '--task', task, '--json')
+            self.assertEqual((code, err), (0, ''))
+            self.assertEqual(json.loads(payload)['task_description'], description)
 
     def test_recommend_and_report_roundtrip_without_external_calls(self):
         self.prepare()
@@ -306,13 +321,13 @@ class CliRecommendTests(unittest.TestCase):
             self.conn.execute('INSERT INTO inventory_runs(agent, observed_at, ok, error, source) VALUES (?, ?, ?, ?, ?)',
                               ('antigravity', NOW, 0, SECRET, 'agy models'))
         snapshots = [json.dumps(self.read_route())]
-        code, stdout, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        code, stdout, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation')
         self.assertEqual((code, err), (0, ''))
         self.assertIn(ACCOUNT, stdout)
         self.assertIn('<worktree>', stdout)
         snapshots.append(stdout)
         for argv in [
-            ('recommend', '--role', SECRET, '--task', 'design'),
+            ('recommend', '--role', SECRET, '--task', 'investigation'),
             ('recommend', '--role', 'suborc', '--task', str(self.config)),
             ('report', '--route-id', str(self.config), '--candidate-id', SECRET, '--phase', 'start'),
         ]:
@@ -376,7 +391,7 @@ class CliRecommendTests(unittest.TestCase):
     def test_text_agyw_launch_puts_command_on_its_own_line(self):
         self.prepare()
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
-        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+        code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation')
         self.assertEqual((code, err), (0, ''))
         steps = [line.strip() for line in out.splitlines()
                  if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
@@ -432,7 +447,7 @@ class CliRecommendTests(unittest.TestCase):
               patch.object(routing, 'load_task_deltas', return_value=[TaskDelta('weekly', 6)] * 3),
               patch.object(cli_recommend, 'collect_quota', side_effect=AssertionError('external call'))):
             route = self.read_route()
-            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'design')
+            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation')
         self.assertEqual((code, err), (0, ''))
         self.assertIn('about 3.0 tasks unused at reset', out)
         self.assertEqual(next(w for w in route['primary']['quota']['windows'] if w['period'] == 'weekly')

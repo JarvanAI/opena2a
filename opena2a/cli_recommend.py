@@ -41,6 +41,15 @@ def _clock() -> tuple[str, date]:
     return format_utc(local), local.date()
 
 
+def build_routing_catalog(conn, today):
+    labels = load_labels([DATA_DIR / 'labels.toml', config_dir() / 'labels.toml'])
+    mapping = load_mapping(DATA_DIR / 'aa-map.toml')
+    tiers = load_tier_rules(DATA_DIR / 'rules' / 'tiers.toml')
+    return build_catalog(
+        conn, labels=labels, mapping=mapping, rules=tiers, today=today, record_label_history=False,
+    )
+
+
 def print_route_error(error: Exception) -> int:
     if isinstance(error, AccountError) and error.code == 'invalid_paused_until':
         print(error.cli_message(), file=sys.stderr)
@@ -91,7 +100,7 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
 
 def _print_recommendation(payload: dict, as_json: bool) -> None:
     if as_json:
-        print(json.dumps(payload, allow_nan=False))
+        print(json.dumps(payload, allow_nan=False, ensure_ascii=False))
         return
     print(f"{payload['route_id']} {payload['role']} {payload['task_kind']}")
     if payload['primary'] is None:
@@ -109,26 +118,26 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
 
 
 def recommend_main(argv: list[str] | None = None) -> int:
-    parser = FixedErrorParser(prog='opena2a recommend', description='Rank cached local routing choices.')
-    parser.add_argument('--role', choices=ROLES, required=True)
-    parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
-    parser.add_argument('--specialty')
-    parser.add_argument('--json', action='store_true')
     try:
+        rules = load_route_rules()
+        descriptions = '\n'.join(f'  {task}  {text}' for task, text in rules.task_descriptions.items())
+        parser = FixedErrorParser(
+            prog='opena2a recommend', description='Rank cached local routing choices.',
+            epilog=f'Task kinds\n{descriptions}' if descriptions else None,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        parser.add_argument('--role', choices=ROLES, required=True)
+        parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
+        parser.add_argument('--specialty')
+        parser.add_argument('--json', action='store_true')
         args = parser.parse_args(argv)
         accounts = load_accounts()
-        rules = load_route_rules()
         quota_rules = load_quota_rules()
-        labels = load_labels([DATA_DIR / 'labels.toml', config_dir() / 'labels.toml'])
-        mapping = load_mapping(DATA_DIR / 'aa-map.toml')
-        tiers = load_tier_rules(DATA_DIR / 'rules' / 'tiers.toml')
         now, today = _clock()
         with closing(open_db()) as conn:
             with conn:
                 conn.execute('BEGIN')
-                catalog = build_catalog(
-                    conn, labels=labels, mapping=mapping, rules=tiers, today=today, record_label_history=False,
-                )
+                catalog = build_routing_catalog(conn, today)
                 choice = recommend(
                     conn, RouteRequest(args.role, args.task, args.specialty), accounts=accounts, rules=rules,
                     quota_rules=quota_rules, catalog=catalog, now=now, today=today,

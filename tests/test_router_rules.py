@@ -22,7 +22,12 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.rootorc_agents, ('claude',))
+        self.assertEqual(rules.version, 6)
+        self.assertEqual(rules.rootorc_agents, ('claude', 'antigravity', 'codex'))
+        self.assertNotIn('R-rootorc-claude', rules.metadata)
+        self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
+            'R-rootorc-chain', 'R-worker-order', 'R-daily-medium', 'R-super-pool', 'R-plan-exclusions',
+        })
         self.assertEqual(rules.daily_tiers, ('medium', 'high'))
         self.assertEqual([item.model for item in rules.daily_models], ['gpt-6.2-sol', 'gemini-4-neon'])
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
@@ -30,7 +35,14 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
-        self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'codex', 'antigravity', 'dsh'))
+        self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
+        self.assertEqual({
+            key for key, meta in rules.metadata.items()
+            if 'Human 2026-11-22' in meta.basis or 'Human 2026-11-22' in meta.premise
+        }, {
+            'R-rootorc-chain', 'R-plan-exclusions', 'R-daily-medium',
+            'R-super-pool', 'R-specialty', 'R-worker-order',
+        })
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
         self.assertEqual(rules.max_open_outcome_hours, 24)
 
@@ -76,7 +88,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 4', 'version = "fixture@example.com"', 'field'),
+            ('version = 6', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
@@ -88,3 +100,33 @@ text = "unnumbered record"
                 with self.assertRaises(routing.RouteRulesError) as caught:
                     routing.load_route_rules(path)
                 self.assertEqual(str(caught.exception), code)
+
+    def test_validates_new_rule_fields_selectors_and_conflicts(self):
+        contents = routing.RULES_PATH.read_text()
+        changes = (
+            ('[rootorc]', '[rootorc]\nunknown = true', 'field'),
+            ('[worker]', '[worker]\nunknown = true', 'field'),
+            ('[daily]', '[daily]\nunknown = true', 'field'),
+            ('[super]', '[super]\nunknown = true', 'field'),
+            ('[tasks]', '[tasks]\nunknown = "额外任务"', 'field'),
+            ('[plans.claude.pro]', '[plans.claude.pro]\nunknown = true', 'field'),
+            ('confirm_with_human = true', 'confirm_with_human = 1', 'field'),
+            ('plan = "ultra"', 'plan = 12', 'field'),
+            ('pool = "claude-gpt"', 'pool = "gemini"', 'combination'),
+            ('claude/opus/xhigh', 'claude/opus/imaginary', 'combination'),
+            ('"claude/fable"', '"codex/gpt-6-luna"', 'combination'),
+            ('"codex/gpt-6-luna"', '"codex/gpt-6.2-sol"', 'combination'),
+            ('design = "xhigh"', 'design = "imaginary"', 'field'),
+            ('design = "xhigh"', 'research = "xhigh"', 'field'),
+            ('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+             'task_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }', 'field'),
+            ('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+             'task_defaults = { frontier = ["antigravity/gemini-4-carbon/high"] }', 'combination'),
+        )
+        for before, after, code in changes:
+            with self.subTest(after=after):
+                self.assertIn(before, contents)
+                path = self.write('preview.toml', contents.replace(before, after, 1))
+                with self.assertRaises(routing.RouteRulesError) as caught:
+                    routing.load_route_rules(path)
+                self.assertEqual(caught.exception.code, code)

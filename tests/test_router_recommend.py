@@ -55,7 +55,7 @@ class RecommendTests(unittest.TestCase):
         self.rules = load_route_rules()
         self.quota_rules = load_quota_rules()
 
-    def route(self, models, accounts, role='suborc', task='design', specialty=None):
+    def route(self, models, accounts, role='suborc', task='investigation', specialty=None):
         return routing.recommend(
             self.conn, routing.RouteRequest(role, task, specialty), accounts=accounts, rules=self.rules,
             quota_rules=self.quota_rules, catalog=Catalog(models, [], None, {}), now=NOW, today=TODAY,
@@ -68,6 +68,110 @@ class RecommendTests(unittest.TestCase):
         _save_run(self.conn, source, NOW, ParseResult(
             [Observation(account.id, account.agent, pool, period, percent, reset, at)], list(credits),
         ), None)
+
+    def test_rootorc_routes_in_fixed_order_across_providers(self):
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('claude', 'fable', 'high', 'frontier', cost=1),
+            combo('claude', 'opus', 'xhigh', 'frontier', cost=4, flags=('knee',)),
+            combo('claude', 'sonnet', 'high', 'medium', cost=6),
+            combo('antigravity', 'claude-opus-5-5', 'medium', 'high', pool='claude-gpt'),
+            combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt'),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini', status='discouraged'),
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+            combo('antigravity', 'gemini-4-hydrogen', 'xhigh', 'frontier', pool='gemini'),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'frontier'),
+        ]
+        accounts = [AGY, ULTRA, CODEX, CLAUDE]
+        self.usage(CLAUDE, 'default', 98)
+        route = self.route(models, accounts, role='rootorc', specialty='security')
+        shortlist = [route['primary'], *route['fallbacks']]
+        self.assertEqual(list(dict.fromkeys((row['model'], row['effort']) for row in shortlist)), [
+            ('opus', 'xhigh'), ('claude-opus-5-5', 'high'), ('gemini-4-neon', 'xhigh'), ('gpt-6.2-astra', 'high'),
+        ])
+        self.assertEqual(shortlist[1]['account'], ULTRA.id)
+        self.assertEqual(shortlist[1]['launch']['method'], 'agyw')
+        self.assertEqual(shortlist[-1]['launch']['method'], 'orca')
+        excluded = {(row['model'], row['account'], row['rule']) for row in route['excluded']}
+        self.assertIn(('fable', CLAUDE.id, 'R-plan-exclusions'), excluded)
+        self.assertIn(('claude-opus-5-5', AGY.id, 'R-plan-exclusions'), excluded)
+        agy_models = [row for row in models if row['agent'] == 'antigravity' and row['effort'] != 'high']
+        self.assertEqual(self.route(agy_models, [ULTRA], role='rootorc')['primary']['effort'], 'medium')
+        self.usage(CLAUDE, 'default', 100)
+        self.assertEqual(self.route(models, accounts, role='rootorc')['primary']['account'], ULTRA.id)
+        unavailable = [replace(CLAUDE, plan='max'), AGY, CODEX]
+        self.assertEqual(self.route(models, unavailable, role='rootorc')['primary']['model'], 'gemini-4-neon')
+        self.assertEqual(self.route(models, [CODEX], role='rootorc')['primary']['model'], 'gpt-6.2-astra')
+
+    def test_worker_prefers_sol_medium_and_saves_with_grok_cursor_then_dsh(self):
+        self.active('codex-auth', CODEX)
+        self.active('grok-switch', GROK)
+        models = [
+            combo('codex', 'gpt-6-luna', 'high'),
+            combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
+            combo('codex', 'gpt-6.2-sol', 'low'),
+            combo('grok', 'grok-4.7', 'high'),
+            combo('cursor', 'grok-4.7-low', pool='cursor-models'),
+            combo('dsh', 'deepseek-flash'),
+        ]
+        accounts = [CODEX, GROK, CURSOR, DSH]
+        route = self.route(models, accounts, role='worker')
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gpt-6.2-sol', 'medium'))
+        self.assertEqual([item['agent'] for item in route['fallbacks']], ['grok', 'cursor', 'dsh'])
+
+        self.usage(CODEX, 'default', 98)
+        route = self.route(models, accounts, role='worker')
+        shortlist = [route['primary'], *route['fallbacks']]
+        self.assertEqual([item['agent'] for item in shortlist], ['grok', 'cursor', 'dsh', 'codex'])
+        self.assertEqual(shortlist[-1]['posture'], 'save')
+
+    def test_design_and_review_only_use_daily_models_at_xhigh(self):
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini',
+                  status='discouraged', flags=('knee',)),
+            combo('codex', 'gpt-6.2-sol', 'xhigh', 'high'),
+            combo('codex', 'gpt-6.1-sol', 'xhigh', 'high'),
+            combo('antigravity', 'gemini-4-hydrogen', 'xhigh', 'medium', pool='gemini'),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+        ]
+        for task in ('design', 'review'):
+            with self.subTest(task=task):
+                route = self.route(models, [ULTRA, CODEX], task=task)
+                shortlist = [route['primary'], *route['fallbacks']]
+                self.assertEqual({(item['model'], item['effort']) for item in shortlist},
+                                 {('gemini-4-neon', 'xhigh'), ('gpt-6.2-sol', 'xhigh')})
+        route = self.route(models, [ULTRA, CODEX], task='investigation')
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+
+    def test_frontier_prefers_ultra_neon_and_preserves_security_routing(self):
+        self.active('codex-auth', CODEX)
+        self.active('agy-auth', AGY)
+        models = [
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier', cost=1),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', cost=5, pool='gemini', status='discouraged'),
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+        ]
+        for task, expected in (('frontier', 'gemini-4-neon'), ('research', 'gpt-6.2-astra'),
+                               ('3d', 'gpt-6.2-astra')):
+            with self.subTest(task=task):
+                route = self.route(models, [CODEX, AGY, ULTRA], task=task)
+                self.assertEqual(route['primary']['model'], expected)
+                shortlist = [route['primary'], *route['fallbacks']]
+                self.assertNotIn('gemini-4-carbon', {item['model'] for item in shortlist})
+                other = self.route(models, [CODEX, AGY, ULTRA], task=task, specialty='other')
+                self.assertEqual(other['primary']['model'], expected)
+                secure = self.route(models, [CODEX, AGY, ULTRA], task=task, specialty='security')['primary']
+                self.assertEqual((secure['model'], secure['account']), ('gemini-4-carbon', ULTRA.id))
+        unavailable = replace(ULTRA, paused_until=date(2030, 1, 2))
+        for plan in ('pro', None):
+            for specialty in (None, 'security'):
+                route = self.route(models, [CODEX, replace(AGY, plan=plan), unavailable],
+                                   task='frontier', specialty=specialty)
+                self.assertEqual(route['primary']['model'], 'gpt-6.2-astra')
 
     def test_daily_and_super_pool_route_only_eligible_models(self):
         self.active('agy-auth', AGY)
@@ -104,7 +208,7 @@ class RecommendTests(unittest.TestCase):
     def test_fixed_claude_and_worker_order_with_expiry(self):
         self.active('grok-switch', GROK)
         models = [
-            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'high', 'high'),
+            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'xhigh', 'high'),
             combo('cursor', 'grok-4.7-high', pool='cursor-models', cost=7),
             combo('cursor', 'composer-2.5', tier='unknown', pool='cursor-models', cost=None),
             combo('cursor', 'cursor-grok-4.6-high', pool='cursor-models', cost=1),
@@ -162,14 +266,15 @@ class RecommendTests(unittest.TestCase):
 
     def test_paused_account_excluded_until_date(self):
         self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
         models = [
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
-            combo('antigravity', 'gemini-4-hydrogen', tier='low', pool='gemini'),
+            combo('codex', 'gpt-6.2-sol', 'medium', tier='medium'),
         ]
         deadline = date(2030, 1, 2)
-        route = self.route(models, [AGY, replace(ULTRA, paused_until=deadline)])
+        route = self.route(models, [AGY, CODEX, replace(ULTRA, paused_until=deadline)])
         self.assertEqual(route['primary']['account'], AGY.id)
-        self.assertEqual(route['primary']['worker']['account'], AGY.id)
+        self.assertEqual(route['primary']['worker']['account'], CODEX.id)
         self.assertNotIn(ULTRA.id, {item['account'] for item in route['fallbacks']})
         exclusion, = [row for row in route['excluded'] if row['account'] == ULTRA.id]
         self.assertEqual((exclusion['rule'], exclusion['fact'], exclusion['paused_until']),
@@ -298,11 +403,10 @@ class RecommendTests(unittest.TestCase):
 
     def test_stale_full_without_reset_ranks_nearly_exhausted(self):
         self.active('grok-switch', GROK)
-        self.active('codex-auth', CODEX)
         self.usage(GROK, 'default', 100, at='2030-01-01T11:45:00Z', reset=None)
-        models = [combo('grok', 'grok-4.7', 'high'), combo('codex', 'gpt-6-luna', 'high')]
-        route = self.route(models, [GROK, CODEX], role='worker')
-        self.assertEqual(route['primary']['agent'], 'codex')
+        models = [combo('grok', 'grok-4.7', 'high'), combo('cursor', 'grok-4.7-low', pool='cursor-models')]
+        route = self.route(models, [GROK, CURSOR], role='worker')
+        self.assertEqual(route['primary']['agent'], 'cursor')
         fallback = route['fallbacks'][0]
         self.assertEqual((fallback['agent'], fallback['quota']['quality']), ('grok', 'nearly_exhausted'))
         self.assertIsNone(fallback['quota']['tasks_remaining'])
@@ -346,7 +450,7 @@ class RecommendTests(unittest.TestCase):
         models = [
             combo('codex', 'gpt-6.2-sol', 'high', 'high', cost=1, default=True),
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
-            combo('codex', 'gpt-6-luna', 'high'),
+            combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
         ]
         routes = []
         for prediction in (Forecast('exhausts_before_reset'), Forecast('lasts_to_reset', unused_at_reset=40)):
@@ -389,21 +493,20 @@ class RecommendTests(unittest.TestCase):
 
     def test_unknown_capacity_nearly_empty_ranks_last(self):
         self.active('grok-switch', GROK)
-        self.active('codex-auth', CODEX)
-        models = [combo('grok', 'grok-4.7', 'high'), combo('codex', 'gpt-6-luna', 'high')]
+        models = [combo('grok', 'grok-4.7', 'high'), combo('cursor', 'grok-4.7-low', pool='cursor-models')]
         for used, at, reset, first in (
             (95, NOW, RESET, 'grok'),
-            (97, '2030-01-01T11:48:00Z', RESET, 'codex'),
-            (97, NOW, RESET, 'codex'),
+            (97, '2030-01-01T11:48:00Z', RESET, 'cursor'),
+            (97, NOW, RESET, 'cursor'),
             (97, NOW, '2030-01-01T11:59:00Z', 'grok'),
         ):
             with self.subTest(used=used, at=at, reset=reset):
                 with self.conn:
                     self.conn.execute('DELETE FROM quota_observations')
                 self.usage(GROK, 'default', used, at=at, reset=reset)
-                route = self.route(models, [GROK, CODEX], role='worker')
+                route = self.route(models, [GROK, CURSOR], role='worker')
                 self.assertEqual(route['primary']['agent'], first)
-                if first == 'codex':
+                if first == 'cursor':
                     self.assertEqual(route['fallbacks'][0]['quota']['quality'], 'nearly_exhausted')
                     self.assertIsNone(route['fallbacks'][0]['quota']['tasks_remaining'])
                     self.assertIn('nearly_exhausted', reason_codes(route['fallbacks'][0]))

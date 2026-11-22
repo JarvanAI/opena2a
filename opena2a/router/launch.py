@@ -73,7 +73,7 @@ class LaunchSpec:
 
 
 def launch_for(candidate: Candidate, *, use_agyw: bool) -> LaunchSpec:
-    if 'rootorc' in candidate.covers:
+    if 'rootorc' in candidate.covers and candidate.agent == 'claude':
         method = 'existing_rootorc'
     elif use_agyw:
         method = 'agyw'

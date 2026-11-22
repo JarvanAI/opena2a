@@ -1,7 +1,12 @@
-version = 4
+version = 6
 
 [rootorc]
-agents = ["claude"]
+chain = [
+  { model = "claude/opus/xhigh", pool = "default", plan = "pro" },
+  { model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra" },
+  { model = "antigravity/gemini-4-neon/xhigh", pool = "gemini" },
+  { model = "codex/gpt-6.2-astra/high", pool = "default" },
+]
 
 [daily]
 tasks = ["design", "review", "investigation"]
@@ -9,6 +14,7 @@ tiers = ["medium", "high"]
 models = ["codex/gpt-6.2-sol", "antigravity/gemini-4-neon"]
 defaults = ["antigravity/gemini-4-neon/high"]
 exclude_models = ["codex/gpt-6.2-astra", "codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
+task_efforts = { design = "xhigh", review = "xhigh" }
 
 [super]
 tasks = ["research", "frontier", "3d"]
@@ -17,12 +23,39 @@ models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon", "antigravity/gemin
 defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]
 allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]
 specialty_models = ["antigravity/gemini-4-carbon"]
+task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
 
 [worker]
-agents = ["grok", "cursor", "codex", "antigravity", "dsh"]
-tiers = ["low"]
-weak_models = ["codex/gpt-6-luna", "antigravity/gemini-4-hydrogen", "dsh/deepseek-flash", "dsh/deepseek-v4-pro"]
+agents = ["grok", "cursor", "dsh", "codex"]
+tiers = ["low", "medium"]
+models = [
+  "codex/gpt-6.2-sol/medium",
+  "grok/grok-4.5", "grok/grok-4.6", "grok/grok-4.7",
+  "cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5",
+  "cursor/cursor-grok-4.5-high", "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
+  "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
+  "dsh/deepseek-flash", "dsh/deepseek-v4-pro",
+]
+defaults = ["codex/gpt-6.2-sol/medium"]
+exclude_models = ["codex/gpt-6-luna"]
 cursor_models = ["cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5"]
+
+[tasks]
+design = "方案设计，包括系统架构、接口和实现取舍。"
+review = "审查代码、设计或交付物，找出问题与风险。"
+investigation = "日常调研，例如读代码、查资料、比较工具。"
+research = "科研，处理需要前沿推理的研究问题。"
+frontier = "解决需要前沿推理能力的疑难问题。"
+3d = "处理三维建模、渲染等 3D 相关任务。"
+
+[plans.claude.pro]
+exclude_models = ["claude/fable"]
+
+[plans.antigravity."*"]
+task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
+
+[plans.antigravity.ultra]
+task_exclude_models = { frontier = [] }
 
 [blocked]
 models = [
@@ -74,29 +107,38 @@ push_at_least = 3
 push_reset_minutes = 120
 push_min_credits = 2
 
-[rules.R-rootorc-claude]
-basis = "0010 section 6"
-premise = "Claude can serve the existing rootorc session."
+[rules.R-rootorc-chain]
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Rootorc ranks Claude Pro Opus 5.5 xhigh, Ultra Antigravity Opus 5.5 at its highest supported effort, Neon xhigh, then Codex Astra. Astra high is provisional pending Human confirmation."
+confirm_with_human = true
+
+[rules.R-plan-exclusions]
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Claude Pro excludes Fable. For rootorc, Antigravity Opus 5.5 requires the Ultra Claude pool because the Pro five-hour window covers one message. Frontier Neon xhigh requires Ultra."
+confirm_with_human = true
 
 [rules.R-daily-medium]
-basis = "0010 sections 6 and 8.1"
-premise = "Sol and Neon meet the daily task requirements at the current P1 tiers."
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Design and review use Sol and Neon at xhigh. Investigation keeps its existing routing policy."
+confirm_with_human = true
 
 [rules.R-super-pool]
-basis = "0010 sections 6 and 8.1 and decision D7"
-premise = "Research, frontier work and 3D require the frontier tier."
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Frontier prefers Neon xhigh on Ultra and falls back to Astra. Research and 3D keep their existing ranking."
+confirm_with_human = true
 
 [rules.R-specialty]
-basis = "0010 section 8.1"
-premise = "The model has the requested specialty and the account supports it."
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Carbon requires a super-pool task, --specialty security, and an Antigravity Ultra account."
 
 [rules.R-agy-no-orchestrator]
 basis = "0010 section 6"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "0010 section 8.3"
-premise = "The Grok subscription and separate legacy Cursor pools are available."
+basis = "Human 2026-11-22"
+premise = "Human 2026-11-22. Workers prefer Codex Sol medium and exclude Luna. Quota-saving fallbacks use Grok, Cursor, then DSH."
+confirm_with_human = true
 
 [rules.R-cursor-composer]
 basis = "0010 section 8.1"
