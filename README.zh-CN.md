@@ -168,6 +168,8 @@ opena2a daemon --health --json
 
 用户级 systemd 单元 [opena2a-web.service](opena2a/data/systemd/opena2a-web.service) 在 `127.0.0.1:53430` 提供名册 `/` 和额度 `/quota`，读取 `~/.config/opena2a/ao-directory.json`。两个只读 API 为 `GET /api/directory` 和 `GET /api/quota`。通过 Tailscale Serve 访问时，在本机 systemd drop-in 的 `ExecStart` 末尾追加 `--serve-host <Serve 主机名>`。额度视图读取 daemon 已采集的 SQLite 数据，并标记陈旧或不可用的读数。
 
+额度页按服务商和账号分组。可在私有文件 `~/.config/opena2a/account-labels.toml`（权限 `0600`）中按稳定账号 ID 设置展示名，例如 `[labels]` 下的 `"<codex-plus>" = "fixture@example.com"`。可访问 Web UI 的用户也能通过其额度 API 读取这些展示名。CLI 和采集仍使用稳定账号 ID。
+
 当私有账号配置中有一个 DSH 账号时，daemon 同批读取 DeepSeek 官方余额。它仅从拥有私有权限的 `~/.dsh/.credentials.yaml` 读取 API key。数据库迁移新增独立的 `quota_balances` 表，只保存占位符、余额、币种、可用状态和采集时间。JSON 的 `balances` 字段承载余额，百分比窗口及路由推荐继续使用 `rows`。
 
 ## 平台支持与验证范围

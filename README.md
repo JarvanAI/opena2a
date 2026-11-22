@@ -164,6 +164,8 @@ Pause with `systemctl --user stop opena2a.service`. To stop and disable automati
 
 The [opena2a-web.service](opena2a/data/systemd/opena2a-web.service) user unit serves the directory at `/` and cached quota at `/quota` on `127.0.0.1:53430`. It loads the directory configuration from `~/.config/opena2a/ao-directory.json`. The read-only APIs are `GET /api/directory` and `GET /api/quota`. For tailnet access via Tailscale Serve, append `--serve-host <Serve hostname>` to `ExecStart` in a local systemd drop-in. The web quota view reads the daemon's SQLite cache.
 
+The quota page groups accounts by provider. Set optional display names in the private `~/.config/opena2a/account-labels.toml` file (mode `0600`), for example `"<codex-plus>" = "fixture@example.com"` under `[labels]`. Anyone with access to the Web UI can also read those names through its quota API. The CLI and collector continue to use stable account IDs.
+
 ---
 
 ## Platform Support

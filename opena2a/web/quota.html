@@ -21,14 +21,11 @@
         <h1>额度</h1>
         <p id="summary" class="muted" aria-live="polite">读取额度中…</p>
       </div>
-      <div class="controls">
-        <label for="provider" class="sr-only">服务商</label>
-        <select id="provider"><option value="">所有服务商</option></select>
-        <button id="reload" type="button">重新读取</button>
-      </div>
+      <button id="reload" class="reload" type="button"><span aria-hidden="true">↻</span>刷新读数</button>
     </header>
-    <section id="accounts" class="cards" aria-label="账号额度"></section>
-    <details id="sources" hidden>
+    <div id="provider-filters" class="provider-filters" role="group" aria-label="筛选服务商" hidden></div>
+    <div id="accounts"></div>
+    <details id="sources" class="sources" hidden>
       <summary>数据来源</summary>
       <ul id="source-list" class="source-list"></ul>
     </details>
