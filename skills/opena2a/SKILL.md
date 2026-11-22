@@ -36,6 +36,7 @@ description: >-
    have a verified Registry rootorc run `opena2a rootorc backup --confirm
    <plan-id>`. For explicit Human approval, add `--approved-by human
    --asked-at <UTC-time>` in the same terminal that asked after plan creation.
+   The approver can repeat `--route <agent>/<model>/<effort>` to pin planned routes and keep the backup off a nearly exhausted pool.
 4. Before exhaustion, create a private handoff envelope with `opena2a handoff
    handoff` and register it from the predecessor with `opena2a rootorc handoff
    --plan-id <plan-id> --file <private-file> --after <public-turn-id>`. The

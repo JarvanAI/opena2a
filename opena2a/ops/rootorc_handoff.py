@@ -31,7 +31,7 @@ from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
 from .coordination import (CoordinationError, bind_registry, bind_run, registry_binding,
                            registry_matches, registry_record, run_record)
-from .operation_plan import OperationPlans, PlanError
+from .operation_plan import OperationPlans, PlanError, route_selector
 from .agy_switch_host import process_chain
 from .session_relocate import RelocationHost, RelocateError
 
@@ -109,6 +109,11 @@ def catalog_routes(conn, accounts, now):
     return backup_routes(catalog.rows, accounts, utc_now(now).astimezone().date())
 
 
+def _route_approved(record, route):
+    selectors = (record.get('approval') or {}).get('routes')
+    return selectors is None or route_selector(route) in selectors
+
+
 def select_route(conn, record, records, rows, accounts, quota_rules, now, *, eligible_routes=None):
     by_account = {account.id: account for account in accounts}
     active = latest_active(conn, accounts, now, quota_rules)
@@ -116,6 +121,8 @@ def select_route(conn, record, records, rows, accounts, quota_rules, now, *, eli
     rules = load_route_rules()
     today = utc_now(now).astimezone().date()
     for route in record['spec']['routes']:
+        if not _route_approved(record, route):
+            continue
         if eligible_routes is not None and route not in eligible_routes:
             continue
         account = by_account.get(route['account'])
@@ -627,6 +634,8 @@ def start_backup(store, plan_id, host, route):
         store.require(record)
         if route not in record['spec']['routes']:
             raise PlanError('plan_changed')
+        if not _route_approved(record, route):
+            raise PlanError('route_not_approved')
         millis = int(utc_now(store.clock()).timestamp() * 1000)
         operation_id = f'{millis:013d}-{plan_id}'
         prepared = host.prepare_launch(record['spec'], plan_id, route, operation_id)

@@ -11,7 +11,7 @@ from .daemon.events import BACKUP_REVIEW_CODE, DAEMON_CODE_STALE
 from .daemon.service import DaemonError, _service_secret, health, private_lock
 from .ops.agy_switch import SwitchError
 from .ops.coordination import CoordinationError
-from .ops.operation_plan import OperationPlans, PlanError
+from .ops.operation_plan import OperationPlans, PlanError, route_selector
 from .ops.playbooks import PlaybookError
 from .ops.rootorc_handoff import (
     RootorcHost, catalog_routes, open_backup_events, prepare_takeover, read_takeover, reconcile_takeover,
@@ -29,8 +29,12 @@ from .timeutil import format_utc, parse_iso, utc_now
 
 
 def _backup_status(record):
+    approval = record['approval']
+    selectors = (approval or {}).get('routes')
     view = dict(code=record['phase'], plan_id=record['id'], revoked=record['revoked'],
-                approved=record['approval'] is not None, last_review=None, open_events=[])
+                approved=approval is not None,
+                approved_routes=None if selectors is None else [route_selector(route) for route in selectors],
+                last_review=None, open_events=[])
     review = record.get('last_review')
     if isinstance(review, dict):
         code = review.get('code')
@@ -67,6 +71,8 @@ def main(argv=None):
     action.add_argument('--list', action='store_true')
     backup.add_argument('--approved-by', choices=('human',))
     backup.add_argument('--asked-at')
+    backup.add_argument('--route', action='append', metavar='AGENT/MODEL/EFFORT',
+                        help='Limit confirmation to a planned route (repeatable)')
     handoff = commands.add_parser('handoff')
     handoff.add_argument('--plan-id', required=True)
     handoff.add_argument('--file')
@@ -103,7 +109,8 @@ def main(argv=None):
                 view = dict(code=take_over(store, args.plan_id, host, pid=pid))
             print(json.dumps(view, ensure_ascii=False))
             return 0
-        if args.approved_by and not args.confirm or args.asked_at and not args.approved_by:
+        if ((args.approved_by or args.route) and not args.confirm
+                or args.asked_at and not args.approved_by):
             raise PlanError('invalid_arguments')
         if args.list:
             view = {'plans': [dict(plan_id=item['id'], code=item['phase'], revoked=item['revoked'])
@@ -139,7 +146,7 @@ def main(argv=None):
         else:
             record = store.authorize(args.confirm or args.revoke, RootorcHost(), pid=os.getpid(),
                                      human=args.approved_by == 'human', asked_at=args.asked_at,
-                                     revoke=args.revoke is not None)
+                                     revoke=args.revoke is not None, routes=args.route)
             view = dict(code='revoked' if args.revoke else 'approved', plan_id=record['id'])
         print(json.dumps(view))
         return 0

@@ -23,6 +23,10 @@ class PlanError(ValueError):
 _PLAN_ID = re.compile(r'[0-9a-f]{32}')
 
 
+def route_selector(route):
+    return {key: route[key] for key in ('agent', 'model', 'effort')}
+
+
 class OperationPlans:
     def __init__(self, root, *, clock=format_utc):
         self.root = Path(root)
@@ -85,7 +89,7 @@ class OperationPlans:
         if utc_now(self.clock()) >= utc_now(record['expires_at']):
             raise PlanError('plan_expired')
 
-    def authorize(self, plan_id, host, *, pid, human=False, asked_at=None, revoke=False):
+    def authorize(self, plan_id, host, *, pid, human=False, asked_at=None, revoke=False, routes=None):
         with self.locked(plan_id) as record:
             runtime = record['spec']['runtime']
             if revoke:
@@ -114,8 +118,16 @@ class OperationPlans:
                     endpoint = operator[1:3] if operator else ()
                 if not endpoint:
                     raise PlanError('approval_required')
-                record['approval'] = {'by': 'human' if human else 'rootorc',
-                                      'endpoint': list(endpoint), 'at': format_utc(now),
-                                      'asked_at': asked_at if human else None}
+                approval = {'by': 'human' if human else 'rootorc',
+                            'endpoint': list(endpoint), 'at': format_utc(now),
+                            'asked_at': asked_at if human else None}
+                if routes:
+                    requested = {tuple(route.split('/')) for route in routes}
+                    available = {tuple(selector.values()): selector
+                                 for selector in map(route_selector, record['spec'].get('routes', ()))}
+                    if not requested <= available.keys():
+                        raise PlanError('route_not_in_plan')
+                    approval['routes'] = [selector for key, selector in available.items() if key in requested]
+                record['approval'] = approval
             self.save(record)
             return record
