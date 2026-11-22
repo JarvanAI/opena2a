@@ -6,8 +6,10 @@ from pathlib import Path
 from socketserver import TCPServer
 import threading
 import time
+import tomllib
 
 from .directory import read_directory
+from .paths import config_dir
 
 WEB_ROOT = Path(__file__).with_name('web')
 REFRESH_SECONDS = 5
@@ -64,7 +66,23 @@ def _read_quota():
     from .timeutil import utc_now
 
     with closing(open_db_readonly()) as conn:
-        return read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
+        snapshot = read_snapshot(conn, load_accounts(), load_quota_rules(), utc_now())
+    try:
+        with (config_dir() / 'account-labels.toml').open('rb') as stream:
+            labels = tomllib.load(stream).get('labels')
+    except (OSError, ValueError):
+        return snapshot
+    if isinstance(labels, dict):
+        account_ids = {row['account'] for row in snapshot['rows']}
+        display = {
+            account: name.strip()
+            for account, name in labels.items()
+            if account in account_ids and isinstance(name, str)
+            and name.isprintable() and 0 < len(name.strip()) <= 128
+        }
+        if display:
+            snapshot['account_labels'] = display
+    return snapshot
 
 
 def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_host=None):

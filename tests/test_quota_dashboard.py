@@ -24,6 +24,10 @@ class QuotaDashboardTests(unittest.TestCase):
             '[[account]]\nid = "<demo-codex>"\nagent = "codex"\ncodex_profile = "demo-local-profile"\n'
             '[[account]]\nid = "<demo-grok>"\nagent = "grok"\ngrok_account = "demo-local-profile"\n'
         )
+        (config / 'account-labels.toml').write_text(
+            '[labels]\n"<demo-codex>" = "fixture@example.com"\n"<unconfigured>" = "fixture-hidden"\n',
+            encoding='utf-8',
+        )
         self.enterContext(patch.dict(os.environ, {
             'OPENA2A_CONFIG_DIR': str(config), 'OPENA2A_DATA_DIR': str(root / 'data'),
         }))
@@ -92,6 +96,9 @@ class QuotaDashboardTests(unittest.TestCase):
             self.assertEqual(snapshot['rows'][0]['observed_at'], self.at)
             self.assertEqual(snapshot['rows'][1]['reason'], 'grok_inactive_untracked')
         self.assertEqual(web['warnings'], cli['warnings'])
+        self.assertEqual(web['account_labels'], {'<demo-codex>': 'fixture@example.com'})
+        self.assertNotIn('account_labels', cli)
+        self.assertNotIn('fixture-hidden', body.decode())
 
     def test_compact_terminal_table_includes_remaining_and_unavailable(self):
         rendered = io.StringIO()
