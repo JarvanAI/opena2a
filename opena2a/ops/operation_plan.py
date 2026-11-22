@@ -15,9 +15,10 @@ from ..timeutil import format_utc, utc_now
 
 
 class PlanError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, reason: str | None = None):
         super().__init__(code)
         self.code = code
+        self.reason = reason
 
 
 _PLAN_ID = re.compile(r'[0-9a-f]{32}')

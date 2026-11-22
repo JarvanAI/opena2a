@@ -10,9 +10,10 @@ from ..daemon.orca import _object
 
 
 class CoordinationError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, reason: str | None = None):
         super().__init__(code)
         self.code = code
+        self.reason = reason
 
 
 def run_record(reader, run_id):
@@ -44,12 +45,12 @@ def bind_run(reader, run_id, original, replacement, request_id, *, previous_gene
 
 def registry_args(directory, identity):
     if directory is None:
-        raise CoordinationError('registry_unverified')
+        raise CoordinationError('registry_unverified', reason='directory_unconfigured')
     authority, profile, name = identity
     sources = [row for row in directory['sources']
                if (row['authority_id'], row['profile_id']) == (authority, profile)]
     if len(sources) != 1:
-        raise CoordinationError('registry_unverified')
+        raise CoordinationError('registry_unverified', reason='directory_source_error')
     argv = [directory['ao_cli'], 'agent-registry', '--authority', authority, '--profile', profile]
     if sources[0].get('db'):
         argv.extend(('--db', sources[0]['db']))
@@ -61,7 +62,7 @@ def registry_record(directory, identity, reader):
     result = _object(json.loads(reader.run([*argv, 'show', '--agent-name', name], timeout=5)))
     if ([result.get(k) for k in ('authority_id', 'profile_id', 'agent_name')] != list(identity)
             or result.get('view') != 'current-diagnostic'):
-        raise CoordinationError('registry_unverified')
+        raise CoordinationError('registry_unverified', reason='record_missing')
     return result
 
 

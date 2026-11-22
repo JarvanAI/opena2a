@@ -77,10 +77,21 @@
    terminal, runtime, incarnation, and worktree as the fresh Orca observation.
 
 4. **Add Run membership.** In the private directory config, use the exact AO
-   scope as a source and set `bindings_file` to the absolute path of its
-   version 1 bindings JSON. Merge the project, Run and assignment below into
-   the existing arrays. Preserve other projects and reuse existing matching
-   entries. A coordinator assignment can have `task_id: null`.
+   scope as a source and set `bindings_file` to an absolute, non-symlink path.
+   From the verified coordinator terminal run
+
+   ```sh
+   opena2a rootorc bind --terminal "$ORCA_TERMINAL_HANDLE" --project '<project-id>'
+   ```
+
+   Use `--dry-run` to preview the merge, or supply `--project-name` and
+   `--run-title` when creating the entries. The command preserves other
+   projects and reuses matching entries. Require `code: bound` and
+   `unresolved_assignments: 0` before planning a backup. Resolve outstanding
+   assignments in the directory before retrying.
+
+   The version 1 bindings schema for the coordinator assignment looks like
+   this.
 
    ```json
    {
@@ -116,30 +127,6 @@
    }
    ```
 
-   Read the effective directory from the OpenA2A environment.
-
-   ```sh
-   python3 - <<'PY'
-   from opena2a.daemon.service import load_daemon_config
-   from opena2a.directory import read_directory
-
-   snapshot = read_directory(load_daemon_config().directory, private_binding=True)
-   print(snapshot["classification"], snapshot["unresolved_assignments"])
-   print([(row["authority_id"], row["profile_id"], row["status"]) for row in snapshot["sources"]])
-   for agent in snapshot["agents"]:
-       if agent.get("orca_binding"):
-           print(agent["key"], agent["role"], agent["host_status"], agent["orca_binding"],
-                 agent["worktree_path"], [member["run"] for member in agent["memberships"]])
-   PY
-   ```
-
-   Require classification and every source status to be `ok`, with
-   `unresolved_assignments` equal to zero. Verify exactly one non-retired
-   record bound to your runtime and handle, with the expected incarnation,
-   worktree and role, `host_status: local`, and the membership key
-   `["orca", "<runtime-id>", "<run-id>"]`. Resolve other stale or conflicting
-   rootorc claims before daemon routing.
-
 5. **Verify the predecessor and backup prerequisites.**
 
    ```sh
@@ -165,7 +152,7 @@
 
 From the verified rootorc terminal run
 `opena2a rootorc backup --terminal "$ORCA_TERMINAL_HANDLE"` and keep the
-`plan_id` from `awaiting_approval`.
+`plan_id` and `handoff_command` from `awaiting_approval`.
 Review the ordered candidates and confirm with `opena2a rootorc backup
 --confirm <plan-id>`. Any verified Registry rootorc can approve. In the
 Human path ask after plan creation and submit the explicit consent in the
@@ -195,11 +182,17 @@ Pass `--file` on its own when a verified public turn ID is unavailable.
 Pass `--after` on its own to record only a verified checkpoint.
 
 When Claude is confirmed exhausted, run `opena2a rootorc takeover --plan-id
-<plan-id> --prepare` from the independent backup. Read the packet with
+<plan-id> --prepare` from the independent backup. If the predecessor wrote a
+handoff but did not register it, pass `--handoff-file <private-file>` during
+the first prepare. Use a regular 0600 file inside a 0700 directory you own.
+The file can contain an `A2A-Handoff-v1` envelope or a nonempty UTF-8
+text or Markdown note. The packet starts with the attached handoff.
+
+Read the packet with
 `--read --digest <digest> --offset <offset> --limit 6000` until the receipts
-cover the advertised character count. If the envelope or checkpoint is
-missing, read the available public dialogue. The daemon sends a Human alert
-for that case, and the existing approval covers the takeover.
+cover the advertised character count. If `handoff_missing` is true, read the
+available public dialogue. The daemon sends a Human alert for that case,
+and the existing approval covers the takeover.
 An agy backup runs takeover from its own tab, and the CLI resolves the real user’s OpenA2A paths from its agyw HOME.
 
 From the backup run `opena2a rootorc takeover --plan-id <plan-id> --commit`.
@@ -226,3 +219,20 @@ the Registry still points to the predecessor, the original verified terminal
 can run `opena2a rootorc takeover --plan-id <plan-id> --rollback` to restore
 the Run. Completed takeovers stay in place. An unexpected binding is
 reported as a conflict for rootorc or Human review.
+
+## Diagnose Registry verification
+
+For `registry_unverified`, use the JSON `reason` to identify the failed check.
+
+| Reason | Fix |
+| --- | --- |
+| `directory_unconfigured` | Configure the daemon's private `registry_config`. |
+| `directory_source_error` | Check that each configured Registry scope can be read. |
+| `bindings_error` | Check the configured bindings path and its version 1 schema. |
+| `record_missing` | Register the live rootorc terminal in its configured scope. |
+| `multiple_records` | Resolve competing non-retired bindings through `orca-a2a-comm` recovery. |
+| `binding_mismatch` | Compare the Registry incarnation and worktree with the current terminal. |
+| `host_not_local` | Verify the source's host mapping or local-only configuration. |
+| `unresolved_assignments` | Resolve assignments whose canonical agent is absent from the directory. |
+| `role_not_rootorc` | Verify the canonical Registry record has role `rootorc`. |
+| `run_membership_missing` | Run the bind command in onboarding step 4 from the Run coordinator. |

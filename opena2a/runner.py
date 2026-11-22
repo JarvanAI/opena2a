@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from .redact import redact_emails
+
 ORCA_MAIL_SENDER_REJECTIONS = frozenset({
     'no_active_sender_terminal', 'sender_not_assignee', 'consumer_fenced',
 })
@@ -23,8 +25,8 @@ ORCA_MAIL_REJECTIONS = ORCA_MAIL_SENDER_REJECTIONS | ORCA_MAIL_TARGET_REJECTIONS
 
 class CommandError(Exception):
     def __init__(self, code: str):
-        super().__init__(code)
-        self.code = code
+        self.code = redact_emails(code)
+        super().__init__(self.code)
 
 
 def resolve_orca() -> str | None:

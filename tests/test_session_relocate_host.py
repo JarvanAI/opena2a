@@ -278,8 +278,63 @@ class NativeRelocationTests(unittest.TestCase):
             self.runtime.registry, agent_name='fixture-worker', role='worker'))
         _, endpoint = self.host.endpoint(self.runtime, 'term_source')
 
-        with self.assertRaisesRegex(RelocateError, '^registry_unverified$'):
+        with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
             self.host.registry_identity(self.runtime, endpoint)
+        self.assertEqual(caught.exception.reason, 'multiple_records')
+
+    def test_registry_identity_reports_the_failed_check(self):
+        _, endpoint = self.host.endpoint(self.runtime, 'term_source')
+        directory = self.host.config.directory
+        bindings = Path(directory['bindings_file'])
+        for reason, changes in (
+            ('directory_source_error', {'brand': None}),
+            ('binding_mismatch', {'binding_diagnostics': dict(self.runtime.registry['binding_diagnostics'],
+                                                              worktreeId='other-tree')}),
+            ('host_not_local', {'binding_diagnostics': dict(self.runtime.registry['binding_diagnostics'],
+                                                            executionHostId='other-host')}),
+            ('role_not_rootorc', {'role': 'worker'}),
+            ('run_membership_missing', {}),
+        ):
+            with self.subTest(reason=reason), patch.dict(self.runtime.registry, changes):
+                with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
+                    self.host.registry_identity(self.runtime, endpoint, run='fixture-run')
+                self.assertEqual((caught.exception.code, caught.exception.reason), ('registry_unverified', reason))
+        bindings.unlink()
+        with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
+            self.host.registry_identity(self.runtime, endpoint)
+        self.assertEqual(caught.exception.reason, 'bindings_error')
+
+    def test_registry_identity_reports_unresolved_assignments_for_backup(self):
+        _, endpoint = self.host.endpoint(self.runtime, 'term_source')
+        bindings = Path(self.host.config.directory['bindings_file'])
+        data = json.loads(bindings.read_text())
+        data['projects'].append({'project_id': 'fixture-project', 'name': 'Fixture'})
+        data['assignments'].append(dict(
+            agent=dict(authority_id=IDENTITY[0], profile_id=IDENTITY[1], agent_name='absent-agent'),
+            project_id='fixture-project', run=None, task_id=None, worktree_path=None, origin_ref='fixture-ref',
+        ))
+        bindings.write_text(json.dumps(data))
+        with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
+            self.host.registry_identity(self.runtime, endpoint, run=RUN)
+        self.assertEqual(caught.exception.reason, 'unresolved_assignments')
+
+    def test_inspect_reports_why_the_run_coordinator_is_unregistered(self):
+        self.runtime.registry = None
+        with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
+            self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(caught.exception.reason, 'record_missing')
+        with patch.object(self.host, 'config', DaemonConfig(runtime_id=RUNTIME)):
+            with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
+                self.host.inspect('term_source', 'fixture-target')
+        self.assertEqual(caught.exception.reason, 'directory_unconfigured')
+
+    def test_session_cli_includes_registry_reason(self):
+        with (patch('opena2a.cli_session.RelocationHost.inspect',
+                    side_effect=RelocateError('registry_unverified', reason='record_missing')),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source',
+                                   '--to', 'fixture-target', '--dry-run']), 2)
+        self.assertEqual(json.loads(out.getvalue()), {'code': 'registry_unverified', 'reason': 'record_missing'})
 
     def test_registry_identity_returns_none_for_retired_only_binding(self):
         self.runtime.registry['role'] = 'retired'
