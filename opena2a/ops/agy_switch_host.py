@@ -33,7 +33,7 @@ from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, C
 from ..store import StoreError, open_db, open_db_readonly
 from ..timeutil import format_utc
 from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
-from .agy_switch import Census, Pane, ProxyCheck, SwitchError, conversation_arg, restore_argv
+from .agy_switch import Census, Pane, ProxyCheck, SwitchError, agyw_home, conversation_arg, restore_argv
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
@@ -471,7 +471,7 @@ class LocalHost:
         agyw_homes = {}
         for item in accounts:
             if item.agyw_profile:
-                home = self.home / '.agyw' / 'homes' / item.agyw_profile
+                home = agyw_home(self.home, item.agyw_profile)
                 if home.resolve() == home:
                     agyw_homes[home] = item.id
         terminals = self._terminals(reader)

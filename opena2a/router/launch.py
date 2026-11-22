@@ -7,8 +7,10 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -198,9 +200,74 @@ class _LaunchParser(argparse.ArgumentParser):
         raise LaunchError('launch_arguments_invalid')
 
 
+def _safe_display_command(value):
+    command = value.get('command') if isinstance(value, dict) else None
+    if not isinstance(command, str) or not os.path.isabs(command):
+        return False
+    try:
+        metadata = os.stat(command)
+        return (stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
+                and not metadata.st_mode & 0o022 and os.access(command, os.X_OK))
+    except (OSError, ValueError):
+        return False
+
+
+def _settings_revision(metadata):
+    return metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns
+
+
+def _copy_agy_display_settings(home, profile):
+    from ..daemon.delivery import atomic_private_text
+    from ..ops.agy_switch import agyw_home
+
+    settings = Path('.gemini/antigravity-cli/settings.json')
+    try:
+        target = agyw_home(Path.home().resolve(), profile) / settings
+        if target.parent.resolve() != target.parent:
+            raise ValueError
+        try:
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            original, current = None, {}
+        else:
+            with os.fdopen(fd, encoding='utf-8') as handle:
+                metadata = os.fstat(handle.fileno())
+                if not stat.S_ISREG(metadata.st_mode):
+                    raise ValueError
+                original = _settings_revision(metadata)
+                current = json.load(handle)
+        if not isinstance(current, dict):
+            raise ValueError
+        missing = [key for key in ('statusLine', 'title') if key not in current]
+        if not missing:
+            return
+
+        source = home / settings
+        if not source.is_file():
+            raise ValueError
+        defaults = json.loads(source.read_text(encoding='utf-8'))
+        if not isinstance(defaults, dict):
+            raise ValueError
+        updates = {key: defaults[key] for key in missing if _safe_display_command(defaults.get(key))}
+        if updates:
+            # Another agy process may have updated the settings during the read.
+            try:
+                latest = _settings_revision(target.lstat())
+            except FileNotFoundError:
+                latest = None
+            if latest != original:
+                raise ValueError
+            atomic_private_text(target, json.dumps({**current, **updates}, indent=2, allow_nan=False) + '\n')
+        if len(updates) == len(missing):
+            return
+    except (OSError, RuntimeError, ValueError):
+        pass
+    print('launch_statusline_skipped', file=sys.stderr)
+
+
 def agy_launch_main(argv=None):
     from ..daemon.service import LockBusy
-    from ..ops.agy_switch_host import launch_fence
+    from ..ops.agy_switch_host import default_home, launch_fence
 
     parser = _LaunchParser(prog='opena2a agy-launch', description='Start an isolated agy process locally.')
     parser.add_argument('--account', required=True)
@@ -212,12 +279,14 @@ def agy_launch_main(argv=None):
             raise LaunchError('launch_arguments_invalid')
         if not sys.platform.startswith('linux'):
             raise LaunchError('launch_unverified')
-        with launch_fence(isolated=True):
+        home = default_home()
+        with launch_fence(home, isolated=True):
             account = next((a for a in load_accounts() if a.id == args.account and a.agent == 'antigravity'
                             and a.tracked), None)
             if account is None or not is_agyw_profile(account.agyw_profile):
                 raise LaunchError('launch_profile_unavailable')
             guard_paused(account)
+            _copy_agy_display_settings(home, account.agyw_profile)
             os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
                               *_agy_model_args(args.model, args.effort)])
     except LockBusy as error:
