@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_OID, uuid5
 
 from ..daemon.orca import _object
+from ..directory import read_directory
 
 
 class CoordinationError(ValueError):
@@ -64,6 +65,28 @@ def registry_record(directory, identity, reader):
             or result.get('view') != 'current-diagnostic'):
         raise CoordinationError('registry_unverified', reason='record_missing')
     return result
+
+
+def registry_rootorc(directory, name, reader):
+    if directory is None:
+        raise CoordinationError('registry_unverified', reason='directory_unconfigured')
+    try:
+        snapshot = read_directory(directory, runner=reader.run, private_binding=True)
+    except (OSError, ValueError):
+        raise CoordinationError('registry_unverified', reason='directory_source_error') from None
+    if snapshot.get('status', 'ok') != 'ok' or any(source['status'] != 'ok' for source in snapshot['sources']):
+        raise CoordinationError('registry_unverified', reason='directory_source_error')
+    if snapshot['classification']['status'] != 'ok':
+        raise CoordinationError('registry_unverified', reason='bindings_error')
+    named = [agent for agent in snapshot['agents'] if agent['name'] == name and agent['role'] != 'retired']
+    local = [agent for agent in named if agent['host_status'] == 'local']
+    if len(local) != 1:
+        reason = 'multiple_records' if local else 'host_not_local' if named else 'record_missing'
+        raise CoordinationError('registry_unverified', reason=reason)
+    agent = local[0]
+    if agent['role'] != 'rootorc':
+        raise CoordinationError('registry_unverified', reason='role_not_rootorc')
+    return agent
 
 
 def registry_matches(record, expected):

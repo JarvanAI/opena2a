@@ -182,7 +182,10 @@ Pass `--file` on its own when a verified public turn ID is unavailable.
 Pass `--after` on its own to record only a verified checkpoint.
 
 When Claude is confirmed exhausted, run `opena2a rootorc takeover --plan-id
-<plan-id> --prepare` from the independent backup. If the predecessor wrote a
+<plan-id> --prepare` from an independent, writable local Orca tab in the
+same worktree. The tab can be opened manually and can run a different agent
+or model from the plan. An approved plan can be used before its backup
+launches. If the predecessor wrote a
 handoff but did not register it, pass `--handoff-file <private-file>` during
 the first prepare. Use a regular 0600 file inside a 0700 directory you own.
 The file can contain an `A2A-Handoff-v1` envelope or a nonempty UTF-8
@@ -195,7 +198,7 @@ available public dialogue. The daemon sends a Human alert for that case,
 and the existing approval covers the takeover.
 An agy backup runs takeover from its own tab, and the CLI resolves the real user’s OpenA2A paths from its agyw HOME.
 
-From the backup run `opena2a rootorc takeover --plan-id <plan-id> --commit`.
+From the replacement run `opena2a rootorc takeover --plan-id <plan-id> --commit`.
 The CLI checks the Run, moves its coordinator, updates the canonical Registry
 binding and reads both back. Following an uncertain reply, inspect
 `opena2a rootorc backup --status <plan-id>` and the two current bindings.
@@ -203,9 +206,19 @@ Use the same commit from the backup for an approved partial recovery. A
 conflicting third-party binding needs review. The acting backup remains in
 place when Claude quota resets.
 
+For an early takeover, include `--approved-by human --asked-at <UTC-time>`
+on each `--prepare` and `--commit` that runs before exhaustion. Use the UTC
+time when you asked for approval, such as `2024-01-01T00:00:00Z`. The CLI
+still verifies the Run and Registry bindings. After reading an independent
+handoff, run `--commit --direct` with Human approval to skip packet paging.
+At exhaustion, `--commit --direct` can also use an attached handoff or a
+fully read packet. Pass `--handoff-file <private-file>` with `--commit --direct`
+to supply a private handoff for that commit.
+
 D43 allows one wake prompt in the idle, empty composer of the independently
-launched and plan-bound backup. The daemon verifies the tab title,
-incarnation and ownership, then submits the fixed takeover command once.
+launched and plan-bound backup. D24 restricts automatic input to that tab.
+The daemon verifies its title, incarnation, agent, model, account profile,
+and ownership before submitting the fixed takeover command once.
 A blocked, ambiguous or unsafe prompt moves to Human handling. The Human
 channel receives `rootorc_takeover_due` whether submission succeeds or
 requires an operator.
@@ -219,6 +232,27 @@ the Registry still points to the predecessor, the original verified terminal
 can run `opena2a rootorc takeover --plan-id <plan-id> --rollback` to restore
 the Run. Completed takeovers stay in place. An unexpected binding is
 reported as a conflict for rootorc or Human review.
+
+## Take over without a backup plan
+
+Open an independent, writable local Orca tab in the same worktree. Obtain
+Human approval and use the predecessor's canonical Registry agent name.
+The Registry must identify a local rootorc with a unique Run membership for
+the current runtime. The Run must still identify that rootorc's terminal as
+its coordinator. This supports chain handoffs from Claude, Antigravity,
+Codex, or another agent, including when the predecessor process has exited.
+
+```sh
+opena2a rootorc takeover --agent '<registry-name>' --commit --approved-by human --asked-at '<UTC-time>' --dry-run
+opena2a rootorc takeover --agent '<registry-name>' --commit --approved-by human --asked-at '<UTC-time>'
+```
+
+A verified Registry rootorc operator can commit without the Human flags.
+The preview reports both terminal handles without writing a plan or either
+binding. The commit returns a recovery `plan_id`, updates and verifies both
+bindings, and closes superseded backup plans for that Registry identity.
+If it returns `transfer_pending`, use the returned `plan_id` with
+`--reconcile` to inspect both sides and retry `--commit` from the same tab.
 
 ## Diagnose Registry verification
 

@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
@@ -117,7 +118,8 @@ class RootorcTakeoverTests(unittest.TestCase):
         self.host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_owner', 'i', (2, 3))
         self.host.takeover_source.return_value = 'exhausted'
         self.host.read_predecessor.return_value = ('Synthetic public continuation', 'adapter')
-        self.host.ready_backup.return_value = Mock(handle='term_new', incarnation='fixture-backup')
+        self.host.takeover_caller.return_value = SimpleNamespace(
+            handle='term_new', incarnation='fixture-backup', agent='codex')
         self.store.authorize(self.plan_id, self.host, pid=10)
         with self.store.locked(self.plan_id) as record:
             record.update(phase='handoff_ready', replacement='term_new', route={'agent': 'codex'},

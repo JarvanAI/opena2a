@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from opena2a.daemon.delivery import HumanChannel, OrcaTransport
 from opena2a.daemon.orca import Endpoint, RegistryConfig, RuntimeSnapshot, Session, _key
 from opena2a.daemon.service import DaemonConfig, DaemonRules, run_cycle
-from opena2a.ops.operation_plan import OperationPlans
+from opena2a.ops.operation_plan import OperationPlans, PlanError
 from opena2a.ops.rootorc_handoff import RootorcHost, backup_title, notify_backup
 from opena2a.quota.forecast import load_quota_rules
 from opena2a.runner import CommandError
@@ -82,6 +82,15 @@ class WakeTests(unittest.TestCase):
         sent, = self.writes()
         self.assertEqual(sent[:4], ('terminal', 'send', '--terminal', 'term_backup'))
         self.assertEqual(sent[5], f'opena2a rootorc takeover --plan-id {self.plan} --prepare')
+
+    def test_manual_takeover_binding_cannot_be_used_by_daemon_wake(self):
+        with self.store.locked(self.plan) as record:
+            record['manual_takeover'] = True
+            self.store.save(record)
+        with self.assertRaisesRegex(PlanError, 'replacement_unverified'):
+            self.host.wake_backup(record, approve=lambda: None)
+        notify_backup(self.store, self.plan, self.host)
+        self.assertEqual(self.writes(), [])
 
     def test_unready_or_changed_endpoint_goes_to_human_without_input(self):
         cases = (

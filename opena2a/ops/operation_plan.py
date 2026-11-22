@@ -44,13 +44,15 @@ class OperationPlans:
         if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
             raise PlanError('plan_permissions')
 
-    def create(self, spec, *, ttl=timedelta(minutes=30)):
+    def create(self, spec, *, ttl=timedelta(minutes=30), initial=None):
         self._private_root()
         now = utc_now(self.clock())
         plan_id = uuid4().hex
-        self.save({'id': plan_id, 'spec': spec, 'created_at': format_utc(now),
-                   'expires_at': format_utc(now + ttl), 'approval': None,
-                   'revoked': False, 'phase': 'planned'})
+        record = dict(approval=None, phase='planned')
+        record.update(initial or {})
+        record.update(id=plan_id, spec=spec, created_at=format_utc(now),
+                      expires_at=format_utc(now + ttl), revoked=False)
+        self.save(record)
         return plan_id
 
     def read(self, plan_id):

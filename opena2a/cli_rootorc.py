@@ -1,4 +1,4 @@
-"""Create or authorize a local rootorc backup plan."""
+"""Manage local rootorc backups, handoffs and takeovers."""
 
 import argparse
 from contextlib import closing
@@ -18,7 +18,7 @@ from .ops.playbooks import PlaybookError
 from .ops.rootorc_bind import bind_membership
 from .ops.rootorc_handoff import (
     RootorcHost, catalog_routes, open_backup_events, prepare_takeover, read_takeover, reconcile_takeover,
-    record_handoff, take_over, transfer_status,
+    record_handoff, take_over, take_over_agent, transfer_status,
 )
 from .ops.session_relocate import RelocateError
 from .paths import data_dir, db_path, use_path_home
@@ -100,7 +100,9 @@ def main(argv=None):
     handoff.add_argument('--file')
     handoff.add_argument('--after')
     takeover = commands.add_parser('takeover')
-    takeover.add_argument('--plan-id', required=True)
+    target = takeover.add_mutually_exclusive_group(required=True)
+    target.add_argument('--plan-id')
+    target.add_argument('--agent')
     take_action = takeover.add_mutually_exclusive_group(required=True)
     take_action.add_argument('--prepare', action='store_true')
     take_action.add_argument('--read', action='store_true')
@@ -108,9 +110,13 @@ def main(argv=None):
     take_action.add_argument('--reconcile', action='store_true')
     take_action.add_argument('--rollback', action='store_true')
     takeover.add_argument('--digest')
-    takeover.add_argument('--offset', type=int, default=0)
-    takeover.add_argument('--limit', type=int, default=6000)
+    takeover.add_argument('--offset', type=int)
+    takeover.add_argument('--limit', type=int)
     takeover.add_argument('--handoff-file')
+    takeover.add_argument('--approved-by', choices=('human',))
+    takeover.add_argument('--asked-at')
+    takeover.add_argument('--direct', action='store_true')
+    takeover.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
     reason = None
     try:
@@ -144,18 +150,33 @@ def _run(args, home):
         print(json.dumps(dict(code=code, plan_id=args.plan_id)))
         return 0
     if args.command == 'takeover':
-        if args.handoff_file is not None and not args.prepare:
+        if ((args.approved_by or args.asked_at) and not (args.prepare or args.commit)
+                or args.asked_at is not None and not args.approved_by
+                or args.direct and not args.commit
+                or args.handoff_file is not None and not (args.prepare or args.commit and args.direct)
+                or args.dry_run and args.agent is None):
+            raise PlanError('invalid_arguments')
+        if args.agent is not None and (not args.commit or args.direct or any(
+            value is not None for value in (args.digest, args.offset, args.limit, args.handoff_file)
+        )):
             raise PlanError('invalid_arguments')
         host, pid = RootorcHost(home=home), os.getpid()
+        approval = dict(human=args.approved_by == 'human', asked_at=args.asked_at)
+        if args.agent is not None:
+            view = take_over_agent(store, args.agent, host, pid=pid, dry_run=args.dry_run, **approval)
+            print(json.dumps(view, ensure_ascii=False))
+            return 0 if view['code'] in ('preview', 'taken_over') else 2
         if args.read:
             view = read_takeover(store, args.plan_id, host, pid=pid, digest=args.digest,
-                                 offset=args.offset, limit=args.limit)
+                                 offset=0 if args.offset is None else args.offset,
+                                 limit=6000 if args.limit is None else args.limit)
         elif args.prepare:
-            view = prepare_takeover(store, args.plan_id, host, pid=pid, handoff_file=args.handoff_file)
+            view = prepare_takeover(store, args.plan_id, host, pid=pid, handoff_file=args.handoff_file, **approval)
         elif args.reconcile or args.rollback:
             view = reconcile_takeover(store, args.plan_id, host, pid=pid, rollback=args.rollback)
         else:
-            view = dict(code=take_over(store, args.plan_id, host, pid=pid))
+            view = dict(code=take_over(store, args.plan_id, host, pid=pid, direct=args.direct,
+                                       handoff_file=args.handoff_file, **approval))
         print(json.dumps(view, ensure_ascii=False))
         return 0
     if ((args.approved_by or args.route) and not args.confirm

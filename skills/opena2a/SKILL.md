@@ -42,13 +42,27 @@ description: >-
    handoff` and register it from the predecessor with `opena2a rootorc handoff
    --plan-id <plan-id> --file <private-file> --after <public-turn-id>`. The
    daemon launches the approved backup near exhaustion in the same worktree.
-   On confirmed exhaustion it wakes the verified, idle backup for takeover.
-5. From the backup, run `opena2a rootorc takeover --plan-id <plan-id>` with
-   `--prepare`. If the predecessor left an unregistered private handoff,
+   On confirmed exhaustion it can wake only the verified, idle tab launched
+   by that plan.
+5. From an independent local tab in the same worktree, run
+   `opena2a rootorc takeover --plan-id <plan-id> --prepare` after exhaustion.
+   A manually opened tab can use the plan even before its backup launches.
+   If the predecessor left an unregistered private handoff,
    add `--handoff-file <private-file>` on the first prepare. Use
    `--read --digest <digest> --offset <offset>` until the receipts cover
    the full packet, then `--commit`. Verify `taken_over`
    and the new Run coordinator and Registry binding.
+
+For an approved early takeover, add `--approved-by human --asked-at <UTC-time>`
+to each `--prepare` or `--commit` before exhaustion. After reading a separate
+handoff, use `--commit --direct` with that Human approval to skip packet paging.
+
+Without a plan, use `opena2a rootorc takeover --agent <registry-name> --commit
+--approved-by human --asked-at <UTC-time>` from an independent local tab in the
+same worktree. This also supports a predecessor that already took over using
+Antigravity, Codex, or another agent. Add `--dry-run` to preview the transfer.
+If it returns `transfer_pending`, keep the returned `plan_id` and resume with
+`takeover --plan-id <plan-id> --commit` from the same replacement tab.
 
 Use `opena2a rootorc backup --status <plan-id>` to inspect daemon review or
 recovery. See `opena2a playbook show P-rootorc-handoff` for commands and

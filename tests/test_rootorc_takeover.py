@@ -26,6 +26,7 @@ RUNTIME = 'fixture-runtime'
 RUN = 'run-fixture'
 SID = '00000000-0000-4000-8000-000000000004'
 IDENTITY = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+APPROVED = ('--approved-by', 'human', '--asked-at', NOW)
 
 
 class TakeoverTests(unittest.TestCase):
@@ -66,7 +67,12 @@ class TakeoverTests(unittest.TestCase):
         self.quota_used = 100
         self.reader = SimpleNamespace(query=self.query, run=self.run_cli, runtime_id=RUNTIME,
                                       local_accounts=self.local_accounts, capabilities=set())
-        directory = {'ao_cli': 'fake-ao', 'sources': [{'authority_id': IDENTITY[0], 'profile_id': IDENTITY[1]}]}
+        self.bindings = self.root / 'bindings.json'
+        self.set_memberships(RUN)
+        directory = dict(schema_version=1, ao_cli='fake-ao', current_host_id='fixture-host',
+                         bindings_file=str(self.bindings), sources=[
+                             dict(authority_id=IDENTITY[0], profile_id=IDENTITY[1], db=None,
+                                  host_map={'fixture-host-key': 'fixture-host'}, local_only=True)])
         with patch('opena2a.ops.agy_switch_host.load_daemon_config',
                    return_value=DaemonConfig(directory=directory, runtime_id=RUNTIME)):
             self.host = RootorcHost(proc=self.proc, runner=self.run_cli, home=self.root, account_path=self.accounts)
@@ -79,6 +85,16 @@ class TakeoverTests(unittest.TestCase):
                           launch_incarnation='inc-backup', route={'agent': 'codex', 'cli_model': 'gpt-6.2-astra',
                                                                  'profile': 'fixture-codex'})
             self.store.save(record)
+
+    def set_memberships(self, *run_ids):
+        keys = [dict(source='orca', session_ref=RUNTIME, run_id=run) for run in run_ids]
+        self.bindings.write_text(json.dumps(dict(
+            schema_version=1, projects=[dict(project_id='fixture', name='Fixture')],
+            runs=[dict(key, project_id='fixture', title='Fixture', origin_ref='fixture') for key in keys],
+            tasks=[], assignments=[dict(agent={k: v for k, v in zip(
+                ('authority_id', 'profile_id', 'agent_name'), IDENTITY)},
+                project_id='fixture', run=key, task_id=None, worktree_path=str(self.worktree),
+                origin_ref='fixture') for key in keys])))
 
     def write_dialogue(self, anchor=True):
         lines = [('fixture-old', 'Synthetic earlier context')]
@@ -137,6 +153,8 @@ class TakeoverTests(unittest.TestCase):
                     'session': window, 'weekly': window, 'usageMetadata': {'authProvenance': 'system'}}}}
 
     def run_cli(self, command, *, timeout):
+        if command[-1] == 'list':
+            return json.dumps({'view': 'current-diagnostic', 'agents': [self.registry]})
         if 'show' in command:
             return json.dumps(self.registry)
         if 'observe' in command:
@@ -283,6 +301,189 @@ class TakeoverTests(unittest.TestCase):
               redirect_stdout(StringIO()) as output):
             result = main(args)
         return result, json.loads(output.getvalue())
+
+    def manual_caller(self, phase='planned'):
+        self.make_terminal('manual', 'antigravity', 300, 'Manually opened tab')
+        (self.proc / '301' / 'cmdline').write_bytes(b'agy\0--model\0fixture-manual-model\0')
+        with self.store.locked(self.plan) as record:
+            record['phase'] = phase
+            record.pop('backup_incarnation')
+            if phase == 'planned':
+                for field in ('replacement', 'launch_incarnation', 'route'):
+                    record.pop(field)
+            self.store.save(record)
+        return ('takeover', '--plan-id', self.plan)
+
+    def test_manual_tab_completes_planned_handoff(self):
+        self.assert_manual_handoff('planned')
+
+    def test_manual_tab_completes_launched_handoff_with_a_different_route(self):
+        self.assert_manual_handoff('launched')
+
+    def assert_manual_handoff(self, phase):
+        args = self.manual_caller(phase)
+        status, packet = self.invoke(302, *args, '--prepare')
+        self.assertEqual((status, packet['code']), (0, 'handoff_prepared'))
+        self.assertEqual(self.store.read(self.plan)['phase'], 'handoff_ready')
+        self.assertEqual(self.invoke(302, *args, '--commit'), (2, {'code': 'handoff_read_required'}))
+        status, page = self.invoke(302, *args, '--read', '--digest', packet['digest'])
+        self.assertEqual(status, 0)
+        self.assertIn('Synthetic public continuation', page['text'])
+        self.assertEqual(self.invoke(302, *args, '--commit'), (0, {'code': 'taken_over'}))
+        self.assertEqual(self.run_state['coordinator_handle'], 'term_manual')
+        self.assertEqual(self.registry['brand'], 'antigravity')
+        self.assertEqual(self.registry['binding_diagnostics']['terminalHandle'], 'term_manual')
+        record = self.store.read(self.plan)
+        self.assertEqual((record['phase'], record['replacement'], record['backup_incarnation'],
+                          record['replacement_brand']), ('taken_over', 'term_manual', 'inc-manual', 'antigravity'))
+
+    def test_planned_takeover_rejects_predecessor_wrong_worktree_worker_and_unknown_agent(self):
+        args = self.manual_caller()
+        self.assertEqual(self.invoke(102, *args, '--prepare')[1]['code'], 'replacement_required')
+        row = self.rows['term_manual']
+        other = self.root / 'other-worktree'
+        other.mkdir()
+        row['worktreePath'] = str(other)
+        self.assertEqual(self.invoke(302, *args, '--prepare')[1]['code'], 'replacement_unverified')
+        row['worktreePath'] = str(self.worktree)
+        self.dispatches = [{'terminalState': 'active', 'resource': {'terminalHandle': 'term_manual'}}]
+        self.assertEqual(self.invoke(302, *args, '--prepare')[1]['code'], 'replacement_not_independent')
+        self.dispatches = []
+        row['agentIdentity'] = 'fixture-unknown'
+        self.assertEqual(self.invoke(302, *args, '--prepare')[1]['code'], 'replacement_unverified')
+        self.assertEqual(self.writes, [])
+
+    def test_plan_direct_commit_uses_verified_human_approval_before_exhaustion(self):
+        args = (*self.manual_caller(), '--commit', '--direct')
+        self.quota_used = 50
+        self.assertEqual(self.invoke(302, *args)[1]['code'], 'handoff_read_required')
+        for invalid in ('2031-05-01T12:00:01Z', '2031-05-01', 'invalid'):
+            self.assertEqual(self.invoke(302, *args, '--approved-by', 'human', '--asked-at', invalid)[1]['code'],
+                             'human_confirmation_required')
+        self.assertEqual(self.invoke(999, *args, *APPROVED)[1]['code'], 'replacement_required')
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.invoke(302, *args, *APPROVED), (0, {'code': 'taken_over'}))
+        self.assertEqual(self.store.read(self.plan)['phase'], 'taken_over')
+        self.assertFalse((self.store.root / (self.plan + '.dialogue')).exists())
+
+    def test_human_plan_prepare_before_exhaustion_keeps_conflict_checks(self):
+        args = self.manual_caller()
+        self.quota_used = 50
+        self.assertEqual(self.invoke(302, *args, '--prepare')[1]['code'], 'claude_limit_unverified')
+        status, packet = self.invoke(302, *args, '--prepare', *APPROVED)
+        self.assertEqual((status, packet['code']), (0, 'handoff_prepared'))
+        self.assertEqual(self.invoke(302, *args, '--read', '--digest', packet['digest'])[0], 0)
+        self.assertEqual(self.invoke(302, *args, '--commit')[1]['code'], 'claude_limit_unverified')
+        self.run_state['coordinator_handle'] = 'term_third_party'
+        self.assertEqual(self.invoke(302, *args, '--commit', *APPROVED)[1]['code'], 'run_binding_conflict')
+        self.assertEqual(self.writes, [])
+
+    def test_plan_direct_commit_accepts_private_handoff_at_exhaustion(self):
+        args = (*self.manual_caller(), '--commit', '--direct', '--handoff-file', str(self.envelope()))
+        self.assertEqual(self.invoke(302, *args), (0, {'code': 'taken_over'}))
+        self.assertFalse((self.store.root / (self.plan + '.dialogue')).exists())
+
+    def test_takeover_verifies_the_caller_pane_when_the_tab_is_split(self):
+        args = self.manual_caller()
+        self.make_terminal('neighbor', 'codex', 400, 'Another pane')
+        self.rows['term_neighbor']['tabId'] = self.rows['term_manual']['tabId']
+        self.assertEqual(self.invoke(302, *args, '--commit', '--direct', *APPROVED), (0, {'code': 'taken_over'}))
+        self.assertEqual(self.registry['binding_diagnostics']['leafId'], 'leaf-manual')
+
+    def test_reconcile_remains_bound_to_the_prepared_replacement(self):
+        self.prepared()
+        self.make_terminal('manual', 'antigravity', 300, 'Manually opened tab')
+        args = ('takeover', '--plan-id', self.plan, '--reconcile')
+        self.assertEqual(self.invoke(302, *args), (2, {'code': 'replacement_required'}))
+        self.assertEqual(self.invoke(202, *args)[1]['code'], 'handoff_ready')
+
+    def test_new_caller_cannot_commit_using_previous_replacements_read_receipt(self):
+        self.prepared()
+        self.make_terminal('manual', 'antigravity', 300, 'Manually opened tab')
+        args = ('takeover', '--plan-id', self.plan)
+        self.assertEqual(self.invoke(302, *args, '--commit')[1]['code'], 'handoff_read_required')
+        self.assertEqual(self.invoke(302, *args, '--commit', '--direct')[1]['code'], 'handoff_read_required')
+        status, packet = self.invoke(302, *args, '--prepare')
+        self.assertEqual((status, packet['code']), (0, 'handoff_prepared'))
+        self.assertEqual(self.invoke(302, *args, '--commit')[1]['code'], 'handoff_read_required')
+        self.assertEqual(self.invoke(302, *args, '--read', '--digest', packet['digest'])[0], 0)
+        self.assertEqual(self.invoke(302, *args, '--commit'), (0, {'code': 'taken_over'}))
+
+    def test_agent_takeover_preview_and_commit_without_live_predecessor(self):
+        self.manual_caller()
+        self.rows.pop('term_source')
+        args = ('takeover', '--agent', IDENTITY[-1], '--commit', *APPROVED)
+        self.assertEqual(self.invoke(302, *args, '--dry-run'), (0, dict(
+            code='preview', agent=IDENTITY, run=RUN, from_handle='term_source', to_handle='term_manual')))
+        self.assertEqual(self.writes, [])
+        self.assertEqual([record['id'] for record in self.store.records()], [self.plan])
+        status, view = self.invoke(302, *args)
+        self.assertEqual((status, view['code'], view['agent'], view['run']), (0, 'taken_over', IDENTITY, RUN))
+        record = self.store.read(view['plan_id'])
+        self.assertEqual((record['phase'], record['spec']['mode'], record['spec']['brand'],
+                          record['approval']['by']), ('taken_over', 'direct', 'claude', 'human'))
+        self.assertEqual(self.store.read(self.plan)['superseded_by'], view['plan_id'])
+        self.assertEqual(self.store.read(self.plan)['phase'], 'closed')
+        self.assertEqual(self.invoke(302, 'takeover', '--agent', IDENTITY[-1], '--commit'), (0, view))
+        self.assertEqual(len(self.writes), 2)
+
+    def test_agent_takeover_dry_run_does_not_create_a_plan_directory(self):
+        self.store = OperationPlans(self.root / 'fresh-backup-store', clock=lambda: NOW)
+        self.make_terminal('manual', 'codex', 300, 'Manually opened tab')
+        args = ('takeover', '--agent', IDENTITY[-1], '--commit', *APPROVED)
+        self.assertEqual(self.invoke(302, *args, '--dry-run')[1]['code'], 'preview')
+        self.assertFalse(self.store.root.exists())
+        status, view = self.invoke(302, *args)
+        self.assertEqual((status, view['code']), (0, 'taken_over'))
+        self.assertEqual([record['id'] for record in self.store.records()], [view['plan_id']])
+
+    def test_agent_takeover_checks_verified_rootorc_role_without_human_approval(self):
+        self.manual_caller()
+        with patch.object(self.host, 'operator', return_value=(tuple(IDENTITY), 'term_manual', 'inc-manual', (300, 300))):
+            status, view = self.invoke(302, 'takeover', '--agent', IDENTITY[-1], '--commit')
+        self.assertEqual((status, view['code']), (0, 'taken_over'))
+        self.assertEqual(self.store.read(view['plan_id'])['approval']['by'], 'rootorc')
+
+    def test_agent_takeover_compares_worktrees_by_resolved_path(self):
+        self.manual_caller()
+        alias = self.root / 'worktree-alias'
+        alias.symlink_to(self.worktree, target_is_directory=True)
+        self.registry['binding_diagnostics']['worktreePath'] = str(alias)
+        status, view = self.invoke(302, 'takeover', '--agent', IDENTITY[-1], '--commit', *APPROVED)
+        self.assertEqual((status, view['code']), (0, 'taken_over'))
+        self.assertEqual(self.registry['binding_diagnostics']['worktreePath'], str(self.worktree))
+
+    def test_agent_chain_handoff_recovers_half_transfer_with_returned_plan_id(self):
+        self.manual_caller('launched')
+        self.registry['brand'] = 'antigravity'
+        self.rows['term_manual']['agentIdentity'] = 'grok'
+        self.registry_fails = True
+        status, view = self.invoke(302, 'takeover', '--agent', IDENTITY[-1], '--commit', *APPROVED)
+        self.assertEqual((status, view['code']), (2, 'transfer_pending'))
+        record = self.store.read(view['plan_id'])
+        self.assertEqual((record['phase'], record['spec']['brand'], record['replacement_brand']),
+                         ('transfer_pending', 'antigravity', 'grok'))
+        self.assertEqual(self.store.read(self.plan)['phase'], 'launched')
+        self.make_terminal('third', 'codex', 400, 'Other independent tab')
+        args = ('takeover', '--plan-id', view['plan_id'])
+        self.assertEqual(self.invoke(402, *args, '--commit', '--direct', *APPROVED)[1]['code'],
+                         'replacement_required')
+        self.assertEqual(self.invoke(302, *args, '--reconcile')[1]['recovery']['registry_side'], 'predecessor')
+        self.registry_fails = False
+        self.assertEqual(self.invoke(302, *args, '--commit'), (0, {'code': 'taken_over'}))
+        self.assertEqual(self.registry['brand'], 'grok')
+        self.assertEqual(self.store.read(self.plan)['phase'], 'closed')
+        self.assertEqual(sum(write[:2] == ('orchestration', 'run-use') for write in self.writes), 1)
+
+    def test_agent_takeover_rejects_unapproved_invalid_or_ambiguous_input(self):
+        self.manual_caller()
+        args = ('takeover', '--agent', IDENTITY[-1])
+        for flag in ('--prepare', '--read', '--reconcile', '--rollback'):
+            self.assertEqual(self.invoke(302, *args, flag, *APPROVED), (2, {'code': 'invalid_arguments'}))
+        self.assertEqual(self.invoke(302, *args, '--commit')[1]['code'], 'human_confirmation_required')
+        self.set_memberships(RUN, 'run-other')
+        self.assertEqual(self.invoke(302, *args, '--commit', *APPROVED)[1]['code'], 'run_unverified')
+        self.assertEqual(self.writes, [])
 
     def test_revoked_half_transfer_reconciles_and_rolls_back_only_from_original(self):
         self.prepared()
@@ -494,6 +695,7 @@ class TakeoverTests(unittest.TestCase):
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(self.root).encode())
         with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
             self.host.backup_caller(record, 205)
+        self.assertEqual(self.host.takeover_caller(record, 205).handle, 'term_backup')
         expected = self.root / '.agyw' / 'homes' / 'fixture-agy'
         expected.mkdir(parents=True)
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(expected).encode())
@@ -504,6 +706,7 @@ class TakeoverTests(unittest.TestCase):
         tool.write_text(tool.read_text().replace('201 202 200 205 202', '201 202 202 0 -1'))
         record = self.store.read(self.plan)
         self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
+        self.assertEqual(self.host.takeover_caller(record, 202).handle, 'term_backup')
         tool.write_text(tool.read_text().replace('201 202 202 0 -1', '200 202 202 0 -1'))
         with self.assertRaisesRegex(PlanError, 'backup_start_unverified'):
             self.host.backup_caller(record, 202)
@@ -538,9 +741,11 @@ class RootorcHomeTests(unittest.TestCase):
         atomic_private_text(self.config / 'daemon.toml', f'runtime_id = "{RUNTIME}"\n')
         packet = dict(digest='fixture-digest', characters=0, coverage='history_unavailable', handoff_missing=True)
         with self.store.locked(self.plan) as record:
-            record.update(phase='handoff_ready', approval={}, packet=packet)
+            record.update(phase='handoff_ready', approval={}, packet=packet, replacement='term_fixture',
+                          backup_incarnation='inc-fixture', launch_incarnation='inc-fixture')
             self.store.save(record)
-        with patch.object(RootorcHost, 'backup_caller', autospec=True) as caller:
+        with patch.object(RootorcHost, 'takeover_caller', autospec=True) as caller:
+            caller.return_value = SimpleNamespace(handle='term_fixture', incarnation='inc-fixture', agent='codex')
             self.assertEqual(self.prepare(self.isolated), (0, dict(packet, code='handoff_prepared')))
         host, record, _ = caller.call_args.args
         self.assertEqual(host.home, self.home)
