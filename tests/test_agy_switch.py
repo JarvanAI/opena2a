@@ -19,8 +19,8 @@ COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
 COMPOSER_RULE = '─' * 32
 
 
-def composer_screen(pane, *body, suffix=('? [fixture]',), **updates):
-    lines = [COMPOSER_RULE, *body, COMPOSER_RULE, *suffix]
+def composer_screen(pane, *body, prefix=(), suffix=('? [fixture]',), **updates):
+    lines = [*prefix, COMPOSER_RULE, *body, COMPOSER_RULE, *suffix]
     return {'handle': pane.handle, 'source': 'screen', 'status': 'running',
             'truncated': True, 'limited': True, 'tail': lines,
             'tailRows': [{'wrapped': False, 'trailingSpaces': 0} for _ in lines], **updates}
@@ -501,7 +501,8 @@ class AgySwitchTests(unittest.TestCase):
         pane = self.make_plan().tabs['tab-1']
 
         def parse(screen, versions=COMPOSER_VERSIONS):
-            return composer_state(screen, pane, versions)
+            frame = composer_state(screen, pane, versions)
+            return frame.state, frame.draft
 
         self.assertEqual(parse(composer_screen(pane, '>')), ('empty', ''))
         self.assertEqual(parse(composer_screen(pane, '> fixture')), ('draft', 'fixture'))
@@ -554,13 +555,25 @@ class AgySwitchTests(unittest.TestCase):
               patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_read_screen') as read,
               patch('opena2a.ops.agy_switch_host.draft_cli')):
-            for line in ('▸ fixture pending input', '1h timer running', '1 background task running',
-                         'Do you want to run this command?'):
-                with self.subTest(line=line):
-                    read.return_value = dict(screen, tail=[line, *screen['tail']],
-                                             tailRows=[screen['tailRows'][0], *screen['tailRows']])
-                    expected = 'waiting_confirmation' if line.endswith('?') else 'waiting_idle'
+            for prefix, expected in (
+                (('▸ fixture pending input',), 'waiting_idle'),
+                (('▸ first input', '▸ second input'), 'waiting_idle'),
+                (('1h timer running',), 'waiting_idle'),
+                (('1 background task running',), 'waiting_idle'),
+                (('Do you want to run this command?',), 'waiting_confirmation'),
+                (('▸ Thought for 2.1s', *('fixture transcript' for _ in range(27))), 'idle'),
+                (('▸ fixture historical marker', 'fixture transcript'), 'idle'),
+                (('1 background task running', '', 'fixture transcript'), 'idle'),
+                (('▸ Thought for 2.1s',), 'idle'),
+                (('▸ 2 commands (ctrl+o to expand)',), 'idle'),
+                (('▸ Thought for 2.1s', '▸ fixture pending input'), 'waiting_idle'),
+            ):
+                with self.subTest(prefix=prefix):
+                    read.return_value = composer_screen(pane, '>', prefix=prefix)
                     self.assertEqual(host.proxy_idle(pane), expected)
+            read.return_value = composer_screen(pane, '>', prefix=('▸ fixture pending', 'input continuation'))
+            read.return_value['tailRows'][1]['wrapped'] = True
+            self.assertEqual(host.proxy_idle(pane), 'waiting_idle')
             read.return_value = dict(screen, tail=screen['tail'][1:], tailRows=screen['tailRows'][1:])
             self.assertEqual(host.proxy_idle(pane), 'waiting_idle')
             draft_screen = composer_screen(pane, '> fixture private draft')

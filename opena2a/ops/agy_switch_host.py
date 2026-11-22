@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+from typing import NamedTuple
 from uuid import UUID
 
 from ..daemon.delivery import atomic_private_text
@@ -36,8 +37,9 @@ _FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
 _AGY_COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
 _AGY_RULE = re.compile(r'─+')
 _MENU_NAVIGATION = ('↑/↓', '←/→')
-_PROXY_ACTIVITY = re.compile(r'▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
-                             r'timer running|esc to interrupt)\b', re.I)
+_AGY_DISCLOSURE = re.compile(r'^▸\s+(?:Thought\b|.*\s+\(ctrl\+o to expand\)$)')
+_PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
+                             r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
 _PROXY_INPUT = 'terminal.send-approval-guard.v1'
 
 
@@ -179,8 +181,14 @@ def default_home():
     return Path(getpwuid(os.getuid()).pw_dir).resolve()
 
 
+class ComposerFrame(NamedTuple):
+    state: str
+    draft: str | None = None
+    top: int | None = None
+
+
 def composer_state(screen, pane, versions):
-    unknown = ('input_unknown', None)
+    unknown = ComposerFrame('input_unknown')
     if (versions != _AGY_COMPOSER_VERSIONS or screen.get('handle') != pane.handle
             or screen.get('source') != 'screen' or screen.get('status') != 'running'
             or screen.get('incarnationId', pane.incarnation) != pane.incarnation):
@@ -225,13 +233,26 @@ def composer_state(screen, pane, versions):
         if suffix[0].startswith('? ') and not any(
                 marker in line for line in suffix[1:] for marker in _MENU_NAVIGATION):
             return unknown  # Historical frame followed by unrelated output.
-        return 'menu_open', None
+        return ComposerFrame('menu_open', top=top)
     draft = ''.join(fragments)
     if 'draft' in screen and screen['draft'] != draft:
         return unknown
     if _FOLDED_PASTE.search(draft):
-        return 'folded_paste', draft
-    return ('draft' if draft else 'empty'), draft
+        return ComposerFrame('folded_paste', draft, top)
+    return ComposerFrame('draft' if draft else 'empty', draft, top)
+
+
+def _proxy_activity(screen, top):
+    if not top:
+        return False
+    # The queue and activity display abut the composer, so a separate
+    # transcript row ends the search. Include any physical wrap of this row.
+    start = top - 1
+    rows = screen['tailRows']
+    while start and isinstance(rows[start], dict) and rows[start].get('wrapped') is True:
+        start -= 1
+    line = ' '.join(screen['tail'][start:top]).strip()
+    return not _AGY_DISCLOSURE.match(line) and bool(_PROXY_ACTIVITY.search(line))
 
 
 class LocalHost:
@@ -652,11 +673,11 @@ class LocalHost:
     def _composer(self, reader, pane, screen):
         # Orca 1.4.263 omits the screen incarnation. Callers bracket any
         # terminal write with the D44 endpoint and process checks.
-        state, draft = composer_state(screen, pane, (self._agy_version(pane), reader.version))
-        if state in ('empty', 'draft', 'folded_paste') and match_screen(
+        frame = composer_state(screen, pane, (self._agy_version(pane), reader.version))
+        if frame.state in ('empty', 'draft', 'folded_paste') and match_screen(
                 'antigravity', screen['tail'][-8:], waiting=True):
-            return 'waiting_confirmation', None
-        return state, draft
+            return ComposerFrame('waiting_confirmation', top=frame.top)
+        return frame
 
     def _proxy_input(self, reader, pane, *, expected=None, restored=False):
         foreground = True
@@ -672,7 +693,8 @@ class LocalHost:
         if process is None or process.key != pane.process or endpoint.agent != 'antigravity':
             return 'waiting_idle', None
         screen = self._read_screen(reader, pane)
-        state, draft = self._composer(reader, pane, screen)
+        frame = self._composer(reader, pane, screen)
+        state, draft = frame.state, frame.draft
         if state == 'menu_open' or state == 'folded_paste' and not restored:
             return state, None
         if endpoint.waiting is True or state == 'waiting_confirmation':
@@ -681,7 +703,7 @@ class LocalHost:
                 or endpoint.waiting is not False or not endpoint.writable
                 or _PROXY_INPUT not in reader.capabilities
                 or any(child.parent == process.pid for child in processes.values())
-                or any(_PROXY_ACTIVITY.search(line) for line in screen['tail'])):
+                or _proxy_activity(screen, frame.top)):
             return 'waiting_idle', None
         # An expected folded paste is accepted only for the current composer
         # and with the same line count as the bracketed paste.
@@ -758,7 +780,7 @@ class LocalHost:
         if endpoint.waiting is not False or 'terminal.prompt-delivery.v1' not in reader.capabilities:
             return 'operator_exit'
         screen = self._read_screen(reader, pane)
-        input_status, _ = self._composer(reader, pane, screen)
+        input_status = self._composer(reader, pane, screen).state
         if input_status != 'empty':
             return input_status
         current, current_shell, now = self._bound_terminal(reader, pane)
@@ -854,7 +876,7 @@ class LocalHost:
             if sender != coordinator:
                 return 'mail_coordinator_required'
             screen = self._read_screen(reader, current)
-            state, _ = self._composer(reader, current, screen)
+            state = self._composer(reader, current, screen).state
             if state != 'empty' and not (attested and state == 'input_unknown' and 'draft' not in screen):
                 return 'mail_input_review'
             _, coordinator = self._continuation_target(reader, original, current)
@@ -882,7 +904,7 @@ class LocalHost:
         try:
             self._continuation_target(reader, original, current)
             screen = self._read_screen(reader, current)
-            state, _ = self._composer(reader, current, screen)
+            state = self._composer(reader, current, screen).state
             if state == 'empty' and 'terminal.prompt-delivery.v1' not in reader.capabilities:
                 return 'input_unknown'
             return 'input_blocked' if state == 'input_unknown' and 'draft' in screen else state
@@ -894,7 +916,7 @@ class LocalHost:
         try:
             first, _ = self._continuation_target(reader, original, current)
             if ('terminal.prompt-delivery.v1' not in reader.capabilities
-                    or self._composer(reader, current, self._read_screen(reader, current))[0] != 'empty'):
+                    or self._composer(reader, current, self._read_screen(reader, current)).state != 'empty'):
                 return 'terminal_unverified'
             later, _ = self._continuation_target(reader, original, current)
             if later.last_output_at != first.last_output_at:
