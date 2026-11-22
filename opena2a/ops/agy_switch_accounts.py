@@ -173,7 +173,8 @@ class AgyAccounts:
         value = self._json('current', env=env)
         return value.get('account') if isinstance(value.get('account'), dict) else value
 
-    def active_account(self):
+    def active_credential(self):
+        """Read the verified registry identity and the live token's expiry flag."""
         try:
             listed = self._json('list')
             registry = self._registry_entries(listed)
@@ -193,7 +194,7 @@ class AgyAccounts:
         if (entry is None or entry.get('active') is not True
                 or not isinstance(email, str) or not email.strip()
                 or not isinstance(live_email, str) or live_email.casefold() != email.casefold()
-                or live.get('expired') is not False or ('id' in live and live['id'] != current_id)):
+                or type(live.get('expired')) is not bool or ('id' in live and live['id'] != current_id)):
             raise SwitchError('identity_unverified')
         if 'email' in entry and (not isinstance(entry['email'], str)
                                  or entry['email'].casefold() != email.casefold()):
@@ -202,7 +203,13 @@ class AgyAccounts:
                    if account.source_key in (entry.get('id'), entry.get('alias'))]
         if len(aliases) != 1:
             raise SwitchError('identity_unverified')
-        return aliases[0]
+        return aliases[0], live['expired']
+
+    def active_account(self):
+        account, expired = self.active_credential()
+        if expired:
+            raise SwitchError('identity_unverified')
+        return account
 
     def require_versions(self):
         versions = _playbook_versions(_BOOK, self.tool)
@@ -305,14 +312,18 @@ class AgyAccounts:
         return bool(available) and _models(panes) <= available
 
     def verify_account(self, account, panes, attested, *, require_available):
+        active, _ = self.active_credential()
+        if active != account:
+            return 'identity_unverified'
+        models_available = self.models_available(panes)
         if self.active_account() != account:
             return 'identity_unverified'
+        if not models_available:
+            return 'models_unavailable'
         configured = self._account(account)
         expected = self._needed(configured, panes, self._snapshot(configured))
         if not compare_windows(expected, expected, self.now(), require_available=require_available):
             return 'quota_unavailable'
-        if not self.models_available(panes):
-            return 'models_unavailable'
         try:
             live = parse_live_windows(self.tool(
                 ['agy', '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']))

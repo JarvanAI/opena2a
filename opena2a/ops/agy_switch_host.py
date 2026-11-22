@@ -48,7 +48,11 @@ _PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s
                              r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
 _PROXY_INPUT = 'terminal.send-approval-guard.v1'
 _RESUME = re.compile(r'agy --conversation=([^\s]+)')
-_SHELL_PROMPT = re.compile(r'.*[$#%>❯](?: {2,}[✓✗✘])? *')
+_PROMPT_END = re.compile(r'[$#%❯](?= |$)')
+_PROMPT_STATUS = (
+    re.compile(r'[✓✗✘](?: +\[[0-9]+\])?'),
+    re.compile(r'(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?'),
+)
 _EXIT_TIMEOUT = 10
 
 
@@ -227,6 +231,24 @@ class ExitShell(NamedTuple):
     conversation: str
     output_revision: str | int | None
     cursor: int
+    prompt_prefix: str | None = None
+
+
+def _shell_prompt_prefix(line, prefix=None):
+    if not line.isprintable():
+        return None
+    if prefix is None:
+        end = _PROMPT_END.search(line)
+        if end is None:
+            return None
+        prefix = line[:end.end()]
+    if not line.startswith(prefix):
+        return None
+    suffix = line[len(prefix):]
+    status = suffix.strip()
+    if not status or (suffix.startswith(' ') and any(pattern.fullmatch(status) for pattern in _PROMPT_STATUS)):
+        return prefix
+    return None
 
 
 def _cursor(value):
@@ -887,11 +909,14 @@ class LocalHost:
                 if time.monotonic() >= deadline:
                     break
                 if latest > cursor and current.output_revision == first.output_revision:
-                    hints = [hit[1] for line in lines if (hit := _RESUME.fullmatch(line.strip()))]
-                    if hints != [expected]:
+                    hints = [(index, hit[1]) for index, line in enumerate(lines)
+                             if (hit := _RESUME.fullmatch(line.strip()))]
+                    if len(hints) != 1 or hints[0][1] != expected:
                         return 'exit_review'
+                    next_row = hints[0][0] + 1
+                    prefix = _shell_prompt_prefix(lines[next_row]) if next_row < len(lines) else None
                     self.exit_shells[self._exit_shell_key(pane)] = ExitShell(
-                        expected, current.output_revision, latest)
+                        expected, current.output_revision, latest, prefix)
                     return 'exit_sent'
             time.sleep(0.1)
         return 'exit_review' if exited else 'exit_unknown'
@@ -988,18 +1013,25 @@ class LocalHost:
                 and endpoint.agent in (None, 'shell') and not _process_present(processes, pane.process)
                 and not any(child.parent == shell.pid for child in processes.values()))
 
-    def _restore_prompt(self, reader, pane, proof):
+    def _restore_prompt(self, reader, pane, proof, *, prefix=None):
         screen = self._read_screen(reader, pane)
         lines, rows = screen.get('tail'), screen.get('tailRows')
         if (not _screen_bound(screen, pane) or screen.get('source') != 'screen'
-                or _cursor(screen.get('latestCursor')) != proof.cursor or not isinstance(lines, list)
-                or len(lines) < 2 or not all(isinstance(line, str) for line in lines[-2:])
-                or not isinstance(rows, list) or len(rows) != len(lines)
-                or not all(isinstance(row, dict) and row.get('wrapped') is False for row in rows[-2:])
-                or lines[-2].strip() != 'agy --conversation=' + proof.conversation
-                or not lines[-1].isprintable() or not _SHELL_PROMPT.fullmatch(lines[-1])):
+                or not isinstance(lines, list) or len(lines) < 2
+                or not all(isinstance(line, str) for line in lines)
+                or not isinstance(rows, list) or len(rows) != len(lines)):
             return None
-        return lines[-1]
+        hint = 'agy --conversation=' + proof.conversation
+        if lines[-2].strip() != hint:
+            hint_at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip() == hint), None)
+            if hint_at is not None and sum(
+                    isinstance(row, dict) and row.get('wrapped') is False for row in rows[hint_at + 1:]) > 1:
+                raise SwitchError('shell_input_leak')
+            return None
+        if (_cursor(screen.get('latestCursor')) != proof.cursor
+                or not all(isinstance(row, dict) and row.get('wrapped') is False for row in rows[-2:])):
+            return None
+        return _shell_prompt_prefix(lines[-1], prefix or proof.prompt_prefix)
 
     def restore(self, pane, argv, nonce):
         try:
@@ -1010,17 +1042,22 @@ class LocalHost:
                     or _PROXY_INPUT not in reader.capabilities):
                 return 'restore_review'
             first, shell, processes = self._bound_terminal(reader, pane)
-            if (not self._shell_ready(pane, first, shell, processes)
-                    or first.output_revision != proof.output_revision):
+            if not self._shell_ready(pane, first, shell, processes):
+                return 'restore_review'
+            prompt = self._restore_prompt(reader, pane, proof)
+            if prompt is None or first.output_revision != proof.output_revision:
                 return 'restore_review'
             launcher = self._restore_launcher(shell)
-            prompt = self._restore_prompt(reader, pane, proof)
             current, shell, processes = self._bound_terminal(reader, pane)
-            if (launcher is None or prompt is None or not _same_endpoint(first, current)
+            if (launcher is None or not _same_endpoint(first, current)
                     or not self._shell_ready(pane, current, shell, processes)
                     or current.output_revision != proof.output_revision):
                 return 'restore_review'
-        except (CommandError, OSError, SwitchError):
+        except SwitchError as error:
+            if str(error) == 'shell_input_leak':
+                raise
+            return 'restore_review'
+        except (CommandError, OSError):
             return 'restore_review'
 
         try:
@@ -1032,7 +1069,7 @@ class LocalHost:
             # visible prompt and stream cursor, with no intervening output.
             current, shell, processes = self._bound_terminal(reader, pane)
             if (not _same_endpoint(first, current) or not self._shell_ready(pane, current, shell, processes)
-                    or self._restore_prompt(reader, pane, proof) != prompt
+                    or self._restore_prompt(reader, pane, proof, prefix=prompt) != prompt
                     or self._restore_launcher(shell) != launcher):
                 return 'restore_review'
             latest, shell, processes = self._bound_terminal(reader, pane)
@@ -1042,7 +1079,11 @@ class LocalHost:
             command = 'cd -- ' + shlex.quote(pane.cwd) + ' && ' + shlex.join((launcher[0], *argv[1:]))
             sent = _object(reader.query('terminal', 'send', '--terminal', pane.handle, '--text', command,
                                         '--enter', '--retry-request', nonce).get('send'))
-        except (CommandError, OSError, SwitchError):
+        except SwitchError as error:
+            if str(error) == 'shell_input_leak':
+                raise
+            return 'restore_unknown'
+        except (CommandError, OSError):
             return 'restore_unknown'
         return 'restore_sent' if sent.get('accepted') is True else 'restore_unknown'
 

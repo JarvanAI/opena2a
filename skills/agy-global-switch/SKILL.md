@@ -79,7 +79,7 @@ the ID when supplied.
 
 After checkpoint A and before the first exit, call `--step prepare`. The executor checks the isolated credential's identity, tool versions and available quota. After all exits are verified, use `--step import` when preparation reports `import_required`. The import leaves activation alone and checks that the registry set is unchanged.
 
-For all-agy scope, run `--step routes` after verifying exits and before the switch. This applies the reviewed pause dates. Run `--step switch` followed by `--step verify`. A `switch_unknown` receipt means inspect and verify the existing result. Use a new plan for another write attempt. A successful verification compares real credential identity, available models, remaining percentages and future reset times. If the command returns `quota_operator`, rootorc compares the current default-HOME agy and agy-auth readings privately and can report the match with `--evidence quota-matches`. Report only the outcome. On `usage_probe_failed`, pause and refer authentication or proxy recovery to rootorc.
+For all-agy scope, run `--step routes` after verifying exits and before the switch. This applies the reviewed pause dates. Run `--step switch` followed by `--step verify`. With `switched_token_stale`, verification confirms the identity before `agy models` refreshes the credential and checks the identity and expiry again afterward. A `switch_unknown` receipt means inspect and verify the existing result. Use a new plan for another write attempt. A successful verification compares real credential identity, available models, remaining percentages and future reset times. If the command returns `quota_operator`, rootorc compares the current default-HOME agy and agy-auth readings privately and can report the match with `--evidence quota-matches`. Report only the outcome. On `usage_probe_failed`, pause and refer authentication or proxy recovery to rootorc.
 
 Run `--step routes` again for all-agy scope after verifying the target or rolling back and before restoring tabs. This refreshes the agy cache and checks route eligibility and active identity. During the pause, review the primary and alternates for affected roles. Retry only the verification step after a failed refresh. A changed accounts file requires rootorc review before another config write.
 
@@ -88,9 +88,14 @@ Use the preapproved `--step rollback` after confirming all affected agy sessions
 ## Recover and continue
 
 Use `restore` and `check-restore` for each tab. The executor checks the
-original shell prompt and output after exit, then sends Ctrl+U alone and
-the resume command with Enter. The PATH binary must be agy 1.5.13 or
-1.5.14. On `restore_review`, have rootorc check the shell and version.
+original shell prompt and output after exit. A supported right-side status,
+such as a zsh exit code, can follow the prompt prefix. The executor sends
+Ctrl+U alone, rereads the shell, then sends the resume command with Enter.
+The PATH binary must be agy 1.5.13 or 1.5.14. On `restore_review`, have
+rootorc check the shell and version. `shell_input_leak` identifies extra
+shell output after the resume hint. Other tabs still receive a manual
+restore receipt. A manual resume with the original binding and planned
+arguments can be checked directly.
 The updater can change the PATH binary while an old session continues on
 its original executable. Wait on `child_process` for the updater.
 
@@ -99,8 +104,11 @@ own soft wraps can become line breaks in the refilled draft. A `restore_pending`
 readiness check. On `draft_restore_review`, use the returned handle and
 keep the executor running. A later check reads the composer and activity
 without resending the paste. The executor retains unverified drafts in
-memory even if the plan times out or is revoked. Revocation cancels proxy
-input. Human tabs under proxy approval receive no continuation.
+memory even if the plan times out or is revoked. Status lists held drafts by
+tab reference and handle. While approval is active, run
+`--step check-restore --tab <ref> --evidence draft-restored` to refill a
+verified resume once. After revocation, use the same command to verify a
+manual refill. Human tabs under proxy approval receive no continuation.
 
 1. Use `--step restore --tab <tab-ref>` on each verified exit. For `operator_restore`, have the authorized operator reopen agy in the original tab and directory, using the private manifest's original arguments. Add `--conversation <id>` only if the original command lacked it. Pause for onboarding, trust, missing models or unknown history. If a model no longer exists, rootorc can coordinate a manual restart with a verified replacement and check the old history before deciding how to continue.
 2. Check the expected original history and the current prompt. If a draft was held, refill it from the same private memory channel without Enter, verify it remains unsubmitted, and release the memory copy. For any tab that reported `draft` or `folded_paste` during exit, send `--step check-restore --tab <tab-ref> --evidence draft-restored`, including when Human handled the input locally and the composer is now empty. This blocks automated continuation. For other tabs with an empty composer, use `history-ready`, `history-unfinished`, or `history-timer` for verified unfinished work that also lost a timer.

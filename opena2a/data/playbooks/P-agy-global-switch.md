@@ -118,10 +118,13 @@ After resuming a conversation on the verified account, the tool refills a
 saved draft with bracketed paste and leaves it unsubmitted. It verifies that
 the TUI remains idle and shows the draft or its folded-paste marker. For
 `draft_restore_review`, use the reported handle to inspect the original
-tab. The executor keeps the draft in memory through timeout, rollback and
-revocation until verification succeeds. Rechecking a failed refill is read
-only. Keep the executor running. Revocation ends the authorization to type
-into Human tabs. The tool sends no continuation to a proxied Human tab.
+tab. While proxy approval is active, `check-restore` can refill a verified
+manual resume even if another tab requires review. The executor keeps the
+draft in memory through timeout, rollback and revocation until verification
+succeeds. Status lists the held draft's tab reference and handle along with
+`--step check-restore --tab <ref> --evidence draft-restored`. Keep the executor
+running. After revocation, use that step to verify a manual refill. The tool
+sends no continuation to a proxied Human tab.
 
 ### Procedure
 
@@ -131,9 +134,13 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
 2. Keep the original tab open. Verify the exit before any account write.
    Automatic restore requires the original foreground shell to have no
    children, the output timestamp to match the verified exit, and its
-   prompt to follow the matching resume hint. The tool sends Ctrl+U by
-   itself, then sends the resume command with Enter. Those are the only
-   shell inputs. After restore, draft refill uses bracketed paste.
+   prompt to follow the matching resume hint. The prompt may end with a
+   right-side status such as `✗ [143]` or a clock. The tool sends Ctrl+U by
+   itself to clear pending input, rereads the bound shell, then sends the
+   resume command with Enter. Extra output after the resume hint reports
+   `restore_review` with `shell_input_leak` for the affected tab. Other tabs
+   can be registered for manual restore. After restore, draft refill uses
+   bracketed paste.
    agy's own soft wraps can become actual line breaks in the refilled draft.
 3. For a stale snapshot, the approved operator uses
    `agy-auth import <isolated-credential-path>` without `--activate`.
@@ -142,7 +149,8 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
    pools have available quota. Stop for review on an unexpected account.
 4. Confirm that no old default-HOME process remains. The approved operator
    runs `agy-auth switch <agy-free> --target cli`, resolving the placeholder
-   locally. Apply the account checks below before restoring any tab.
+   locally. `switched_token_stale` means the registry identity matches and
+   the credential needs a refresh. Run `verify` before restoring any tab.
 5. In each original tab, restore the original directory and arguments with
    `--conversation <id>`, preserving an existing conversation argument.
    Check for the original history and a ready prompt. Refer missing context,
@@ -157,6 +165,8 @@ into Human tabs. The tool sends no continuation to a proxied Human tab.
   `data.current.id` must name one active registry entry. Cross-check the email
   case-insensitively and require an unexpired credential in
   `agy-auth current --json`. If that output supplies an ID, it must agree.
+  Verification checks the identity, runs `agy models` to refresh the token
+  and then checks identity and expiration again.
   Report only whether the default-HOME identity matches the target. Compare
   remaining percentages per pool for same-period agy `/usage` and
   `agy-auth usage --all --json` readings.
