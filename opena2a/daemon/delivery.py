@@ -532,17 +532,20 @@ def ready_screen(reader, endpoint, *, require_empty=False):
     """Return the checked screen lines for a ready prompt and empty draft."""
     screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
                                   '--screen', '--limit', '80').get('terminal'))
+    truncated = screen.get('truncated')
     if (screen.get('handle') != endpoint.handle or screen.get('source') != 'screen'
-            or screen.get('status') != 'running' or screen.get('truncated') is not False
-            or screen.get('limited') is True):
+            or screen.get('status') != 'running' or type(truncated) is not bool):
+        return ()
+    agy = endpoint.agent == 'antigravity'
+    partial = truncated or screen.get('limited') is True
+    if partial and not agy:
         return ()
     tail = screen.get('tail')
     if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
             or match_screen(endpoint.agent, tail, waiting=True)):
         return ()
-    agy = endpoint.agent == 'antigravity'
     empty_drafts = ('',) if require_empty or agy else ('', None)
-    if agy and 'draft' not in screen:
+    if agy and (partial or 'draft' not in screen):
         if (screen.get('incarnationId', endpoint.incarnation) != endpoint.incarnation
                 or composer_frame(screen).state != 'empty'):
             return ()

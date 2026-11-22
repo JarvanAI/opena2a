@@ -77,6 +77,33 @@ class ReadyScreenTests(unittest.TestCase):
                     self.assertEqual(ready_screen(reader, endpoint, require_empty=require_empty),
                                      tuple(screen['tail']) if ready else ())
 
+    def test_agy_requires_a_complete_empty_composer_on_a_limited_screen(self):
+        from opena2a.daemon.delivery import ready_screen
+        from test_agy_switch import composer_screen
+
+        endpoint = SimpleNamespace(handle='term_fixture', incarnation='fixture-inc', agent='antigravity')
+        reader = Mock()
+        for prompt, updates, clip_top, ready in (
+            ('>', {}, False, True),
+            ('>', {'truncated': False}, False, True),
+            ('>', {'limited': False}, False, True),
+            ('> fixture draft', {}, False, False),
+            ('> fixture draft', {'draft': ''}, False, False),
+            ('>', {'draft': ''}, True, False),
+            ('>', {'incarnationId': 'other-inc'}, False, False),
+        ):
+            with self.subTest(prompt=prompt, updates=updates, clip_top=clip_top):
+                prefix = () if clip_top else ('fixture output',) * 76
+                screen = composer_screen(endpoint, prompt, prefix=prefix,
+                                         **({'incarnationId': endpoint.incarnation} | updates))
+                if clip_top:
+                    screen['tail'].pop(0)
+                    screen['tailRows'].pop(0)
+                reader.query.return_value = {'terminal': screen}
+                for require_empty in (True, False):
+                    self.assertEqual(ready_screen(reader, endpoint, require_empty=require_empty),
+                                     tuple(screen['tail']) if ready else ())
+
     def test_codex_and_claude_keep_their_draft_requirements(self):
         from opena2a.daemon.delivery import ready_screen
 
@@ -92,6 +119,21 @@ class ReadyScreenTests(unittest.TestCase):
                     reader.query.return_value = {'terminal': screen}
                     self.assertEqual(ready_screen(reader, endpoint, require_empty=True), (prompt,) if strict else ())
                     self.assertEqual(ready_screen(reader, endpoint), (prompt,) if relaxed else ())
+
+    def test_codex_and_claude_reject_truncated_or_limited_screens(self):
+        from opena2a.daemon.delivery import ready_screen
+
+        reader = Mock()
+        for agent, prompt in (('codex', '› Ask Codex'), ('claude', '❯')):
+            endpoint = SimpleNamespace(handle='term_fixture', agent=agent)
+            for truncated, limited in ((True, True), (True, False), (False, True)):
+                with self.subTest(agent=agent, truncated=truncated, limited=limited):
+                    reader.query.return_value = {'terminal': dict(
+                        handle=endpoint.handle, source='screen', status='running',
+                        truncated=truncated, limited=limited, tail=[prompt], draft='',
+                    )}
+                    self.assertEqual(ready_screen(reader, endpoint, require_empty=True), ())
+                    self.assertEqual(ready_screen(reader, endpoint), ())
 
 
 class DeliveryTests(unittest.TestCase):

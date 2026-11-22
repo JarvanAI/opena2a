@@ -724,18 +724,22 @@ def observe_runtime(registry_config, *, runner=run_command, now=None, cursor=Non
                     session = replace(session, tab_key=tab_keys.get(endpoint.handle))
                 sessions.append(session)
         for endpoint in endpoints.values():
-            if endpoint.handle in dispatch_endpoints and endpoint.handle not in endpoint_owners:
+            owner = endpoint_owners.get(endpoint.handle)
+            if endpoint.handle in dispatch_endpoints and owner is None:
                 continue
-            if endpoint.agent is None:
+            registered = owner is not None and registry_config.directory is not None
+            identified = endpoint.agent is not None
+            if not identified and not registered:
                 continue
-            if endpoint.home is None:
+            if identified and endpoint.home is None:
                 codes.add('account_home_unknown')
             sessions.append(Session(
                 reader.key('terminal', endpoint.handle, endpoint.incarnation), endpoint.agent,
-                owner=endpoint_owners.get(endpoint.handle), home=endpoint.home, pools=endpoint.pools,
+                owner=owner, home=endpoint.home, pools=endpoint.pools,
                 scope=reader.key('runtime'), live=endpoint.connected, waiting=endpoint.waiting,
                 last_progress_at=endpoint.last_output_at,
-                expected=endpoint.handle in endpoint_owners and registry_config.directory is not None,
+                # An agent-less pane can drop out of this view during a Registry outage.
+                expected=registered and identified,
                 state=states.get(endpoint.handle),
                 tab_key=tab_keys.get(endpoint.handle),
                 session_ref={'terminal_handle': endpoint.handle},

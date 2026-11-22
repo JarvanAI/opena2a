@@ -429,6 +429,62 @@ class BackupBoundaries(unittest.TestCase):
             poll(rows=(fresh,), at=next_day)
             self.assertEqual(open_codes(), set())
 
+    def test_poll_matches_launched_backup_predecessor_from_observed_runtime(self):
+        from opena2a.daemon.events import DetectionRules, detect_events
+        from opena2a.daemon.orca import observe_runtime, recipients_for
+        from opena2a.daemon.service import DaemonConfig
+        from opena2a.ops.rootorc_handoff import poll_backups
+        from opena2a.quota.collect import ActiveAccount
+        from opena2a.quota.forecast import load_quota_rules
+        from test_daemon_orca import SyntheticRuntime
+
+        runtime = SyntheticRuntime()
+        runtime.workers = []
+        predecessor = runtime.terminals[0]
+        directory = runtime.directory()
+        identity = directory['agents'][0]['key']
+        cfg = RegistryConfig({'fixture': True}, 'local', 'runtime-test', b'x' * 32)
+        spec = {'runtime': cfg.runtime_id, 'registry': identity, 'handle': predecessor['handle'],
+                'account': CLAUDE.id, 'incarnation': predecessor['incarnationId']}
+        for agent, phase in (('codex', 'launched'), (None, 'handoff_ready')):
+            with (self.subTest(agent=agent),
+                  patch('opena2a.daemon.orca.resolve_orca', return_value='/test/orca-ide'),
+                  patch('opena2a.daemon.orca.read_directory', return_value=directory),
+                  patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[CLAUDE]),
+                  patch('opena2a.ops.rootorc_handoff.RootorcHost') as construct):
+                predecessor['agentIdentity'] = agent
+                snapshot = observe_runtime(cfg, runner=runtime, now=NOW)
+                source = [s for s in snapshot.sessions if s.session_ref.get('terminal_handle') == spec['handle']]
+                self.assertEqual(len(source), 1)
+                self.assertEqual(source[0].agent, agent)
+                recipient = next(r for r in snapshot.recipients if r.mailbox == 'run:run-1')
+                self.assertEqual(source[0].owner, recipient.key)
+
+                root = self.root / str(agent)
+                store = OperationPlans(root / 'rootorc-backup', clock=lambda: NOW)
+                plan = store.create(spec)
+                host = construct.return_value
+                host.config = DaemonConfig()
+                host.operator.return_value = (tuple(identity), 'term_operator', 'inc', (3, 4))
+                host.ready_backup.return_value = SimpleNamespace(incarnation='inc-backup')
+                store.authorize(plan, host, pid=3)
+                with store.locked(plan) as record:
+                    record.update(phase='launched', replacement='term_backup', launch_incarnation='inc-backup',
+                                  route={'agent': 'antigravity'})
+                    store.save(record)
+                poll_backups(self.conn, root=root, snapshot=snapshot, rows=[FIVE_HOURS],
+                             quota_rules=load_quota_rules(), now=NOW, runner=Mock())
+                result = store.read(plan)
+                self.assertEqual(result['phase'], phase)
+                self.assertEqual(result.get('backup_incarnation'), 'inc-backup' if agent is None else None)
+                events = detect_events(self.conn, snapshot, (), now=NOW, rules=DetectionRules())
+                self.assertEqual([event.code for event in events], ['rootorc_backup_ready'] if agent is None else [])
+                if agent is None:
+                    self.assertEqual(recipients_for(events[0], snapshot, active_accounts={}), (recipient,))
+                    account_event = SimpleNamespace(scope='account', agent='claude', account=CLAUDE.id, pool='default')
+                    active = {'claude': ActiveAccount(CLAUDE.id, NOW, 'known')}
+                    self.assertEqual(recipients_for(account_event, snapshot, active_accounts=active), ())
+
     def test_backup_status_reads_only_approved_receipt_review_and_open_scoped_codes(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -539,8 +595,7 @@ class BackupBoundaries(unittest.TestCase):
         )]}
 
         def screen(prompt):
-            return {'terminal': composer_screen(endpoint, prompt, prefix=('Press esc to dismiss',),
-                                                truncated=False, limited=False)}
+            return {'terminal': composer_screen(endpoint, prompt, prefix=('fixture output',) * 76)}
 
         empty, draft = screen('>'), screen('> fixture draft')
         runs = {'runs': [], 'nextCursor': None}

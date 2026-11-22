@@ -339,6 +339,50 @@ class ObservationTests(unittest.TestCase):
         runtime.partial = True
         self.assertEqual(self.observe(runtime).activity, 'unknown')
 
+    def test_agentless_terminals_require_registry_ownership_to_emit_a_session(self):
+        runtime = SyntheticRuntime()
+        runtime.terminals = [terminal(label, None, None) for label in ('owner-1', 'owner-2', 'shell')]
+        runtime.workers = []
+        directory = runtime.directory()
+        directory['agents'] = directory['agents'][:1]
+        with patch.object(runtime, 'directory', return_value=directory):
+            snapshot = self.observe(runtime)
+        self.assertTrue(snapshot.complete)
+        self.assertTrue(snapshot.routing_ready)
+        self.assertEqual(snapshot.activity, 'inactive')
+        self.assertEqual(snapshot.codes, ())
+        self.assertEqual(len(snapshot.sessions), 1)
+        session, = snapshot.sessions
+        recipient, = snapshot.recipients
+        self.assertEqual(session.session_ref, {'terminal_handle': 'term_owner-1'})
+        self.assertEqual(session.owner, recipient.key)
+        self.assertIsNone(session.agent)
+        self.assertFalse(session.dispatched)
+
+        static = self.observe(runtime, static=(('first-rootorc', 'run:run-1'),))
+        self.assertTrue(static.routing_ready)
+        self.assertEqual(static.sessions, ())
+        self.assertEqual(static.activity, 'inactive')
+
+    def test_registry_outage_does_not_report_agentless_coordinator_missing(self):
+        from contextlib import closing
+
+        from opena2a.daemon.events import DetectionRules, detect_events
+        from opena2a.store import open_db
+
+        runtime = SyntheticRuntime()
+        runtime.terminals[0]['agentIdentity'] = None
+        runtime.workers = []
+        observed = self.observe(runtime)
+        with patch.object(runtime, 'directory', return_value=None):
+            unavailable = self.observe(runtime)
+        self.assertTrue(unavailable.complete)
+        self.assertIn('registry_unavailable', unavailable.codes)
+        with TemporaryDirectory() as root, closing(open_db(Path(root) / 'fixture.sqlite')) as conn:
+            for snapshot, now in ((observed, NOW), (unavailable, '2026-09-09T12:01:00Z'),
+                                  (unavailable, '2026-09-09T12:02:00Z')):
+                self.assertEqual(detect_events(conn, snapshot, (), now=now, rules=DetectionRules()), [])
+
     def test_account_fanout_uses_verified_p2_active_identity(self):
         from opena2a.daemon.orca import recipients_for
         runtime = SyntheticRuntime()

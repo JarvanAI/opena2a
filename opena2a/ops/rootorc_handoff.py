@@ -753,8 +753,9 @@ def _poll_backup_plans(conn, store, records, snapshot, rows, quota_rules, now, r
     for record in active:
         spec, plan_id = record['spec'], record['id']
         owner = _key(configured.secret, 'recipient', *spec['registry'])
-        session = next((item for item in snapshot.sessions if item.owner == owner and item.agent == 'claude'
-                        and item.session_ref.get('terminal_handle') == spec['handle']), None)
+        session = next((item for item in snapshot.sessions if item.owner == owner
+                        and item.session_ref.get('terminal_handle') == spec['handle']
+                        and item.agent in ('claude', None)), None)
         if session is None:
             _backup_event(conn, snapshot, _source_key(configured.secret, spec), spec['handle'], READY, '', now, False)
             continue
