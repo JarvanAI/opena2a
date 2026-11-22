@@ -32,18 +32,17 @@ from ..quota.forecast import load_quota_rules
 from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, run_command
 from ..store import StoreError, open_db, open_db_readonly
 from ..timeutil import format_utc
-from .agy_draft_input import clean_draft, draft_cli, draft_fits, send_draft
+from .agy_draft_input import (
+    FOLDED_PASTE, ComposerFrame, clean_draft, composer_frame, draft_cli, draft_fits, send_draft,
+)
 from .agy_switch import Census, Pane, ProxyCheck, SwitchError, agyw_home, conversation_arg, restore_argv
 from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
 
-_FOLDED_PASTE = re.compile(r'\[Pasted text #\d+ \+(\d+) lines?\]')
 _AGY_VERSIONS = ('1.5.13', '1.5.14')
 _ORCA_VERSION = '1.4.263'
 _COMPOSER_VERSIONS = tuple((version, _ORCA_VERSION) for version in _AGY_VERSIONS)
-_AGY_RULE = re.compile(r'─+')
-_MENU_NAVIGATION = ('↑/↓', '←/→')
 _AGY_DISCLOSURE = re.compile(r'^▸\s+(?:Thought\b|.*\s+\(ctrl\+o to expand\)$)')
 _PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
                              r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
@@ -215,12 +214,6 @@ def default_home():
     return Path(getpwuid(os.getuid()).pw_dir).resolve()
 
 
-class ComposerFrame(NamedTuple):
-    state: str
-    draft: str | None = None
-    top: int | None = None
-
-
 class InputProbe(NamedTuple):
     state: str
     draft: str | None
@@ -264,59 +257,10 @@ def _screen_bound(screen, pane):
 
 
 def composer_state(screen, pane, versions):
-    unknown = ComposerFrame('input_unknown')
     if (versions not in _COMPOSER_VERSIONS
             or screen.get('source') != 'screen' or not _screen_bound(screen, pane)):
-        return unknown
-    lines, rows = screen.get('tail'), screen.get('tailRows')
-    if (not isinstance(lines, list) or not 4 <= len(lines) <= 80
-            or any(not isinstance(line, str) for line in lines)
-            or not isinstance(rows, list) or len(rows) != len(lines)):
-        return unknown
-    rules = [i for i, line in enumerate(lines) if _AGY_RULE.fullmatch(line)]
-    if len(rules) < 2:
-        return unknown
-    top, bottom = rules[-2:]
-    width = len(lines[bottom])
-    if bottom <= top + 1 or len(lines[top]) != width:
-        return unknown
-    for row in rows[top:bottom + 1]:
-        if (not isinstance(row, dict) or type(row.get('wrapped')) is not bool
-                or type(row.get('trailingSpaces')) is not int or not 0 <= row['trailingSpaces'] <= width):
-            return unknown
-    if (rows[top]['wrapped'] or rows[top + 1]['wrapped'] or rows[bottom]['wrapped']
-            or rows[top]['trailingSpaces'] or rows[bottom]['trailingSpaces']):
-        return unknown
-
-    fragments = []
-    for i in range(top + 1, bottom):
-        line = lines[i] + ' ' * rows[i]['trailingSpaces']
-        prefix = '> ' if i == top + 1 else '  '
-        if i == top + 1 and line == '>':
-            fragments.append('')
-            continue
-        if not line.startswith(prefix):
-            return unknown
-        # Orca copies xterm's isWrapped onto the continuation row.
-        if fragments and not rows[i]['wrapped']:
-            fragments.append('\n')
-        fragments.append(line[len(prefix):])
-
-    suffix = lines[bottom + 1:]
-    if not suffix:
-        return unknown
-    draft = ''.join(fragments)
-    if 'draft' in screen and screen['draft'] != draft:
-        return unknown
-    if len(suffix) != 1 or not suffix[0].startswith('? '):
-        menu_controls = any(marker in line for line in suffix for marker in _MENU_NAVIGATION)
-        if suffix[0].startswith('? ') and not menu_controls:
-            return unknown  # Historical frame followed by unrelated output.
-        readable = menu_controls and not _FOLDED_PASTE.search(draft)
-        return ComposerFrame('menu_open', draft if readable else None, top)
-    if _FOLDED_PASTE.search(draft):
-        return ComposerFrame('folded_paste', draft, top)
-    return ComposerFrame('draft' if draft else 'empty', draft, top)
+        return ComposerFrame('input_unknown')
+    return composer_frame(screen)
 
 
 def _proxy_activity(screen, top):
@@ -823,7 +767,7 @@ class LocalHost:
             return InputProbe('waiting_idle', None, 'output_unavailable')
         # An expected folded paste is accepted only for the current composer
         # and with the same line count as the bracketed paste.
-        fold = _FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
+        fold = FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
         matching_fold = (restored and fold and expected is not None and '\n' in expected
                          and int(fold[1]) in (expected.count('\n'), expected.count('\n') + 1))
         if expected is not None and draft != expected and not matching_fold:

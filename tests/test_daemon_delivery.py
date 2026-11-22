@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from uuid import UUID, uuid4
 from unittest.mock import Mock, patch
@@ -49,6 +50,48 @@ class Transport:
     def notify_human(self, event, now, *, conn):
         self.calls.append(('human', event.id, now))
         return self.human
+
+
+class ReadyScreenTests(unittest.TestCase):
+    def test_agy_infers_empty_draft_from_the_current_composer(self):
+        from opena2a.daemon.delivery import ready_screen
+        from test_agy_switch import composer_screen
+
+        endpoint = SimpleNamespace(handle='term_fixture', incarnation='fixture-inc', agent='antigravity')
+        reader = Mock()
+        banner = ('│ Introducing the new model │', 'Press esc to dismiss')
+        for body, updates, ready in (
+            (('>',), {}, True),
+            (('›',), {}, True),
+            (('> fixture draft',), {}, False),
+            (('>', '  fixture draft'), {}, False),
+            (('>',), {'tailRows': None}, False),
+            (('>',), {'draft': None}, False),
+        ):
+            with self.subTest(body=body, updates=updates):
+                # A historical bare prompt above the banner gives no evidence about the current draft.
+                screen = composer_screen(endpoint, *body, prefix=('>', *banner),
+                                         truncated=False, limited=False, **updates)
+                reader.query.return_value = {'terminal': screen}
+                for require_empty in (True, False):
+                    self.assertEqual(ready_screen(reader, endpoint, require_empty=require_empty),
+                                     tuple(screen['tail']) if ready else ())
+
+    def test_codex_and_claude_keep_their_draft_requirements(self):
+        from opena2a.daemon.delivery import ready_screen
+
+        reader = Mock()
+        for agent, prompt in (('codex', '› Ask Codex'), ('claude', '❯')):
+            endpoint = SimpleNamespace(handle='term_fixture', agent=agent)
+            for draft, strict, relaxed in (({}, False, False), ({'draft': ''}, True, True),
+                                          ({'draft': None}, False, True),
+                                          ({'draft': 'fixture draft'}, False, False)):
+                with self.subTest(agent=agent, draft=draft):
+                    screen = dict(handle=endpoint.handle, source='screen', status='running',
+                                  truncated=False, tail=[prompt], **draft)
+                    reader.query.return_value = {'terminal': screen}
+                    self.assertEqual(ready_screen(reader, endpoint, require_empty=True), (prompt,) if strict else ())
+                    self.assertEqual(ready_screen(reader, endpoint), (prompt,) if relaxed else ())
 
 
 class DeliveryTests(unittest.TestCase):

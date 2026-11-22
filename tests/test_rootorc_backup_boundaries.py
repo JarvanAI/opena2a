@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from opena2a.catalog.inventory import collect
 from opena2a.daemon.orca import RegistryConfig, RuntimeReader
@@ -516,6 +516,52 @@ class BackupBoundaries(unittest.TestCase):
             self.assertEqual(invoke('--confirm', planned['plan_id'])[1]['code'], 'approval_revoked')
             self.assertNotEqual(invoke('--terminal', 'term_source')[1]['plan_id'], planned['plan_id'])
             host.launch_backup.assert_not_called()
+
+    def test_wake_backup_rechecks_agy_composer_before_requesting_submission(self):
+        from opena2a.ops.rootorc_handoff import RootorcHost
+        from test_agy_switch import composer_screen
+
+        host = object.__new__(RootorcHost)
+        host.reader = Mock()
+        host.registry_identity = Mock(return_value=None)
+        reader = host.reader.return_value
+        reader.capabilities = {'terminal.prompt-delivery.v1'}
+        endpoint = SimpleNamespace(handle='term_backup', incarnation='fixture-inc', path=str(self.root),
+                                   workspace='fixture-worktree', agent='antigravity', waiting=False,
+                                   last_output_at=NOW)
+        row = {'tabId': 'fixture-tab', 'leafId': 'fixture-leaf'}
+        host._backup_endpoint = Mock(return_value=(row, endpoint))
+        host._backup_process = Mock()
+        record = {'spec': {'runtime': 'fixture-runtime'}, 'route': {'agent': 'antigravity'},
+                  'id': '0' * 32, 'backup_incarnation': endpoint.incarnation}
+        agent_view = {'truncated': False, 'agents': [dict(
+            kind='terminal', worktreeId=endpoint.workspace, paneKey='fixture-tab:fixture-leaf', state='done',
+        )]}
+
+        def screen(prompt):
+            return {'terminal': composer_screen(endpoint, prompt, prefix=('Press esc to dismiss',),
+                                                truncated=False, limited=False)}
+
+        empty, draft = screen('>'), screen('> fixture draft')
+        runs = {'runs': [], 'nextCursor': None}
+        receipt = {'send': {'accepted': True, 'prompt': {
+            'provider': 'native', 'processIncarnation': endpoint.incarnation,
+        }}}
+        approve = Mock()
+        reader.query.side_effect = [agent_view, empty, runs, agent_view, draft]
+        with self.assertRaisesRegex(PlanError, 'backup_prompt_unready'):
+            host.wake_backup(record, approve=approve)
+        approve.assert_not_called()
+        self.assertEqual(reader.query.call_count, 5)
+        self.assertEqual(reader.query.call_args_list[-1],
+                         call('terminal', 'read', '--terminal', endpoint.handle, '--screen', '--limit', '80'))
+
+        reader.query.side_effect = [agent_view, empty, runs, agent_view, empty, receipt]
+        self.assertEqual(host.wake_backup(record, approve=approve), 'submitted')
+        approve.assert_called_once_with()
+        send = reader.query.call_args.args
+        self.assertEqual(send[:4], ('terminal', 'send', '--terminal', endpoint.handle))
+        self.assertEqual(send[6:10], ('--enter', '--wait-submit', '1', '--retry-request'))
 
     def test_prepare_and_verify_use_current_registry_worktree_and_no_restart_args(self):
         from opena2a.ops.operation_plan import PlanError

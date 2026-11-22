@@ -17,6 +17,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
+from ..ops.agy_draft_input import AGY_PROMPTS, composer_frame
 from ..paths import read_secret
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
@@ -38,7 +39,7 @@ _SENDER_STATES = ('orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejec
 _MAIL_STATES = ('accepted', 'unknown', 'unreachable', *_SENDER_STATES)
 _NUDGE_STATES = ('accepted', 'unknown', 'unsafe', 'unreachable', 'unsupported')
 _READY_PROMPTS = {'codex': {'›', '› Ask Codex', '› Explain this codebase'},
-                  'claude': {'❯'}, 'antigravity': {'›'}}
+                  'claude': {'❯'}, 'antigravity': AGY_PROMPTS}
 _STAGES = ('alert', 'escalation', 'resolution')
 FEISHU_FAILED = 'human_channel_feishu_failed'
 _FEISHU_RECIPIENT = 'human:feishu'
@@ -531,15 +532,22 @@ def ready_screen(reader, endpoint, *, require_empty=False):
     """Return the checked screen lines for a ready prompt and empty draft."""
     screen = _object(reader.query('terminal', 'read', '--terminal', endpoint.handle,
                                   '--screen', '--limit', '80').get('terminal'))
-    draft = ('',) if require_empty else ('', None)
     if (screen.get('handle') != endpoint.handle or screen.get('source') != 'screen'
             or screen.get('status') != 'running' or screen.get('truncated') is not False
-            or screen.get('limited') is True or 'draft' not in screen or screen['draft'] not in draft):
+            or screen.get('limited') is True):
         return ()
     tail = screen.get('tail')
     if (not isinstance(tail, list) or len(tail) > 80 or any(not isinstance(line, str) for line in tail)
-            or match_screen(endpoint.agent, tail, waiting=True)
-            or not any(line.strip() in _READY_PROMPTS.get(endpoint.agent, ()) for line in tail[-8:])):
+            or match_screen(endpoint.agent, tail, waiting=True)):
+        return ()
+    agy = endpoint.agent == 'antigravity'
+    empty_drafts = ('',) if require_empty or agy else ('', None)
+    if agy and 'draft' not in screen:
+        if (screen.get('incarnationId', endpoint.incarnation) != endpoint.incarnation
+                or composer_frame(screen).state != 'empty'):
+            return ()
+    elif ('draft' not in screen or screen['draft'] not in empty_drafts
+          or not any(line.strip() in _READY_PROMPTS.get(endpoint.agent, ()) for line in tail[-8:])):
         return ()
     return tuple(tail)
 
