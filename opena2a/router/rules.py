@@ -11,7 +11,7 @@ import tomllib
 from typing import NamedTuple
 
 from ..catalog.build import MappingError, load_mapping
-from ..catalog.inventory import AGENTS
+from ..catalog.inventory import AGENTS, EFFORTS, EFFORT_ORDER
 from ..paths import config_dir
 from ..quota.accounts import Account, is_account_id
 from ..quota.model import PERIODS, POOLS
@@ -21,7 +21,7 @@ RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
 ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
 _RULE_IDS = frozenset({
-    'R-rootorc-claude', 'R-daily-medium', 'R-super-pool', 'R-specialty',
+    'R-daily-medium', 'R-super-pool', 'R-specialty',
     'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-subscription-expiry',
     'R-account-paused', 'R-pool-capacity', 'R-quota-posture',
     'R-active-account', 'R-catalog-availability', 'R-pareto-knee', 'R-launch',
@@ -52,6 +52,27 @@ class RuleMetadata:
     premise: str = field(repr=False)
     expires: date | None
     advice_ids: tuple[str, ...]
+    confirm_with_human: bool = False
+
+
+@dataclass(frozen=True)
+class ModelPolicy:
+    models: tuple[ModelSelector, ...]
+    defaults: tuple[ModelSelector, ...]
+    excluded: tuple[ModelSelector, ...]
+
+
+@dataclass(frozen=True)
+class RootorcChoice:
+    selector: ModelSelector
+    pool: str
+    plan: str | None
+
+    def matches(self, combo: tuple[str, str, str | None], pool: str) -> bool:
+        return self.pool == pool and self.selector.matches(combo)
+
+    def accepts_plan(self, account: Account) -> bool:
+        return self.plan is None or (account.plan or '').lower() == self.plan
 
 
 @dataclass(frozen=True)
@@ -84,6 +105,13 @@ class RouteRules:
     push_at_least: float
     push_reset_minutes: int
     push_min_credits: int
+    rootorc_policy: ModelPolicy
+    worker_policy: ModelPolicy
+    task_efforts: dict[str, str]
+    task_defaults: dict[str, tuple[ModelSelector, ...]]
+    task_descriptions: dict[str, str]
+    plan_exclusions: dict[tuple[str, str, str | None], tuple[ModelSelector, ...]]
+    rootorc_chain: tuple[RootorcChoice, ...]
 
     @property
     def task_kinds(self) -> frozenset[str]:
@@ -92,6 +120,31 @@ class RouteRules:
     def expected_periods(self, account: Account, pool: str) -> tuple[str, ...]:
         plan = (account.plan or '').lower()
         return self.windows.get((account.agent, plan, pool), self.windows.get((account.agent, '*', pool), ()))
+
+    def excluded_for_plan(self, agent: str, plan: str, task: str | None) -> tuple[ModelSelector, ...]:
+        return self.plan_exclusions.get((agent, plan, task), self.plan_exclusions.get((agent, '*', task), ()))
+
+    @property
+    def rootorc_rule(self) -> str:
+        return 'R-rootorc-chain' if self.rootorc_chain else 'R-rootorc-claude'
+
+    def rootorc_rows(self, models):
+        """Yield the highest inventoried effort for each ordered chain entry."""
+        for choice in self.rootorc_chain:
+            candidates = (
+                row for row in models
+                if choice.matches((row['agent'], row['model'], row['effort']), row['pool'])
+            )
+            model = max(candidates, key=lambda row: EFFORT_ORDER.get(row['effort'], -1), default=None)
+            if model is not None:
+                yield choice, model
+
+    def preferred_combos(self, role: str, task: str) -> tuple[ModelSelector, ...]:
+        if role == 'rootorc':
+            return self.rootorc_policy.defaults
+        if role == 'worker':
+            return self.worker_policy.defaults
+        return self.task_defaults.get(task, ())
 
 
 def _read(path: Path, *, optional: bool = False) -> dict:
@@ -124,9 +177,10 @@ def load_advice_ids(path: Path | None = None) -> frozenset[str]:
     return frozenset(ids)
 
 
-def _section(data: dict, name: str, fields: str) -> dict:
+def _section(data: dict, name: str, fields: str, optional: str = '') -> dict:
     values = data.get(name)
-    if not isinstance(values, dict) or set(values) != set(fields.split()):
+    required = set(fields.split())
+    if not isinstance(values, dict) or required - values.keys() or values.keys() - (required | set(optional.split())):
         raise RouteRulesError('field')
     return values
 
@@ -175,22 +229,88 @@ def _selectors(value: object, combos: set, *, precise: bool = False) -> tuple[Mo
     return tuple(selectors)
 
 
+def _matching_combos(combos: set, selectors: tuple[ModelSelector, ...]) -> set:
+    return {combo for combo in combos if any(selector.matches(combo) for selector in selectors)}
+
+
+def _model_policy(section: dict, combos: set, legacy: set, blocked: set) -> ModelPolicy:
+    models = _selectors(section.get('models', []), combos)
+    excluded = _selectors(section.get('exclude_models', []), combos)
+    banned = _matching_combos(combos, excluded) | blocked
+    allowed = _matching_combos(combos, models) if 'models' in section else legacy
+    if 'models' in section and (not allowed or allowed & banned):
+        raise RouteRulesError('combination')
+    defaults = _selectors(section.get('defaults', []), allowed - banned, precise=True)
+    return ModelPolicy(models, defaults, excluded)
+
+
+def _rootorc_chain(value: object, mapping: list[dict], blocked: set) -> tuple[RootorcChoice, ...]:
+    if not isinstance(value, list) or not value:
+        raise RouteRulesError('field')
+    chain = []
+    seen = set()
+    for entry in value:
+        fields = _section({'entry': entry}, 'entry', 'model pool', 'plan')
+        pool, plan = fields['pool'], fields.get('plan')
+        if pool not in POOLS or ('plan' in fields and (not isinstance(plan, str) or not _TASK_KIND.fullmatch(plan))):
+            raise RouteRulesError('field')
+        combos = {
+            (row['agent'], row['model'], row.get('effort')) for row in mapping
+            if row['pool'] == pool and row['agent'] in ('claude', 'antigravity', 'codex')
+        }
+        selector, = _selectors([fields['model']], combos - blocked)
+        if selector[:2] in seen:
+            raise RouteRulesError('combination')
+        chain.append(RootorcChoice(selector, pool, plan))
+        seen.add(selector[:2])
+    return tuple(chain)
+
+
+def _task_fields(value: object, tasks: frozenset[str]) -> dict:
+    if not isinstance(value, dict) or value.keys() - tasks:
+        raise RouteRulesError('field')
+    return value
+
+
+def _plan_exclusions(value: object, combos: set, super_tasks: frozenset[str], super_combos: set) -> dict:
+    if not isinstance(value, dict) or value.keys() - set(AGENTS):
+        raise RouteRulesError('field')
+    result = {}
+    for agent, plans in value.items():
+        if not isinstance(plans, dict):
+            raise RouteRulesError('field')
+        agent_combos = {combo for combo in combos if combo[0] == agent}
+        for plan in plans:
+            if plan != '*' and not _TASK_KIND.fullmatch(plan):
+                raise RouteRulesError('field')
+            fields = _section(plans, plan, '', 'exclude_models task_exclude_models')
+            if 'exclude_models' in fields:
+                result[agent, plan, None] = _selectors(fields['exclude_models'], agent_combos)
+            for task, selectors in _task_fields(fields.get('task_exclude_models', {}), super_tasks).items():
+                result[agent, plan, task] = _selectors(selectors, agent_combos & super_combos)
+    return result
+
+
 def _metadata(value: object, version: int) -> dict[str, RuleMetadata]:
-    if not isinstance(value, dict) or set(value) != _RULE_IDS:
+    required = {'R-rootorc-claude'} if version <= 5 else {'R-rootorc-chain', 'R-plan-exclusions'}
+    if not isinstance(value, dict) or set(value) != _RULE_IDS | required:
         raise RouteRulesError('rule_reference')
     result = {}
     references = set()
     for rule_id, entry in value.items():
-        if not isinstance(entry, dict) or entry.keys() - {'basis', 'premise', 'expires', 'advice_ids'}:
+        if not isinstance(entry, dict) or entry.keys() - {'basis', 'premise', 'expires', 'advice_ids', 'confirm_with_human'}:
             raise RouteRulesError('field')
         basis, premise, expires = entry.get('basis'), entry.get('premise'), entry.get('expires')
+        confirm = entry.get('confirm_with_human', False)
+        if type(confirm) is not bool:
+            raise RouteRulesError('field')
         if not all(isinstance(text, str) and text.strip() for text in (basis, premise)):
             raise RouteRulesError('field')
         if expires is not None and (not isinstance(expires, date) or isinstance(expires, datetime)):
             raise RouteRulesError('field')
         advice_ids = _strings(entry.get('advice_ids', []), 'advice_reference')
         references.update(advice_ids)
-        result[rule_id] = RuleMetadata(version, basis, premise, expires, advice_ids)
+        result[rule_id] = RuleMetadata(version, basis, premise, expires, advice_ids, confirm)
     if references and references - load_advice_ids():
         raise RouteRulesError('advice_reference')
     return result
@@ -215,16 +335,21 @@ def _windows(value: object) -> dict[tuple[str, str, str], tuple[str, ...]]:
 
 def load_route_rules(path: Path | None = None) -> RouteRules:
     data = _read(RULES_PATH if path is None else Path(path))
-    if set(data) != {
+    required = {
         'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
-    }:
+    }
+    if required - data.keys() or data.keys() - (required | {'tasks', 'plans'}):
         raise RouteRulesError('field')
     version = _positive(data['version'])
     metadata = _metadata(data['rules'], version)
-    rootorc = _section(data, 'rootorc', 'agents')
-    daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models')
-    frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models')
-    worker = _section(data, 'worker', 'agents tiers weak_models cursor_models')
+    legacy_rootorc = version <= 5
+    if legacy_rootorc:
+        rootorc = _section(data, 'rootorc', 'agents', 'models defaults exclude_models')
+    else:
+        rootorc = _section(data, 'rootorc', 'chain')
+    daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models', 'task_efforts')
+    frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models', 'task_defaults')
+    worker = _section(data, 'worker', 'agents tiers cursor_models', 'weak_models models defaults exclude_models')
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days')
     capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points max_open_outcome_hours')
@@ -233,13 +358,59 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     if daily_tasks & super_tasks:
         raise RouteRulesError('task_kind')
     try:
-        combos = {(row['agent'], row['model'], row.get('effort')) for row in load_mapping(_DATA_PATH / 'aa-map.toml')}
+        mapping = load_mapping(_DATA_PATH / 'aa-map.toml')
     except MappingError:
         raise RouteRulesError('combination') from None
+    combos = {(row['agent'], row['model'], row.get('effort')) for row in mapping}
     daily_models = _selectors(daily['models'], combos)
     super_models = _selectors(frontier['models'], combos)
-    daily_combos = {combo for combo in combos if any(item.matches(combo) for item in daily_models)}
-    super_combos = {combo for combo in combos if any(item.matches(combo) for item in super_models)}
+    daily_combos = _matching_combos(combos, daily_models)
+    super_combos = _matching_combos(combos, super_models)
+    blocked_models = _selectors(blocked['models'], combos)
+    globally_blocked = _matching_combos(combos, blocked_models)
+    daily_blocked = _selectors(daily['exclude_models'], combos)
+    daily_allowed = daily_combos - globally_blocked - _matching_combos(combos, daily_blocked)
+    specialty_models = _selectors(frontier['specialty_models'], super_combos)
+    super_allowed = super_combos - globally_blocked - _matching_combos(super_combos, specialty_models)
+
+    if legacy_rootorc:
+        rootorc_chain = ()
+        rootorc_agents = _enum(rootorc['agents'], ('claude',))
+        rootorc_combos = {combo for combo in combos if combo[0] in rootorc_agents}
+        rootorc_policy = _model_policy(rootorc, rootorc_combos, rootorc_combos, globally_blocked)
+    else:
+        rootorc_chain = _rootorc_chain(rootorc['chain'], mapping, globally_blocked)
+        selectors = tuple(choice.selector for choice in rootorc_chain)
+        rootorc_agents = tuple(dict.fromkeys(selector.agent for selector in selectors))
+        rootorc_policy = ModelPolicy(selectors, selectors, ())
+    worker_agents = _enum(worker['agents'], AGENTS)
+    worker_combos = {combo for combo in combos if combo[0] in worker_agents}
+    if not (worker.keys() & {'models', 'weak_models'}):
+        raise RouteRulesError('field')
+    weak_models = _selectors(worker.get('weak_models', []), combos)
+    if 'models' in worker and weak_models:
+        raise RouteRulesError('combination')
+    implicit_worker = {combo for combo in worker_combos if combo[0] in ('grok', 'cursor')}
+    implicit_worker |= _matching_combos(worker_combos, weak_models)
+
+    task_efforts = _task_fields(daily.get('task_efforts', {}), daily_tasks)
+    for effort in task_efforts.values():
+        if effort not in EFFORTS:
+            raise RouteRulesError('field')
+        if not any(combo[2] == effort for combo in daily_allowed):
+            raise RouteRulesError('combination')
+    task_defaults = {
+        task: _selectors(selectors, super_allowed, precise=True)
+        for task, selectors in _task_fields(frontier.get('task_defaults', {}), super_tasks).items()
+    }
+    if any(not selectors for selectors in task_defaults.values()):
+        raise RouteRulesError('combination')
+    all_tasks = daily_tasks | super_tasks
+    descriptions = _task_fields(data.get('tasks', {}), all_tasks)
+    if 'tasks' in data and (descriptions.keys() != all_tasks or any(
+        not isinstance(text, str) or not text.strip() or not text.isprintable() for text in descriptions.values()
+    )):
+        raise RouteRulesError('field')
     save_below = _positive(posture['save_below'], integer=False)
     push_at_least = _positive(posture['push_at_least'], integer=False)
     if push_at_least < save_below:
@@ -250,23 +421,23 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     return RouteRules(
         version=version,
         metadata=metadata,
-        rootorc_agents=_enum(rootorc['agents'], ('claude',)),
+        rootorc_agents=rootorc_agents,
         daily_tasks=daily_tasks,
         daily_tiers=_enum(daily['tiers'], TIERS),
         daily_models=daily_models,
-        daily_blocked=_selectors(daily['exclude_models'], combos),
+        daily_blocked=daily_blocked,
         super_tasks=super_tasks,
         super_tiers=_enum(frontier['tiers'], TIERS),
         super_models=super_models,
-        default_combos=_selectors(daily['defaults'], daily_combos, precise=True)
-        + _selectors(frontier['defaults'], super_combos, precise=True),
+        default_combos=_selectors(daily['defaults'], daily_allowed, precise=True)
+        + _selectors(frontier['defaults'], super_allowed, precise=True),
         super_discouraged=_selectors(frontier['allow_discouraged'], super_combos, precise=True),
-        specialty_models=_selectors(frontier['specialty_models'], super_combos),
-        worker_agents=_enum(worker['agents'], AGENTS),
+        specialty_models=specialty_models,
+        worker_agents=worker_agents,
         worker_tiers=_enum(worker['tiers'], TIERS),
-        weak_models=_selectors(worker['weak_models'], combos),
+        weak_models=weak_models,
         cursor_models=_selectors(worker['cursor_models'], {combo for combo in combos if combo[0] == 'cursor'}),
-        blocked_models=_selectors(blocked['models'], combos),
+        blocked_models=blocked_models,
         grok_review_days=_positive(expiry['grok_review_days']),
         capacity_sample_days=_positive(capacity['sample_days']),
         capacity_min_samples=_positive(capacity['min_samples']),
@@ -277,6 +448,13 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         push_at_least=push_at_least,
         push_reset_minutes=_positive(posture['push_reset_minutes']),
         push_min_credits=_positive(posture['push_min_credits']),
+        rootorc_policy=rootorc_policy,
+        worker_policy=_model_policy(worker, worker_combos, implicit_worker, globally_blocked),
+        task_efforts=task_efforts,
+        task_defaults=task_defaults,
+        task_descriptions=descriptions,
+        plan_exclusions=_plan_exclusions(data.get('plans', {}), combos, super_tasks, super_combos),
+        rootorc_chain=rootorc_chain,
     )
 
 

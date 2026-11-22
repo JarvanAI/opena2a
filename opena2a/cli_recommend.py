@@ -100,7 +100,7 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
 
 def _print_recommendation(payload: dict, as_json: bool) -> None:
     if as_json:
-        print(json.dumps(payload, allow_nan=False))
+        print(json.dumps(payload, allow_nan=False, ensure_ascii=False))
         return
     print(f"{payload['route_id']} {payload['role']} {payload['task_kind']}")
     if payload['primary'] is None:
@@ -118,15 +118,20 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
 
 
 def recommend_main(argv: list[str] | None = None) -> int:
-    parser = FixedErrorParser(prog='opena2a recommend', description='Rank cached local routing choices.')
-    parser.add_argument('--role', choices=ROLES, required=True)
-    parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
-    parser.add_argument('--specialty')
-    parser.add_argument('--json', action='store_true')
     try:
+        rules = load_route_rules()
+        descriptions = '\n'.join(f'  {task}  {text}' for task, text in rules.task_descriptions.items())
+        parser = FixedErrorParser(
+            prog='opena2a recommend', description='Rank cached local routing choices.',
+            epilog=f'Task kinds\n{descriptions}' if descriptions else None,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        parser.add_argument('--role', choices=ROLES, required=True)
+        parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
+        parser.add_argument('--specialty')
+        parser.add_argument('--json', action='store_true')
         args = parser.parse_args(argv)
         accounts = load_accounts()
-        rules = load_route_rules()
         quota_rules = load_quota_rules()
         now, today = _clock()
         with closing(open_db()) as conn:

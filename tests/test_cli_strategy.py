@@ -34,11 +34,13 @@ class CliStrategyTests(unittest.TestCase):
         now = '2030-01-01T12:00:00Z'
         collect(self.conn, agents=['claude'], now=now)
         save_snapshot(self.conn, 5, [{
-            'slug': f'claude-{model}-{release}-high',
+            'slug': f'claude-{model}-{release}-{effort}',
             'name': model,
             'evaluations': {'artificial_analysis_intelligence_index': score},
             'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 1}},
-        } for model, release, score in [('fable', '5-2', 62), ('opus', '5-5', 60)]], now)
+        } for model, release, effort, score in (
+            ('fable', '5-2', 'high', 62), ('opus', '5-5', 'xhigh', 60), ('sonnet', '5-5', 'high', 55),
+        )], now)
 
     def invoke(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -78,7 +80,8 @@ class CliStrategyTests(unittest.TestCase):
     def test_diff_reports_added_removed_and_changed_routes_and_their_evidence(self):
         old = self.snapshot('--label', 'before')
         preview = self.root / 'preview.toml'
-        preview.write_text(RULES_PATH.read_text().replace('"investigation"', '"prototype"'), encoding='utf-8')
+        preview.write_text(RULES_PATH.read_text().replace('"investigation"', '"prototype"')
+                           .replace('investigation = ', 'prototype = '), encoding='utf-8')
         (self.data.parent / 'config' / 'accounts.toml').write_text(
             '[[account]]\nid = "<claude-preview>"\nagent = "claude"\nplan = "pro"\n'
             'paused_until = "2099-12-31"\n', encoding='utf-8',
@@ -93,14 +96,14 @@ class CliStrategyTests(unittest.TestCase):
             'total': 24, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 13,
         })
         row = next(row for row in diff['comparisons'] if (row['role'], row['task_kind']) == ('rootorc', 'design'))
-        self.assertEqual(row['before']['primary']['model'], 'fable')
+        self.assertEqual(row['before']['primary']['model'], 'opus')
         self.assertIsNone(row['after']['primary'])
-        self.assertEqual(len(row['before']['fallbacks']), 3)
-        self.assertIn('R-rootorc-claude', {item['rule'] for item in row['primary_reasons']['removed']})
+        self.assertEqual(len(row['before']['fallbacks']), 0)
+        self.assertIn('R-rootorc-chain', {item['rule'] for item in row['primary_reasons']['removed']})
         self.assertIn('R-account-paused', {item['rule'] for item in row['exclusions']['added']})
         code, out, err = self.invoke('diff', '--from', str(old), '--to', new.name)
         self.assertEqual((code, err), (0, ''))
-        self.assertIn('fable/high <claude-test> → —', out)
+        self.assertIn('opus/xhigh <claude-test> → —', out)
         self.assertIn('R-account-paused account_paused', out)
         self.assertIn('11/24 combinations changed', out)
 

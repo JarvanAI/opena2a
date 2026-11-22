@@ -148,10 +148,12 @@ class Recommendation:
     excluded: tuple[Exclusion, ...]
     warnings: tuple[str, ...]
     facts_as_of: str | None
+    task_description: str | None = None
 
     def to_payload(self) -> dict:
         return {
             'route_id': self.route_id, 'role': self.role, 'task_kind': self.task_kind,
+            'task_description': self.task_description,
             'posture': self.primary.posture if self.primary else None,
             'primary': self.primary.to_payload() if self.primary else None,
             'fallbacks': [candidate.to_payload() for candidate in self.fallbacks],
@@ -169,22 +171,34 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     agent, model, effort = combo = row['agent'], row['model'], row['effort']
     tier = row['tier']
     super_task = request.task_kind in rules.super_tasks
+    daily_model = request.role == 'suborc' and not super_task and _matches(rules.daily_models, combo)
+    required_effort = rules.task_efforts.get(request.task_kind) if request.role == 'suborc' else None
+    explicit_effort = daily_model and required_effort is not None and effort == required_effort
+    policy_override = explicit_effort or _matches(rules.preferred_combos(request.role, request.task_kind), combo)
     if _matches(rules.blocked_models, combo) or (agent == 'antigravity' and 'orchestrator' in model.lower()):
         return 'R-agy-no-orchestrator', 'orchestrator_forbidden', 0, False
     if row['status'] == 'forbidden':
         return 'R-catalog-availability', 'label_forbidden', 0, False
-    if 'knee' in row['flags']:
+    if 'knee' in row['flags'] and not policy_override:
         return 'R-pareto-knee', 'knee', 0, False
-    if row['status'] == 'discouraged' and not (
+    if row['status'] == 'discouraged' and not policy_override and not (
         request.role == 'suborc' and super_task and _matches(rules.super_discouraged, combo)
     ):
         return 'R-catalog-availability', 'label_discouraged', 0, False
     if row['pool'] not in POOLS:
         return 'R-catalog-availability', 'pool_unmapped', 0, False
     if request.role == 'rootorc':
-        return 'R-rootorc-claude', 'role_eligible', 0, False
+        policy = rules.rootorc_policy
+        allowed = not policy.models or _matches(policy.models, combo)
+        fact = 'role_eligible' if allowed and not _matches(policy.excluded, combo) else 'rootorc_model_not_allowed'
+        return rules.rootorc_rule, fact, 0, False
     if request.role == 'worker':
-        if agent not in ('grok', 'cursor') and not _matches(rules.weak_models, combo):
+        policy = rules.worker_policy
+        if policy.models:
+            allowed = _matches(policy.models, combo)
+        else:
+            allowed = agent in ('grok', 'cursor') or _matches(rules.weak_models, combo)
+        if not allowed or _matches(policy.excluded, combo):
             return 'R-worker-order', 'worker_model_not_allowed', 0, False
         if (agent == 'cursor' and model == 'composer-2.5' and tier == 'unknown'
                 and row['pool'] == 'cursor-models' and _matches(rules.cursor_models, combo)):
@@ -202,9 +216,11 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     fact = 'role_eligible'
     if _matches(rules.daily_blocked, combo):
         fact = 'special_purpose_only'
-    elif tier not in rules.daily_tiers:
+    elif required_effort is not None and effort != required_effort:
+        fact = 'task_effort_required'
+    elif tier not in rules.daily_tiers and not (explicit_effort and tier in rules.super_tiers):
         fact = 'tier_not_allowed'
-    return 'R-daily-medium', fact, 0 if _matches(rules.daily_models, combo) else 1, False
+    return 'R-daily-medium', fact, 0 if daily_model else 1, False
 
 
 def _pool(account: Account, model: str, catalog_pool: str) -> str:
@@ -357,6 +373,10 @@ def recommend(
         raise RouteRulesError('account_id')
 
     now = format_utc(now)
+    rootorc_rows = {
+        (row['agent'], row['model'], row['effort'], row['pool']): (rank, choice)
+        for rank, (choice, row) in enumerate(rules.rootorc_rows(catalog.rows))
+    } if request.role == 'rootorc' else {}
     active = latest_active(conn, accounts, now, quota_rules.max_age_minutes)
     credits = {item.account: item for item in latest_credits(conn, quota_rules.max_age_minutes)}
     quota_rows = {}
@@ -386,10 +406,14 @@ def recommend(
         agents = {
             'rootorc': rules.rootorc_agents, 'suborc': ('codex', 'antigravity'), 'worker': rules.worker_agents,
         }[role]
-        role_rule = {'rootorc': 'R-rootorc-claude', 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
+        role_rule = {'rootorc': rules.rootorc_rule, 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
+        fixed_rootorc_order = role == 'rootorc' and bool(rules.rootorc_chain)
         daily_suborc = role == 'suborc' and request.task_kind in rules.daily_tasks
-        if role == 'suborc' and request.task_kind in rules.super_tasks:
+        super_suborc = role == 'suborc' and request.task_kind in rules.super_tasks
+        defaults = rules.preferred_combos(role, request.task_kind)
+        if super_suborc:
             role_rule = 'R-super-pool'
+        plan_rule = 'R-plan-exclusions' if 'R-plan-exclusions' in rules.metadata else role_rule
         result = []
         for agent in agents:
             agent_accounts = [account for account in accounts if account.agent == agent]
@@ -411,6 +435,10 @@ def recommend(
             for account in agent_accounts:
                 if account.is_paused(today):
                     continue
+                plan = (account.plan or '').lower()
+                plan_models = rules.excluded_for_plan(agent, plan, None)
+                if super_suborc:
+                    plan_models += rules.excluded_for_plan(agent, plan, request.task_kind)
                 isolate, identity_error, identity_warning = _identity(account, active)
                 expiry_rule, expiry_warnings = account_rule(account, today, rules)
                 if identity_error is None:
@@ -418,8 +446,23 @@ def recommend(
                 for row in rows:
                     model, effort, tier = row['model'], row['effort'], row['tier']
                     combo = (agent, model, effort)
+                    if _matches(plan_models, combo):
+                        if excluded is not None:
+                            excluded.append(Exclusion(agent, account.id, model, effort, plan_rule, 'plan_model_excluded'))
+                        continue
+                    chain_rank = 0
+                    if fixed_rootorc_order:
+                        rung = rootorc_rows.get((*combo, row['pool']))
+                        if rung is None or not rung[1].accepts_plan(account):
+                            if excluded is not None:
+                                rule = plan_rule if rung is not None else role_rule
+                                fact = 'plan_model_excluded' if rung is not None else 'rootorc_model_not_allowed'
+                                excluded.append(Exclusion(agent, account.id, model, effort, rule, fact))
+                            continue
+                        chain_rank = rung[0]
+                    preference = next((index for index, item in enumerate(defaults) if item.matches(combo)), len(defaults))
+                    preferred = preference < len(defaults)
                     rule, fact, priority, specialized = _eligible(row, role_request, rules)
-                    plan = (account.plan or '').lower()
                     if fact == 'role_eligible' and specialized and plan != 'ultra':
                         fact = 'plan_model_unsupported'
                     if fact == 'role_eligible' and rule == 'R-cursor-composer' and plan != 'legacy':
@@ -450,6 +493,7 @@ def recommend(
 
                     capacity_group, remaining_rank = _capacity_rank(quota.capacity, rules.save_below)
                     capacity_limited = capacity_group == 2
+                    use_default = role != 'worker' or not capacity_limited
                     posture = 'normal'
                     if capacity_limited:
                         posture = 'save'
@@ -457,6 +501,10 @@ def recommend(
                         posture = 'push'
                     reserved = pool in account.reserved_pools
                     reasons = [reason(rule, fact), reason('R-pool-capacity', quota.capacity.quality)]
+                    if preferred and use_default:
+                        reasons.append(reason(rule, 'configured_default'))
+                    if daily_suborc and request.task_kind in rules.task_efforts:
+                        reasons.append(reason(rule, 'task_effort_required'))
                     if reserved:
                         reasons.append(reason('R-pool-capacity', 'human_reserved_pool'))
                     if identity_warning:
@@ -499,8 +547,12 @@ def recommend(
                             cursor_rank = 2
                         elif model == 'composer-2.5':
                             cursor_rank = 1
+                    # An eligible specialty keeps precedence over the task default.
+                    specialty_rank = priority if super_suborc and defaults else 0
+                    default_rank = preference if use_default else 0
                     order = (
-                        capacity_limited, reserved, capacity_group, priority, cursor_rank, remaining_rank, *model_order,
+                        chain_rank, capacity_limited, reserved, specialty_rank, default_rank, capacity_group,
+                        priority, cursor_rank, remaining_rank, *model_order,
                         _limiting_used_percent(quota),
                         agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )
@@ -515,7 +567,8 @@ def recommend(
     candidates = choices(request.role, excluded)
     workers = choices('worker', None) if request.role == 'suborc' and candidates else []
     worker_options = workers if request.role == 'suborc' else candidates if request.role == 'worker' else []
-    if any(item.agent in ('codex', 'antigravity') and item.quota.capacity.tasks_remaining is not None
+    if any(item.agent in ('codex', 'antigravity') and _matches(rules.weak_models, (item.agent, item.model, item.effort))
+           and item.quota.capacity.tasks_remaining is not None
            and item.quota.capacity.tasks_remaining >= rules.save_below for item in worker_options):
         warnings['weak_worker_available'] = None
     if request.role == 'suborc' and candidates and not workers:
@@ -523,7 +576,7 @@ def recommend(
     if not candidates and request.role == 'suborc' and request.task_kind in rules.super_tasks:
         warnings['super_pool_downgrade_review'] = None
     if not candidates and request.role == 'rootorc':
-        warnings['rootorc_claude_unavailable'] = None
+        warnings['rootorc_chain_unavailable' if rules.rootorc_chain else 'rootorc_claude_unavailable'] = None
 
     sequence = count(1)
     ranked = []
@@ -537,5 +590,5 @@ def recommend(
     primary = ranked[0] if ranked else None
     return Recommendation(
         f'r-{uuid4().hex}', request.role, request.task_kind, primary, tuple(ranked[1:]), tuple(excluded),
-        tuple(warnings), _facts_as_of(primary),
+        tuple(warnings), _facts_as_of(primary), rules.task_descriptions.get(request.task_kind),
     )

@@ -40,13 +40,6 @@ _WINDOWS = {'5h': 90, 'weekly': 95}
 _CLAUDE_AUTH_OVERRIDES = frozenset({
     b'ANTHROPIC_API_KEY', b'ANTHROPIC_AUTH_TOKEN', b'ANTHROPIC_BASE_URL', b'CLAUDE_CODE_OAUTH_TOKEN',
 })
-_MODELS = (
-    ('antigravity', ('claude-opus-5-5',), 'high'),
-    ('antigravity', ('gemini-4-carbon',), 'high'),
-    ('antigravity', ('gemini-4-hydrogen',), 'xhigh'),
-    ('codex', ('gpt-6.2-astra', 'gpt-6-astra'), 'xhigh'),
-)
-
 STALE = 'claude_quota_stale'
 THRESHOLD = 'rootorc_backup_threshold'
 READY = 'rootorc_backup_ready'
@@ -59,14 +52,21 @@ _SETUP_PROMPT = re.compile(r'sign in|log in|login required|terms of service|choo
                            r'data (?:usage|collection)|authentication failed|\[Pasted text', re.I)
 
 
-def _account_matches(account, route, today):
+def _account_matches(account, route, today, rules):
     if (not account or not account.tracked or account.agent != route['agent'] or account.is_paused(today)
             or account.expires and account.expires < today or route['pool'] in account.reserved_pools):
         return False
+    combo = (route['agent'], route['model'], route['effort'])
+    exclusions = rules.excluded_for_plan(account.agent, (account.plan or '').lower(), None)
+    if any(selector.matches(combo) for selector in exclusions) or any(
+        choice.selector.matches(combo)
+        and (_pool(account, route['model'], choice.pool) != route['pool'] or not choice.accepts_plan(account))
+        for choice in rules.rootorc_chain
+    ):
+        return False
     if route['agent'] == 'antigravity':
-        return (is_agyw_profile(account.agyw_profile) and account.agyw_profile == route['profile']
-                and (route['model'] != 'claude-opus-5-5' or (account.plan or '').lower() == 'ultra'))
-    return bool(account.source_key and account.source_key == route['profile'])
+        return is_agyw_profile(account.agyw_profile) and account.agyw_profile == route['profile']
+    return bool(route['agent'] == 'codex' and account.source_key and account.source_key == route['profile'])
 
 
 def quota_threshold(rows, account, now, max_age_minutes=10):
@@ -82,21 +82,20 @@ def quota_threshold(rows, account, now, max_age_minutes=10):
 
 
 def backup_routes(models, accounts, today):
+    rules = load_route_rules()
     routes = []
-    for agent, names, effort in _MODELS:
-        for name in names:
-            for model in models:
-                if (model['agent'] != agent or model['model'] != name or model.get('status') == 'forbidden'
-                        or effort and model['effort'] != effort
-                        or not effort and model['effort'] is not None
-                        or not valid_model_id(model['cli_model_id'], allow_space=True)):
-                    continue
-                for account in sorted(accounts, key=lambda item: item.id):
-                    route = dict(agent=agent, account=account.id, model=name, cli_model=model['cli_model_id'],
-                                 effort=effort, pool=_pool(account, name, model['pool']),
-                                 profile=account.agyw_profile if agent == 'antigravity' else account.source_key)
-                    if _account_matches(account, route, today):
-                        routes.append(route)
+    for _, model in rules.rootorc_rows(models):
+        agent, name, effort = model['agent'], model['model'], model['effort']
+        if (agent == 'claude' or model.get('status') == 'forbidden'
+                or any(selector.matches((agent, name, effort)) for selector in rules.blocked_models)
+                or not valid_model_id(model['cli_model_id'], allow_space=True)):
+            continue
+        for account in sorted(accounts, key=lambda item: item.id):
+            route = dict(agent=agent, account=account.id, model=name, cli_model=model['cli_model_id'],
+                         effort=effort, pool=_pool(account, name, model['pool']),
+                         profile=account.agyw_profile if agent == 'antigravity' else account.source_key)
+            if _account_matches(account, route, today, rules):
+                routes.append(route)
     return routes
 
 
@@ -118,7 +117,7 @@ def select_route(conn, record, records, rows, accounts, quota_rules, now, *, eli
         if eligible_routes is not None and route not in eligible_routes:
             continue
         account = by_account.get(route['account'])
-        if not _account_matches(account, route, today):
+        if not _account_matches(account, route, today, rules):
             continue
         if route['agent'] == 'codex':
             state = active.get('codex')
@@ -231,7 +230,7 @@ class RootorcHost(RelocationHost):
         if self.target(reader, selector) != (spec['workspace'], spec['worktree']):
             raise PlanError('target_unverified')
         account = next((item for item in load_accounts(self.account_path) if item.id == route['account']), None)
-        if not _account_matches(account, route, utc_now().astimezone().date()):
+        if not _account_matches(account, route, utc_now().astimezone().date(), load_route_rules()):
             raise PlanError('backup_account_unavailable')
         books = load_playbooks()
         book_ids = ['P-rootorc-handoff']
