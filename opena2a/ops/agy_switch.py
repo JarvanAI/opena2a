@@ -31,11 +31,16 @@ class Pane:
     conversation: str | None = None
     dispatch: tuple[str, str, str] | None = None
     account: str | None = None
+    agent_unprojected: bool = False
 
     @property
     def binding(self):
         return (self.handle, self.incarnation, self.shell, self.process, self.home,
                 self.dispatched, self.argv, self.cwd, self.conversation, self.dispatch, self.account)
+
+    @property
+    def proxy_idle_candidate(self):
+        return self.state == 'idle' or (self.state == 'observe' and self.agent_unprojected)
 
 
 @dataclass(frozen=True)
@@ -230,8 +235,8 @@ class Plan:
             self._refresh()
             for pane in pending:
                 latest = self.current[pane.handle]
-                if latest.state != 'idle' or latest.observation != pane.observation:
-                    reason = 'agent_state' if latest.state != 'idle' else 'observation_changed'
+                if not latest.proxy_idle_candidate or latest.observation != pane.observation:
+                    reason = 'agent_state' if not latest.proxy_idle_candidate else 'observation_changed'
                     self.proxy_checks[pane.handle] = ProxyCheck('waiting_idle', reason)
                     return 'waiting_idle'
         return 'idle'

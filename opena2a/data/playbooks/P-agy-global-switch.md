@@ -77,7 +77,11 @@ through Feishu. Isolated-HOME tabs still require their operators.
 All default-HOME agy processes must match connected local Orca tabs. Before
 the first exit, the tool checks the full batch for an idle TUI, no queued
 input, no running background task, and no confirmation prompt. It checks
-each tab again before input. An open menu or folded paste blocks every exit
+each tab again before input. The proxy preview reports a per-tab reason code
+such as `agent_state`, `activity_marker`, or `output_changed`. With agy 1.5.13
+and Orca 1.4.263, `idle_without_agent_state` indicates a verified idle
+composer and a stable terminal output timestamp on a pane missing from
+Orca's agent list. An open menu or folded paste blocks every exit
 and identifies the tab for Human. An incomplete input frame blocks exit
 until the composer is readable. A fully readable draft stays
 in executor memory while the tool clears it with Esc and verifies an empty

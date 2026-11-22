@@ -203,8 +203,23 @@ class AgySwitchTests(unittest.TestCase):
                     self.assertEqual(census.codes, ())
                     self.assertEqual([pane.state for pane in census.panes], ['busy'])
                 self.assertIn('orca_process_unbound', host.scan(scope='all-agy', target='<agy-pro>').codes)
+                processes[100] = replace(shell, foreground=101)
+                processes[101] = idle = replace(default, foreground=101)
+                del processes[102]
+                agents = reader.query.return_value['agents']
+                agents[0]['state'] = 'waiting'
+                with (patch.object(host, '_pane_binding_unchanged', return_value=True),
+                      patch('opena2a.ops.agy_switch_host.read_process', return_value=idle)):
+                    projected, = host.scan(scope='default-home', target='<agy-free>', operator_proxy=True).panes
+                    agents.clear()
+                    unprojected, = host.scan(scope='default-home', target='<agy-free>', operator_proxy=True).panes
+                    manual, = host.scan(scope='default-home', target='<agy-free>').panes
+                self.assertEqual([projected.state, unprojected.state, manual.state], ['observe'] * 3)
+                self.assertEqual([projected.proxy_idle_candidate, unprojected.proxy_idle_candidate,
+                                  manual.proxy_idle_candidate], [False, True, False])
                 homes[103] = home / 'unknown'
-                self.assertIn('account_home_unknown', host.scan(scope='default-home', target='<agy-pro>').codes)
+                with patch('opena2a.ops.agy_switch_host.read_process', return_value=idle):
+                    self.assertIn('account_home_unknown', host.scan(scope='default-home', target='<agy-pro>').codes)
 
     def test_visual_idle_check_is_bound_to_tab_and_observation(self):
         plan = self.make_plan()
@@ -345,6 +360,16 @@ class AgySwitchTests(unittest.TestCase):
         view = plan.request('exit', pid=7, tab='tab-1')
         self.assertEqual(view['code'], 'menu_open')
         self.assertEqual(view['menu_open_handles'], [handle])
+        self.assertEqual(self.host.writes, [])
+
+    def test_proxy_batch_rechecks_unprojected_idle_tab(self):
+        plan = self.proxy_plan()
+        first, second, isolated = self.host.census.panes
+        unprojected = replace(second, state='observe', agent_unprojected=True)
+        self.host.census = replace(self.host.census, panes=(first, unprojected, isolated))
+        self.assertEqual(self.approve_proxy(plan), 'confirmed')
+        self.assertEqual(self.proxy_step(plan, 'check-idle', 'tab-2'), 'idle')
+        self.assertEqual(plan.view(preview=True)['tabs'][1]['reason'], 'idle_without_agent_state')
         self.assertEqual(self.host.writes, [])
 
     def test_proxy_exits_switches_and_restores_in_order_without_continuation(self):
@@ -582,6 +607,13 @@ class AgySwitchTests(unittest.TestCase):
             self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'input_unknown'))
             read.return_value = screen
             self.assertEqual(host.proxy_idle(replace(pane, state='observe')), ('waiting_idle', 'agent_state'))
+            unprojected = replace(pane, state='observe', agent_unprojected=True)
+            self.assertEqual(host.proxy_idle(unprojected), ('idle', 'idle_without_agent_state'))
+            with patch.object(endpoint, 'last_output_at', None):
+                self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'output_unavailable'))
+            read.return_value = composer_screen(pane, '>', prefix=('▸ fixture queued input',))
+            self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'activity_marker'))
+            read.return_value = screen
             for waiting, state in ((True, 'waiting_confirmation'), (None, 'waiting_idle')):
                 endpoint.waiting = waiting
                 self.assertEqual(host.proxy_idle(pane), (state, 'endpoint_waiting'))
@@ -594,7 +626,7 @@ class AgySwitchTests(unittest.TestCase):
             self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'child_process'))
             later = SimpleNamespace(**(vars(endpoint) | {'last_output_at': 'fixture-later'}))
             bound.side_effect = (binding, (later, shell, {102: process}))
-            self.assertEqual(host.proxy_idle(pane), ('waiting_idle', 'output_changed'))
+            self.assertEqual(host.proxy_idle(unprojected), ('waiting_idle', 'output_changed'))
             bound.side_effect = None
             draft_screen = composer_screen(pane, '> fixture private draft')
             paste = composer_screen(pane, '> [Pasted text #1 +9 lines]')
@@ -669,8 +701,11 @@ class AgySwitchTests(unittest.TestCase):
             read.return_value = composer_screen(pane, '> [Pasted text #2 +9 lines]')
             self.assertEqual(host.restore_draft(pane, draft, send=False), 'draft_restore_review')
             read.return_value = composer_screen(pane, '> fixture', '  fixture', '  fixture')
+            unprojected = replace(pane, state='observe', agent_unprojected=True)
+            activity.return_value = {}
+            self.assertEqual(host.restore_draft(unprojected, draft, send=False), 'draft_restored')
             activity.return_value = {('fixture', 't:l'): 'running'}
-            self.assertEqual(host.restore_draft(pane, draft, send=False), 'draft_restore_review')
+            self.assertEqual(host.restore_draft(unprojected, draft, send=False), 'draft_restore_review')
             send.assert_called_once()
 
     def test_proxy_scan_counts_unbound_default_processes_without_mapping_them(self):
@@ -1343,8 +1378,11 @@ class FakeHost:
     def proxy_idle(self, pane):
         from opena2a.ops.agy_switch import ProxyCheck
 
-        state = self.proxy_states.get(pane.handle, 'idle' if pane.state == 'idle' else 'waiting_idle')
-        return ProxyCheck(state, 'agent_state' if state == 'waiting_idle' else state)
+        state = self.proxy_states.get(pane.handle, 'idle' if pane.proxy_idle_candidate else 'waiting_idle')
+        reason = {'waiting_idle': 'agent_state'}.get(state, state)
+        if state == 'idle' and pane.agent_unprojected:
+            reason = 'idle_without_agent_state'
+        return ProxyCheck(state, reason)
 
     def operator(self, pid, runtime):
         if pid in (8, 9) and runtime == self.census.runtime:

@@ -469,7 +469,9 @@ class LocalHost:
                     else:
                         codes.add('orca_process_changed')
                     continue
-                activity = states.get((endpoint.workspace, f"{row.get('tabId')}:{row.get('leafId')}"))
+                pane_key = endpoint.workspace, f"{row.get('tabId')}:{row.get('leafId')}"
+                activity = states.get(pane_key)
+                agent_unprojected = operator_proxy and home == 'default' and pane_key not in states
                 state = 'idle' if activity == 'idle' and endpoint.waiting is False else 'observe'
                 if endpoint.waiting is True and not (row.get('agentWait') or {}).get('source') == 'hook':
                     state = 'blocked'
@@ -486,7 +488,7 @@ class LocalHost:
                 permitted = endpoint.handle not in coordinators and worker_incarnation == endpoint.incarnation
                 panes.append(Pane(endpoint.handle, endpoint.incarnation, shell.key, process.key, home,
                                   state, repr(observation), permitted, argv, cwd, conversation,
-                                  dispatch if permitted else None, account))
+                                  dispatch if permitted else None, account, agent_unprojected=agent_unprojected))
             except (FileNotFoundError, ProcessLookupError):
                 if operator_proxy and home != 'isolated':
                     unmanaged.add(process.key)
@@ -705,7 +707,7 @@ class LocalHost:
             return 'waiting_idle', None, state
         if not foreground:
             return 'waiting_idle', None, 'not_foreground'
-        if pane.state != 'idle':
+        if not pane.proxy_idle_candidate:
             return 'waiting_idle', None, 'agent_state'
         if endpoint.waiting is not False:
             return 'waiting_idle', None, 'endpoint_waiting'
@@ -717,6 +719,10 @@ class LocalHost:
             return 'waiting_idle', None, 'child_process'
         if _proxy_activity(screen, frame.top):
             return 'waiting_idle', None, 'activity_marker'
+        # Orca can omit a live agy pane from agent list. Require a known
+        # output timestamp to corroborate the pinned composer in that case.
+        if pane.agent_unprojected and endpoint.last_output_at is None:
+            return 'waiting_idle', None, 'output_unavailable'
         # An expected folded paste is accepted only for the current composer
         # and with the same line count as the bracketed paste.
         fold = _FOLDED_PASTE.fullmatch(draft) if state == 'folded_paste' else None
@@ -739,7 +745,8 @@ class LocalHost:
             return 'waiting_idle', None, 'process_changed'
         if any(child.parent == process.pid for child in processes.values()):
             return 'waiting_idle', None, 'child_process'
-        return 'idle', draft, 'idle'
+        reason = 'idle_without_agent_state' if pane.agent_unprojected else 'idle'
+        return 'idle', draft, reason
 
     def proxy_idle(self, pane):
         try:
@@ -835,7 +842,8 @@ class LocalHost:
                 send_draft(reader, pane, draft, transport)
             listed = next(row for row in self._terminals(reader) if row.get('handle') == pane.handle)
             key = listed.get('worktreeId'), f"{listed.get('tabId')}:{listed.get('leafId')}"
-            if self._agent_states(reader).get(key) == 'idle':
+            states = self._agent_states(reader)
+            if states.get(key) == 'idle' or (pane.agent_unprojected and key not in states):
                 state, _, _ = self._proxy_input(reader, pane, expected=draft, restored=True)
                 if state == 'idle':
                     return 'draft_restored'
