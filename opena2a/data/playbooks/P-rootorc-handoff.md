@@ -171,6 +171,7 @@ Review the ordered candidates and confirm with `opena2a rootorc backup
 Human path ask after plan creation and submit the explicit consent in the
 same terminal with `--approved-by human --asked-at <UTC-time>`. The same scoped
 approval covers launch at the backup threshold and takeover after exhaustion.
+The approver can repeat `--route <agent>/<model>/<effort>` to pin planned routes and keep the backup off a nearly exhausted pool.
 Use `opena2a rootorc backup --revoke <plan-id>` to stop forward progress.
 
 Inspect `claude_quota_stale` when Orca's observation is older than the

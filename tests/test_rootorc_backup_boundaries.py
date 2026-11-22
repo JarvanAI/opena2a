@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from opena2a.catalog.inventory import collect
 from opena2a.daemon.orca import RegistryConfig, RuntimeReader
-from opena2a.ops.operation_plan import OperationPlans
+from opena2a.ops.operation_plan import OperationPlans, PlanError
 from opena2a.quota.accounts import Account
 from opena2a.runner import CommandError
 from opena2a.store import open_db
@@ -26,6 +26,118 @@ class BackupBoundaries(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root / 'data'),
                                                   'OPENA2A_CONFIG_DIR': str(self.root / 'config')}))
         self.conn = self.enterContext(closing(open_db(self.root / 'fixture.sqlite')))
+
+    def _backup_plan_for_approval(self):
+        from opena2a.ops.rootorc_handoff import backup_routes
+        from opena2a.paths import data_dir
+
+        models = [
+            dict(agent='antigravity', model='claude-opus-5-5', effort='high',
+                 cli_model_id='opus-fixture', pool='claude-gpt'),
+            dict(agent='antigravity', model='gemini-4-neon', effort='xhigh',
+                 cli_model_id='neon-fixture', pool='gemini'),
+        ]
+        routes = backup_routes(models, [AGY], date(2031, 5, 1))
+        spec = {'runtime': 'fixture-runtime', 'routes': routes}
+        store = OperationPlans(data_dir() / 'rootorc-backup')
+        host = self.enterContext(patch('opena2a.cli_rootorc.RootorcHost')).return_value
+        host.operator.return_value = (('fixture', 'fixture', 'rootorc'), 'term_operator', 'fixture-inc', (3, 4))
+        host.terminal.return_value = ('term_approver', 'fixture-inc')
+        return store, store.create(spec), host
+
+    def _backup_cli(self, *args):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from opena2a.cli_rootorc import main
+
+        with redirect_stdout(StringIO()) as output:
+            code = main(['backup', *args])
+        return code, json.loads(output.getvalue())
+
+    def _select_backup_route(self, record, *, eligible_routes=None):
+        from opena2a.ops.rootorc_handoff import select_route
+        from opena2a.quota.forecast import load_quota_rules
+
+        rows = [
+            replace(FIVE_HOURS, account=AGY.id, agent=AGY.agent, pool=pool, period=period, used_percent=20)
+            for pool in ('claude-gpt', 'gemini') for period in ('5h', 'weekly')
+        ]
+        return select_route(self.conn, record, (), rows, [AGY], load_quota_rules(), NOW,
+                            eligible_routes=eligible_routes)
+
+    def test_human_confirmation_can_select_neon_over_available_opus(self):
+        store, plan_id, _ = self._backup_plan_for_approval()
+        pending = store.read(plan_id)
+        opus, neon = pending['spec']['routes']
+        self.assertEqual(self._select_backup_route(pending), opus)
+        self.assertEqual(
+            self._backup_cli('--confirm', plan_id, '--approved-by', 'human', '--asked-at', pending['created_at'],
+                             '--route', 'antigravity/gemini-4-neon/xhigh'),
+            (0, {'code': 'approved', 'plan_id': plan_id}),
+        )
+        record = store.read(plan_id)
+        self.assertEqual(record['spec'], pending['spec'])
+        self.assertEqual(record['approval']['routes'],
+                         [dict(agent='antigravity', model='gemini-4-neon', effort='xhigh')])
+        self.assertEqual(self._select_backup_route(record), neon)
+        self.assertIsNone(self._select_backup_route(record, eligible_routes=[opus]))
+
+    def test_confirmation_rejects_any_route_outside_the_plan_without_saving(self):
+        store, plan_id, _ = self._backup_plan_for_approval()
+        pending = store.read(plan_id)
+        self.assertEqual(
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh',
+                             '--route', 'antigravity/gemini-4-neon/high'),
+            (2, {'code': 'route_not_in_plan'}),
+        )
+        self.assertEqual(store.read(plan_id), pending)
+
+    def test_confirmation_without_routes_preserves_the_default_order(self):
+        store, plan_id, _ = self._backup_plan_for_approval()
+        self.assertEqual(self._backup_cli('--confirm', plan_id), (0, {'code': 'approved', 'plan_id': plan_id}))
+        record = store.read(plan_id)
+        self.assertNotIn('routes', record['approval'])
+        self.assertEqual(self._select_backup_route(record), record['spec']['routes'][0])
+
+    def test_status_shows_only_approved_route_selectors_in_plan_order(self):
+        store, plan_id, _ = self._backup_plan_for_approval()
+        self.assertEqual(
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh',
+                             '--route', 'antigravity/claude-opus-5-5/high',
+                             '--route', 'antigravity/gemini-4-neon/xhigh'),
+            (0, {'code': 'approved', 'plan_id': plan_id}),
+        )
+        selectors = [
+            dict(agent='antigravity', model='claude-opus-5-5', effort='high'),
+            dict(agent='antigravity', model='gemini-4-neon', effort='xhigh'),
+        ]
+        record = store.read(plan_id)
+        self.assertEqual(record['approval']['routes'], selectors)
+        self.assertEqual(self._select_backup_route(record), record['spec']['routes'][0])
+        code, status = self._backup_cli('--status', plan_id)
+        self.assertEqual(code, 0)
+        self.assertEqual(status['approved_routes'], selectors)
+        for private in (AGY.id, AGY.agyw_profile, *record['approval']['endpoint']):
+            self.assertNotIn(private, json.dumps(status))
+
+    def test_launch_rejects_unapproved_routes_and_checks_existing_spec_membership(self):
+        from opena2a.ops.rootorc_handoff import start_backup
+
+        store, plan_id, host = self._backup_plan_for_approval()
+        opus, neon = store.read(plan_id)['spec']['routes']
+        self.assertEqual(
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh'),
+            (0, {'code': 'approved', 'plan_id': plan_id}),
+        )
+        with self.assertRaisesRegex(PlanError, '^route_not_approved$'):
+            start_backup(store, plan_id, host, opus)
+        with self.assertRaisesRegex(PlanError, '^plan_changed$'):
+            start_backup(store, plan_id, host, dict(neon, profile='another-fixture'))
+        self.assertEqual(store.read(plan_id)['phase'], 'planned')
+        host.prepare_launch.assert_not_called()
+        host.launch_backup.return_value = {'replacement': 'term_backup', 'launch_incarnation': 'inc-backup'}
+        self.assertEqual(start_backup(store, plan_id, host, neon), 'launched')
+        self.assertEqual(store.read(plan_id)['route'], neon)
 
     def test_backup_routes_use_the_same_chain_as_recommendation(self):
         from opena2a.ops.rootorc_handoff import catalog_routes
@@ -342,7 +454,8 @@ class BackupBoundaries(unittest.TestCase):
             return json.loads(line)
 
         self.assertEqual(status(), dict(code='planned', plan_id=plan, revoked=False, approved=False,
-                                        last_review=None, open_events=[], daemon_code_stale=False))
+                                        approved_routes=None, last_review=None, open_events=[],
+                                        daemon_code_stale=False))
         self.assertFalse((root / 'opena2a.sqlite').exists())
         self.assertFalse((root / 'daemon-key').exists())
         host = Mock()
@@ -374,7 +487,7 @@ class BackupBoundaries(unittest.TestCase):
                 _close(conn, 'session', terminal, 'rootorc_backup_ready', NOW, 'backup_state_changed')
                 _open(conn, 'quota_limit', 'session', terminal, 'terminal_marker', NOW)
         self.assertEqual(status(), dict(code='planned', plan_id=plan, revoked=False, approved=True,
-                                        last_review=last_review, daemon_code_stale=True,
+                                        approved_routes=None, last_review=last_review, daemon_code_stale=True,
                                         open_events=['claude_quota_stale', 'rootorc_backup_review']))
 
     def test_backup_cli_revokes_and_replaces_an_unapproved_plan(self):
