@@ -66,7 +66,7 @@ To inspect your real Arborist-Orca (AO) registry:
    opena2a --config config.json
    ```
 
-*Default address*: `http://127.0.0.1:8765`. For a trusted LAN, bind the interface's IPv4 address with `--host`, or use `--host 0.0.0.0 --serve-host <LAN-address>` to allow that address on all interfaces. The UI has no built-in authentication.
+*Default address*: `http://127.0.0.1:8765`. For a trusted LAN, bind the interface's IPv4 address with `--host`. With `--host 0.0.0.0`, both the directory and quota views listen on all interfaces and accept LAN requests only for the Host configured with `--serve-host <LAN-address>`. The UI has no built-in authentication.
 
 ---
 
