@@ -13,9 +13,9 @@ from .strategy_config import LlmReviewSettings
 SCHEMA_VERSION = 1
 PROMPT_VERSION = 1
 _TOKEN = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,95}')
-_RULE = re.compile(r'R-[a-z][a-zA-Z0-9-]{0,47}')
+_RULE = re.compile(r'R-[a-z][a-z0-9-]{0,47}')
 _PRIVATE = re.compile(
-    r'[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:sk-|aa_|ghp_)[a-z0-9_-]{8,}'
+    r'[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}|(?<![a-z0-9_-])(?:sk-|aa_|ghp_)[a-z0-9_-]{8,}'
     r'|/(?:home|users|root|tmp|var|mnt|etc|opt|srv|private)/|[a-z]:\\+|<[a-z0-9_-]+>',
     re.IGNORECASE,
 )
@@ -226,7 +226,9 @@ def build_diff(before: dict | None, after: dict, baseline: str, *, max_input_cha
         }
         text = _bounded(payload, groups, max_input_chars)
         guard_private_text(text)
-    except (KeyError, TypeError, AttributeError, UnicodeError) as error:
+    except RouteRulesError:
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise RouteRulesError('review_payload_rejected') from error
     substantive = before is not after and bool(counts['changed_combinations'] or new_failed or coverage or removed)
     return ReviewDiff(payload, text, substantive)

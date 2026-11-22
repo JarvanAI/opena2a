@@ -85,7 +85,7 @@ def _review(root: Path, args) -> int:
             ascii_chars = sum(char.isascii() for char in diff.text)
             report = {
                 'payload': diff.payload, 'input_chars': len(diff.text), 'input_bytes': len(diff.text.encode()),
-                'estimated_input_tokens': ceil(ascii_chars / 3.75 + (len(diff.text) - ascii_chars) / 0.75),
+                'estimated_input_tokens': ceil(ascii_chars / 3.75 + (len(diff.text) - ascii_chars) * 0.75),
                 'cache_hit': cached is not None, 'has_substantive_changes': diff.has_substantive_changes,
             }
             if args.json:

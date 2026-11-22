@@ -39,7 +39,9 @@ class DiffTests(unittest.TestCase):
         for field in ('extra = true', 'enabled = 1', 'provider = "jev"', 'model = "unknown"',
                       'max_daily_calls = true', 'max_daily_calls = 21', 'max_input_chars = 999',
                       'timeout_seconds = 121', 'cooldown_minutes = -1',
-                      'notify_on = ["ok"]', 'notify_on = ["needs_human", "needs_human"]'):
+                      'notify_on = ["ok"]', 'notify_on = ["needs_human"]',
+                      'notify_on = ["needs_human", "suspect_regression"]',
+                      'notify_on = ["suspect_regression", "suspect_regression"]'):
             with self.subTest(field=field), self.assertRaisesRegex(RouteRulesError, 'strategy_rsi_invalid'):
                 path.write_text('version = 1\n[llm_review]\n' + field)
                 load_settings()
@@ -125,3 +127,15 @@ class DiffTests(unittest.TestCase):
         row['primary']['model'] = 'private-marker-fixture'
         with self.assertRaisesRegex(RouteRulesError, 'review_payload_rejected'):
             review.build_diff(snapshot(), snapshot([row]), 'confirmed')
+
+    def test_key_prefixes_inside_route_identifiers_are_allowed(self):
+        tasks = ['task-rootorc-chain', 'risk-plan-exclusion']
+        diff = review.build_diff(snapshot(), snapshot(route(task) for task in tasks), 'confirmed')
+        self.assertEqual(diff.payload['changes'][0]['tasks'], sorted(tasks))
+
+    def test_invalid_rule_case_and_nonfinite_snapshot_values_are_rejected(self):
+        for reason in ({'rule': 'R-fixtureMixed', 'fact': 'fixture_reason'},
+                       *({'rule': 'R-fixture', 'fact': 'fixture_reason', 'advice_ids': [value]}
+                         for value in (float('nan'), float('inf')))):
+            with self.subTest(reason=reason), self.assertRaisesRegex(RouteRulesError, 'review_payload_rejected'):
+                review.build_diff(snapshot(), snapshot([route('design', primary_reasons=[reason])]), 'confirmed')

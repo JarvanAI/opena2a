@@ -330,3 +330,17 @@ summary = "Fixture private rule summary"
             provider.return_value.review.return_value = GOOD
             self.assertEqual(self.invoke('review', *args, '--refresh', '--ignore-limit')[0], 0)
             self.assertEqual(provider.return_value.review.call_count, 2)
+
+    def test_review_dry_run_uses_non_ascii_token_rate(self):
+        from math import ceil
+
+        from opena2a.strategy_review_diff import ReviewDiff, compact_json
+
+        self.snapshot()
+        payload = {'fixture': '策略核对测试数据'}
+        text = compact_json(payload)
+        with patch('opena2a.strategy_review_diff.build_diff', return_value=ReviewDiff(payload, text, False)):
+            code, out, err = self.invoke('review', '--dry-run', '--json')
+        self.assertEqual((code, err), (0, ''))
+        non_ascii = len(payload['fixture'])
+        self.assertEqual(json.loads(out)['estimated_input_tokens'], ceil((len(text) - non_ascii) / 3.75 + 6))

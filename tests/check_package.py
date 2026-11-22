@@ -283,6 +283,7 @@ def _check_playbooks(members, entrypoint, *, cwd, env):
         'opena2a/ops/__init__.py',
         'opena2a/ops/playbooks.py',
         'opena2a/ops/a2aops.py',
+        'opena2a/ops/dsh.py',
         'opena2a/data/a2aops/patch.yml',
         'opena2a/data/a2aops/harness.mjs',
         'opena2a/data/strategy_review/patch.yml',

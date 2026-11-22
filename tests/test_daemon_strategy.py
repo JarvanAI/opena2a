@@ -132,9 +132,15 @@ summary = "Fixture private policy"
         return json.loads(path.read_text()).get('pending_notice')
 
     def test_first_violation_defers_and_then_merges_only_fixed_review_details(self):
+        self.assert_first_violation_merges(45, '2030-01-01T12:01:01Z')
+
+    def test_completed_review_merges_when_timeout_is_shorter_than_poll_interval(self):
+        self.assert_first_violation_merges(30, '2030-01-01T12:01:00Z')
+
+    def assert_first_violation_merges(self, timeout_seconds, next_poll):
         from concurrent.futures import Future
 
-        self.enable_reviews()
+        self.enable_reviews(f'timeout_seconds = {timeout_seconds}\n')
         self.expect('claude/opus')
         jobs = {}
         future = Future()
@@ -149,7 +155,7 @@ summary = "Fixture private policy"
             'verdict': 'suspect_regression', 'summary': 'Fixture deepseek-flash <fixture> 22%',
             'findings': [{'message': 'Fixture free text'}] * 2,
         }})
-        self.assertEqual(self.watch('2030-01-01T12:00:50Z', review_jobs=jobs), ())
+        self.assertEqual(self.watch(next_poll, review_jobs=jobs), ())
         self.assertIsNone(self.pending_notice())
         self.sender.assert_called_once()
         message = self.sender.call_args.args[0]
@@ -199,6 +205,20 @@ summary = "Fixture private policy"
         self.assertIsNone(self.pending_notice())
         self.assertEqual(self.sender.call_count, 2)
         self.assertEqual(self.sender.call_args_list[0], self.sender.call_args_list[1])
+        self.assertEqual(self.sender.call_args.args[0], '策略有 1 条期望违反。回复“核对策略”开始。')
+
+    def test_review_timeout_before_next_poll_sends_deterministic_notice(self):
+        from concurrent.futures import Future
+
+        self.enable_reviews()
+        self.expect('claude/opus')
+        future, jobs = Future(), {}
+        self.watch(schedule_review=lambda *args: future, review_jobs=jobs)
+        future.set_result({'status': 'failed', 'error_code': 'review_timeout'})
+        self.assertEqual(self.watch('2030-01-01T12:01:00Z', review_jobs=jobs), ('strategy_review_timeout',))
+        self.assertIsNone(self.pending_notice())
+        self.sender.assert_called_once()
+        self.assertEqual(self.sender.call_args.args[0], '策略有 1 条期望违反。回复“核对策略”开始。')
 
     def test_disabled_unchanged_and_comment_only_diffs_never_schedule(self):
         from unittest.mock import Mock
@@ -215,7 +235,7 @@ summary = "Fixture private policy"
     def test_independent_notice_is_only_for_suspect_regression_and_throttles_daily(self):
         from concurrent.futures import Future
 
-        self.enable_reviews('notify_on = ["needs_human", "suspect_regression"]\n')
+        self.enable_reviews('notify_on = ["suspect_regression"]\n')
         self.watch()
         jobs = {}
         for index, (verdict, time) in enumerate((

@@ -59,16 +59,8 @@ def _parse_secret_value(value: str) -> str:
     return val
 
 
-def read_secret(name: str, *, file_only: bool = False) -> str | None:
-    """Read config_dir()/secrets.env, with an optional environment override."""
-    if not file_only:
-        env_val = os.environ.get(name)
-        if env_val:
-            return env_val
-    secrets_file = config_dir() / 'secrets.env'
-    if not secrets_file.is_file():
-        return None
-    for raw in secrets_file.read_text(encoding='utf-8').splitlines():
+def _secret_from_lines(name, lines):
+    for raw in lines:
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
@@ -81,3 +73,15 @@ def read_secret(name: str, *, file_only: bool = False) -> str | None:
             cleaned = _parse_secret_value(val)
             return cleaned if cleaned else None
     return None
+
+
+def read_secret(name: str, *, file_only: bool = False) -> str | None:
+    """Read config_dir()/secrets.env, with an optional environment override."""
+    if not file_only:
+        env_val = os.environ.get(name)
+        if env_val:
+            return env_val
+    secrets_file = config_dir() / 'secrets.env'
+    if not secrets_file.is_file():
+        return None
+    return _secret_from_lines(name, secrets_file.read_text(encoding='utf-8').splitlines())

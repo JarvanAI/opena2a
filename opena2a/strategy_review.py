@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .daemon.delivery import atomic_private_text
 from .ops.dsh import require_version, run_dsh, valid_session_id
-from .paths import read_secret
+from .paths import _secret_from_lines, config_dir
 from .quota.deepseek import read_dsh_key
 from .quota.model import QuotaSourceError
 from .router.rules import RouteRulesError
@@ -28,6 +28,7 @@ _SEVERITIES = ('info', 'warn', 'high')
 _CATEGORIES = ('regression', 'protected_rule', 'expectation_violation', 'coverage_gap', 'truncation', 'other')
 _SCOPE = re.compile(r'[a-z0-9_+./,-]{1,64}')
 _RULE = re.compile(r'R-[a-z][a-z0-9-]{0,47}')
+_STOPPED = 'review_stopped'
 _FAILURES = {
     'review_payload_rejected', 'review_credential_missing', 'review_provider_unavailable',
     'review_timeout', 'review_provider_error', 'review_invalid_output', 'review_storage_error',
@@ -44,7 +45,7 @@ class StrategyReviewProvider(Protocol):
 
 class ReviewError(ValueError):
     def __init__(self, code: str, *, attempted: bool = True):
-        self.code = code if code in _FAILURES else 'review_provider_error'
+        self.code = code if code == _STOPPED or code in _FAILURES else 'review_provider_error'
         self.attempted = attempted
         super().__init__(self.code)
 
@@ -215,7 +216,7 @@ def _complete(folder, record, *, token, started, day, attempted):
         _write_json(folder / 'reviews' / f'{key}.json', record)
         failures.pop(key, None)
         index['latest_key'] = key
-    else:
+    elif record['status'] == 'failed':
         failures[key] = {'at': record['reviewed_at'], 'error_code': record['error_code']}
         index['failures'] = dict(sorted(failures.items(), key=lambda item: item[1]['at'])[-20:])
     _write_json(folder / 'review-index.json', index)
@@ -238,6 +239,8 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
         return {**record, 'error_code': 'review_disabled'}
     if not diff.has_substantive_changes:
         return {**record, 'error_code': 'review_no_changes'}
+    if stop is not None and stop.is_set():
+        return {**record, 'error_code': _STOPPED}
     try:
         guard_private_text(diff.text)
         if len(diff.text.encode()) > settings.max_input_chars:
@@ -253,6 +256,8 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
             if not refresh and (cached := cached_review(folder, diff, settings)) is not None:
                 return {**cached, 'status': 'cached'}
             index = _read_index(folder)
+            if stop is not None and stop.is_set():
+                return {**record, 'error_code': _STOPPED}
             day, skipped = _reserve(index, record, settings, started, token, automatic=automatic,
                                     refresh=refresh, ignore_limit=ignore_limit)
             if skipped:
@@ -267,7 +272,7 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
     try:
         result = validate_result(provider.review(json.loads(diff.text), timeout=settings.timeout_seconds, stop=stop))
     except ReviewError as error:
-        record.update(status='failed', error_code=error.code)
+        record.update(status='skipped' if error.code == _STOPPED else 'failed', error_code=error.code)
         attempted = error.attempted
     except Exception:
         record.update(status='failed', error_code='review_provider_error')
@@ -282,15 +287,31 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
     return record
 
 
+def _file_credential(name):
+    try:
+        fd = os.open(config_dir() / 'secrets.env', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode)
+                or stat.S_IMODE(info.st_mode) & ~0o600):
+            raise OSError('review_credential_permissions')
+        with os.fdopen(fd, encoding='utf-8', closefd=False) as source:
+            return _secret_from_lines(name, source.read().splitlines())
+    finally:
+        os.close(fd)
+
+
 def _credential():
     name = 'DEEPSEEK_API_KEY'
-    if key := os.environ.get(name):
+    if key := (os.environ.get(name) or '').strip():
         return key
     try:
-        if key := read_secret(name, file_only=True):
+        if key := (_file_credential(name) or '').strip():
             return key
-    except (OSError, UnicodeError):
-        pass
+    except (AttributeError, OSError, UnicodeError):
+        raise ReviewError('review_credential_missing', attempted=False) from None
     try:
         if key := read_dsh_key():
             return key
@@ -351,12 +372,18 @@ class DshStrategyReviewer:
                 atomic_private_text(turn / 'input.json', text)
                 argv = ['dsh', '--profile', 'headless', '--patch', str(turn / 'patch.yml'),
                         '--json', 'opena2a-strategy-review']
+                proof_path = turn / 'session.json'
                 attempted = not probe
-                run_dsh(self.runner, argv, env, timeout=timeout, max_bytes=1024 * 1024, stop=stop)
-                proof = _read_private(turn / 'session.json')
+                try:
+                    run_dsh(self.runner, argv, env, timeout=timeout, max_bytes=1024 * 1024, stop=stop)
+                except CommandError as error:
+                    if error.code != 'timeout':
+                        attempted = attempted and proof_path.exists()
+                    raise
+                proof = _read_private(proof_path)
                 if (proof is None or proof.get('ready') is not True
                         or not valid_session_id(proof.get('session_id'))):
-                    raise ReviewError('review_provider_unavailable', attempted=attempted)
+                    raise ReviewError('review_provider_unavailable', attempted=attempted and proof is not None)
                 if probe:
                     return None
                 try:
@@ -364,7 +391,9 @@ class DshStrategyReviewer:
                 except (OSError, ValueError):
                     raise ReviewError('review_invalid_output') from None
         except CommandError as error:
-            if probe or not attempted or error.code == 'not_installed':
+            if error.code == 'stopped':
+                raise ReviewError(_STOPPED, attempted=attempted) from None
+            if not attempted or error.code == 'not_installed':
                 raise ReviewError('review_provider_unavailable', attempted=False) from None
             code = 'review_timeout' if error.code == 'timeout' else 'review_provider_error'
             raise ReviewError(code) from None

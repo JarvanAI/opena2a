@@ -127,3 +127,11 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.run_review(automatic=True)['status'], 'ok')
         self.assertEqual(self.run_review(self.diff('review'), automatic=True)['error_code'], 'review_cooldown')
         self.assertEqual(self.run_review(self.diff('review'), automatic=True, refresh=True)['status'], 'ok')
+
+    def test_stopped_queue_does_not_reserve_or_call_provider(self):
+        stop = Event()
+        stop.set()
+        result = self.run_review(stop=stop, automatic=True)
+        self.assertEqual((result['status'], result['error_code']), ('skipped', 'review_stopped'))
+        self.assertFalse(self.root.exists())
+        self.provider.review.assert_not_called()

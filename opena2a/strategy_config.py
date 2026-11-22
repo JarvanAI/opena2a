@@ -113,7 +113,7 @@ def _llm_review(data, code: str) -> LlmReviewSettings:
         if type(counts[key]) is not int or not low <= counts[key] <= high:
             raise RouteRulesError(code)
     notify_on = _sequence(data.get('notify_on', list(defaults.notify_on)),
-                          ('suspect_regression', 'needs_human').__contains__, code)
+                          ('suspect_regression',).__contains__, code)
     return LlmReviewSettings(enabled=enabled, provider=provider, model=model, notify_on=notify_on, **counts)
 
 

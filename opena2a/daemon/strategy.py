@@ -122,14 +122,13 @@ def _delivered(code, codes):
     return code == 'recorded'
 
 
-def _flush_notice(state_path, state, channel, now, completed, codes):
+def _flush_notice(state_path, state, channel, completed, codes):
     pending = state.get('pending_notice')
     if pending is None:
         return
     result = completed.pop(pending['cache_key'], None)
     created = utc_now(pending['created_at'])
-    age = (utc_now(now) - created).total_seconds()
-    review = result[1] if result and 0 <= age <= pending['timeout_seconds'] + 15 else None
+    review = result[1] if result else None
     status = channel.strategy_notice(pending['counts'], pending['trigger'], pending['created_at'],
                                      mode=pending['mode'], review=review)
     if _delivered(status, codes):
@@ -166,7 +165,7 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
     jobs = {} if review_jobs is None else review_jobs
     codes = []
     completed = _collect_reviews(jobs, codes)
-    _flush_notice(state_path, state, channel, now, completed, codes)
+    _flush_notice(state_path, state, channel, completed, codes)
     if not (config_dir() / RSI_FILE).is_file():
         return tuple(codes)
     settings = load_settings()
@@ -201,7 +200,7 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
     if due:
         if pending is None:
             state['pending_notice'] = {
-                'created_at': format_utc(now), 'cache_key': key, 'counts': due, 'timeout_seconds': llm.timeout_seconds,
+                'created_at': format_utc(now), 'cache_key': key, 'counts': due,
                 'mode': settings.channel, 'trigger': settings.review_triggers[0],
             }
         else:
@@ -226,5 +225,5 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
             codes.append('strategy_review_failed')
             key = None
     if due and pending is None and key is None:
-        _flush_notice(state_path, state, channel, now, {}, codes)
+        _flush_notice(state_path, state, channel, {}, codes)
     return tuple(codes)

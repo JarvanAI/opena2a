@@ -5,13 +5,17 @@ from shutil import which
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from opena2a.quota.model import QuotaSourceError
 from opena2a.runner import CommandError
-from opena2a.strategy_review import DshStrategyReviewer, ReviewError
+from opena2a.strategy_config import LlmReviewSettings
+from opena2a.strategy_review import DshStrategyReviewer, ReviewError, run_review
+from opena2a.strategy_review_diff import build_diff
 from test_strategy_review import GOOD
+from test_strategy_review_diff import route, snapshot
 
 
 SESSION = 'session-00000000-0000-4000-8000-000000000001'
@@ -21,13 +25,23 @@ PAYLOAD = {'schema': 'opena2a.strategy_diff.v1', 'summary': {'changed': 1}, 'fix
 class DshTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.env = self.enterContext(patch.dict(os.environ, {'UNRELATED_TEST_VAR': 'fixture'}))
+        self.config = self.root / 'config'
+        self.config.mkdir()
+        self.home = self.root / 'home'
+        self.env = self.enterContext(patch.dict(os.environ, {
+            'UNRELATED_TEST_VAR': 'fixture', 'OPENA2A_CONFIG_DIR': str(self.config), 'HOME': str(self.home),
+        }))
         self.env.pop('DEEPSEEK_API_KEY', None)
-        self.read_secret = self.enterContext(patch('opena2a.strategy_review.read_secret', return_value=None))
-        self.read_dsh_key = self.enterContext(patch('opena2a.strategy_review.read_dsh_key', return_value='fixture-dsh'))
+        self.secrets = self.config / 'secrets.env'
+        self.dsh_credentials = self.home / '.dsh' / '.credentials.yaml'
+        self.dsh_credentials.parent.mkdir(parents=True)
+        self.dsh_credentials.write_text('refs:\n  DEEPSEEK_API_KEY: fixture-dsh\n')
+        self.dsh_credentials.chmod(0o600)
         self.turns = []
-        self.fail = None
+        self.runner_failure = None
+        self.prove_on_error = False
         self.version = '0.2.2-rc.3'
+        self.payload = PAYLOAD
 
     def runner(self, argv, *, env, timeout, max_bytes):
         turn = Path(env['DSH_HOME'])
@@ -44,12 +58,12 @@ class DshTests(unittest.TestCase):
                                 '--json', 'opena2a-strategy-review'])
         self.assertEqual(stat.S_IMODE((turn / 'input.json').stat().st_mode), 0o600)
         self.assertIn('deepseek-v4-pro', (turn / 'patch.yml').read_text())
-        if isinstance(self.fail, CommandError):
-            raise self.fail
-        if self.fail != 'no-proof':
+        if self.runner_failure != 'no-proof' and (not isinstance(self.runner_failure, CommandError) or self.prove_on_error):
             self.write(turn / 'session.json', {'ready': True, 'session_id': SESSION})
-        if env.get('OPENA2A_STRATEGY_REVIEW_PROBE') != '1' and self.fail != 'no-result':
-            self.assertEqual(json.loads((turn / 'input.json').read_text()), PAYLOAD)
+        if isinstance(self.runner_failure, CommandError):
+            raise self.runner_failure
+        if env.get('OPENA2A_STRATEGY_REVIEW_PROBE') != '1' and self.runner_failure != 'no-result':
+            self.assertEqual(json.loads((turn / 'input.json').read_text()), self.payload)
             self.assertEqual(timeout, 45)
             self.write(turn / 'review.json', GOOD)
         return 'unused output'
@@ -62,26 +76,48 @@ class DshTests(unittest.TestCase):
         return DshStrategyReviewer(self.root, 'deepseek-v4-pro', runner=self.runner)
 
     def test_credential_priority_and_per_turn_disposal(self):
-        self.env['DEEPSEEK_API_KEY'] = 'fixture-env'
+        self.secrets.write_text('export DEEPSEEK_API_KEY="fixture-file" # fixture\n')
+        self.secrets.chmod(0o600)
+        self.env['DEEPSEEK_API_KEY'] = '  fixture-env  '
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
-        self.read_secret.assert_not_called()
-        self.read_dsh_key.assert_not_called()
-        del self.env['DEEPSEEK_API_KEY']
-        self.read_secret.return_value = 'fixture-file'
+        self.env['DEEPSEEK_API_KEY'] = ' \t '
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
-        self.read_secret.assert_called_once_with('DEEPSEEK_API_KEY', file_only=True)
-        self.read_dsh_key.assert_not_called()
-        self.read_secret.return_value = None
+        self.secrets.chmod(0o400)
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
-        self.read_dsh_key.assert_called_once()
+        self.secrets.unlink()
+        self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
         self.assertEqual([env['DEEPSEEK_API_KEY'] for _, env in self.turns],
-                         ['fixture-env', 'fixture-file', 'fixture-dsh'])
-        self.assertEqual(len({turn for turn, _ in self.turns}), 3)
+                         ['fixture-env', 'fixture-file', 'fixture-file', 'fixture-dsh'])
+        self.assertEqual(len({turn for turn, _ in self.turns}), 4)
         self.assertTrue(all(not turn.exists() for turn, _ in self.turns))
-        self.assertEqual(list(self.root.iterdir()), [self.root / 'strategy'])
+        self.assertEqual(set(self.root.iterdir()), {self.config, self.home, self.root / 'strategy'})
+
+    def test_unsafe_secrets_file_is_rejected_without_falling_back(self):
+        runner = Mock()
+        reviewer = DshStrategyReviewer(self.root, 'deepseek-flash', runner=runner)
+        self.secrets.write_text('DEEPSEEK_API_KEY=fixture-file\n')
+        for mode in (0o644, 0o700):
+            self.secrets.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaisesRegex(ReviewError, 'review_credential_missing') as raised:
+                reviewer.review(PAYLOAD, timeout=45)
+            self.assertFalse(raised.exception.attempted)
+        target = self.config / 'fixture-target'
+        self.secrets.rename(target)
+        target.chmod(0o600)
+        self.secrets.symlink_to(target)
+        for state in ('linked', 'dangling', 'fifo'):
+            if state == 'dangling':
+                target.unlink()
+            elif state == 'fifo':
+                self.secrets.unlink()
+                os.mkfifo(self.secrets, 0o600)
+            with self.subTest(state=state), self.assertRaisesRegex(ReviewError, 'review_credential_missing'):
+                reviewer.review(PAYLOAD, timeout=45)
+        runner.assert_not_called()
 
     def test_missing_credential_avoids_all_subprocesses(self):
-        self.read_dsh_key.side_effect = QuotaSourceError('dsh_credential_missing')
+        self.dsh_credentials.unlink()
+        self.env['DEEPSEEK_API_KEY'] = ' \t '
         runner = Mock()
         reviewer = DshStrategyReviewer(self.root, 'deepseek-flash', runner=runner)
         with self.assertRaisesRegex(ReviewError, 'review_credential_missing') as raised:
@@ -95,21 +131,69 @@ class DshTests(unittest.TestCase):
             self.reviewer().review(PAYLOAD, timeout=45)
         self.assertEqual(self.turns, [])
         self.version = '0.2.2-rc.3'
-        for failure, expected in ((CommandError('timeout'), 'review_timeout'),
-                                  (CommandError('exit_1'), 'review_provider_error'),
-                                  ('no-proof', 'review_provider_unavailable'),
-                                  ('no-result', 'review_invalid_output')):
-            with self.subTest(failure=failure), self.assertRaisesRegex(ReviewError, expected):
-                self.fail = failure
-                self.reviewer().review(PAYLOAD, timeout=45)
+        for failure, proof, expected, attempted in (
+            (CommandError('timeout'), False, 'review_timeout', True),
+            (CommandError('exit_1'), False, 'review_provider_unavailable', False),
+            (CommandError('exit_1'), True, 'review_provider_error', True),
+            ('no-proof', False, 'review_provider_unavailable', False),
+            ('no-result', True, 'review_invalid_output', True),
+        ):
+            with self.subTest(failure=failure, proof=proof):
+                self.runner_failure = failure
+                self.prove_on_error = proof
+                with self.assertRaisesRegex(ReviewError, expected) as raised:
+                    self.reviewer().review(PAYLOAD, timeout=45)
+                self.assertEqual(raised.exception.attempted, attempted)
         self.assertTrue(all(not turn.exists() for turn, _ in self.turns))
 
+    def test_stopped_turn_releases_reservation_without_creating_failure_cooldown(self):
+        diff = build_diff(snapshot(), snapshot([route('design')]), 'confirmed')
+        self.payload = diff.payload
+        settings = LlmReviewSettings(model='deepseek-v4-pro')
+        folder = self.root / 'strategy'
+        index = folder / 'review-index.json'
+        self.runner_failure = CommandError('stopped')
+        for proof in (False, True):
+            stop = Event()
+            self.prove_on_error = proof
+
+            def runner(argv, **options):
+                if argv != ['dsh', '--version']:
+                    stop.set()
+                return self.runner(argv, **options)
+
+            provider = DshStrategyReviewer(self.root, settings.model, runner=runner)
+            result = run_review(folder, diff, settings, provider, stop=stop)
+            with self.subTest(proof=proof):
+                self.assertEqual((result['status'], result['error_code']), ('skipped', 'review_stopped'))
+                state = json.loads(index.read_text())
+                self.assertEqual(state['failures'], {})
+                self.assertEqual(state['in_flight'], {})
+                self.assertEqual(sum(state['daily_calls'].values()), int(proof))
+        self.runner_failure = None
+        self.assertEqual(run_review(folder, diff, settings, self.reviewer())['status'], 'ok')
+
     def test_probe_uses_no_credentials(self):
-        self.env['DEEPSEEK_API_KEY'] = 'fixture-env'
-        self.assertEqual(self.reviewer().probe(), 'strategy_review_harness_verified')
+        with patch('opena2a.strategy_review._credential', side_effect=AssertionError('probe read credentials')):
+            self.assertEqual(self.reviewer().probe(), 'strategy_review_harness_verified')
         self.assertNotIn('DEEPSEEK_API_KEY', self.turns[0][1])
-        self.read_secret.assert_not_called()
-        self.read_dsh_key.assert_not_called()
+        self.assertEqual(self.turns[0][1]['OPENA2A_STRATEGY_REVIEW_PROBE'], '1')
+
+    def test_patch_explicitly_disables_authentication_plugins(self):
+        patch_file = Path(__file__).resolve().parents[1] / 'opena2a/data/strategy_review/patch.yml'
+        for plugin in ('deepseek-account', 'credentials'):
+            with self.subTest(plugin=plugin):
+                self.assertIn(f'- id: {plugin}\n  disabled: true\n', patch_file.read_text())
+
+    def test_wheel_contract_requires_shared_dsh_module(self):
+        from check_package import CheckFailure, REPO_ROOT, _check_playbooks
+
+        module = 'opena2a/ops/dsh.py'
+        members = {path.relative_to(REPO_ROOT).as_posix() for path in (REPO_ROOT / 'opena2a').rglob('*')}
+        members.remove(module)
+        with (patch('check_package._run', return_value=SimpleNamespace(stdout='{"playbooks": []}')),
+              self.assertRaisesRegex(CheckFailure, 'opena2a/ops/dsh.py')):
+            _check_playbooks(members, 'fixture-entrypoint', cwd=self.root, env={})
 
     @unittest.skipUnless(which('node'), 'Node is needed to exercise the DSH harness module.')
     def test_node_restricts_every_tool_and_records_only_one_valid_submission(self):
