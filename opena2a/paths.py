@@ -2,8 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
+
+
+_path_home: ContextVar[Path | None] = ContextVar('path_home', default=None)
+
+
+@contextmanager
+def use_path_home(home: Path | None):
+    """Scope the home used by default data and config paths."""
+    token = _path_home.set(home)
+    try:
+        yield
+    finally:
+        _path_home.reset(token)
 
 
 def data_dir() -> Path:
@@ -11,7 +26,7 @@ def data_dir() -> Path:
     override = os.environ.get('OPENA2A_DATA_DIR')
     if override:
         return Path(override)
-    return Path.home() / '.local' / 'share' / 'opena2a'
+    return (_path_home.get() or Path.home()) / '.local' / 'share' / 'opena2a'
 
 
 def config_dir() -> Path:
@@ -19,7 +34,7 @@ def config_dir() -> Path:
     override = os.environ.get('OPENA2A_CONFIG_DIR')
     if override:
         return Path(override)
-    return Path.home() / '.config' / 'opena2a'
+    return (_path_home.get() or Path.home()) / '.config' / 'opena2a'
 
 
 def db_path() -> Path:
