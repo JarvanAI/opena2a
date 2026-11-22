@@ -429,6 +429,47 @@ class BackupBoundaries(unittest.TestCase):
             poll(rows=(fresh,), at=next_day)
             self.assertEqual(open_codes(), set())
 
+    def test_poll_matches_launched_backup_predecessor_with_missing_agent_identity(self):
+        from opena2a.daemon.orca import RuntimeSnapshot, Session, _key
+        from opena2a.daemon.service import DaemonConfig
+        from opena2a.ops.rootorc_handoff import poll_backups
+        from opena2a.quota.forecast import load_quota_rules
+
+        identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
+        runtime = 'fixture-runtime'
+        cfg = RegistryConfig({'fixture': True}, 'local', runtime, b'x' * 32)
+        scope = '1' * 64
+        spec = {'runtime': runtime, 'registry': identity, 'handle': 'term_source',
+                'account': CLAUDE.id, 'incarnation': 'inc-source'}
+        owner = _key(cfg.secret, 'recipient', *identity)
+        key = _key(cfg.secret, runtime, 'terminal', spec['handle'], spec['incarnation'])
+
+        for agent, phase in (('codex', 'launched'), (None, 'handoff_ready')):
+            with (self.subTest(agent=agent),
+                  patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[CLAUDE]),
+                  patch('opena2a.ops.rootorc_handoff.RootorcHost') as construct):
+                root = self.root / str(agent)
+                store = OperationPlans(root / 'rootorc-backup', clock=lambda: NOW)
+                plan = store.create(spec)
+                host = construct.return_value
+                host.config = DaemonConfig()
+                host.operator.return_value = (tuple(identity), 'term_operator', 'inc', (3, 4))
+                host.ready_backup.return_value = SimpleNamespace(incarnation='inc-backup')
+                store.authorize(plan, host, pid=3)
+                with store.locked(plan) as record:
+                    record.update(phase='launched', replacement='term_backup', launch_incarnation='inc-backup',
+                                  route={'agent': 'antigravity'})
+                    store.save(record)
+                session = Session(key, agent, owner=owner, scope=scope,
+                                  session_ref={'terminal_handle': spec['handle']})
+                snapshot = RuntimeSnapshot('active', True, scope, (session,), registry_config=cfg,
+                                           runtime_id=runtime, routing_ready=True)
+                poll_backups(self.conn, root=root, snapshot=snapshot, rows=[FIVE_HOURS],
+                             quota_rules=load_quota_rules(), now=NOW, runner=Mock())
+                result = store.read(plan)
+                self.assertEqual(result['phase'], phase)
+                self.assertEqual(result.get('backup_incarnation'), 'inc-backup' if agent is None else None)
+
     def test_backup_status_reads_only_approved_receipt_review_and_open_scoped_codes(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -539,8 +580,7 @@ class BackupBoundaries(unittest.TestCase):
         )]}
 
         def screen(prompt):
-            return {'terminal': composer_screen(endpoint, prompt, prefix=('Press esc to dismiss',),
-                                                truncated=False, limited=False)}
+            return {'terminal': composer_screen(endpoint, prompt, prefix=('fixture output',) * 76)}
 
         empty, draft = screen('>'), screen('> fixture draft')
         runs = {'runs': [], 'nextCursor': None}
