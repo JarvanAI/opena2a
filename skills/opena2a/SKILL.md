@@ -24,15 +24,16 @@ description: >-
    live Orca terminal binding and `ao agent-registry show`. If the record,
    role, or Run membership is missing, complete the `orca-a2a-comm`
    Registry-first initialization and the rootorc role and membership steps
-   in `opena2a playbook show P-rootorc-handoff`. Read back your identity
-   before continuing.
+   in `opena2a playbook show P-rootorc-handoff`. Use
+   `opena2a rootorc bind --terminal "$ORCA_TERMINAL_HANDLE" --project '<project-id>'`
+   for onboarding step 4, then read back your identity.
 2. Follow the playbook preflight. Require one tracked system Claude account,
    a live system-config Claude Code process, an Orca Run you coordinate,
    exactly one matching local Registry binding with role `rootorc` and that
    Run membership, zero unresolved assignments, and the same local worktree.
    Verify daemon health and at least one eligible backup route.
 3. Run `opena2a rootorc backup --terminal "$ORCA_TERMINAL_HANDLE"`. Keep the
-   `plan_id` from `awaiting_approval`. Review the ordered candidates and
+   `plan_id` and `handoff_command` from `awaiting_approval`. Review the ordered candidates and
    have a verified Registry rootorc run `opena2a rootorc backup --confirm
    <plan-id>`. For explicit Human approval, add `--approved-by human
    --asked-at <UTC-time>` in the same terminal that asked after plan creation.
@@ -43,8 +44,10 @@ description: >-
    daemon launches the approved backup near exhaustion in the same worktree.
    On confirmed exhaustion it wakes the verified, idle backup for takeover.
 5. From the backup, run `opena2a rootorc takeover --plan-id <plan-id>` with
-   `--prepare`, then `--read --digest <digest> --offset <offset>` until the
-   receipts cover the full packet, then `--commit`. Verify `taken_over`
+   `--prepare`. If the predecessor left an unregistered private handoff,
+   add `--handoff-file <private-file>` on the first prepare. Use
+   `--read --digest <digest> --offset <offset>` until the receipts cover
+   the full packet, then `--commit`. Verify `taken_over`
    and the new Run coordinator and Registry binding.
 
 Use `opena2a rootorc backup --status <plan-id>` to inspect daemon review or
@@ -53,7 +56,7 @@ recovery steps.
 
 | Code | Fix |
 | --- | --- |
-| `registry_unverified` | Follow playbook onboarding. Match one live local Registry record with role `rootorc`, add its exact Run membership, and resolve every outstanding directory assignment. |
+| `registry_unverified` | Use the JSON `reason` and the playbook's “Diagnose Registry verification” table. For `run_membership_missing`, bind the current Run in onboarding step 4. |
 | `run_unverified` | Read `orca orchestration run-current` with your handle. Create a Run if needed and verify that Orca reports your terminal as its coordinator. |
 | `claude_account_unverified` | Configure exactly one tracked Claude account and verify the terminal uses the system Claude config and authentication. |
 | `backup_routes_unavailable` | Run `opena2a models inventory` and check the rootorc routing rules for an eligible independent route with a tracked, usable account and matching launch profile. |

@@ -21,6 +21,7 @@ from ..ops.agy_draft_input import AGY_PROMPTS, composer_frame
 from ..paths import read_secret
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
+from ..redact import redact_lines
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..timeutil import format_utc, utc_now
 from .orca import (
@@ -552,7 +553,7 @@ def ready_screen(reader, endpoint, *, require_empty=False):
     elif ('draft' not in screen or screen['draft'] not in empty_drafts
           or not any(line.strip() in _READY_PROMPTS.get(endpoint.agent, ()) for line in tail[-8:])):
         return ()
-    return tuple(tail)
+    return redact_lines(tail)
 
 
 class OrcaTransport:

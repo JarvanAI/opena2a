@@ -33,9 +33,10 @@ _CLAUDE_SETUP_PROMPTS = tuple(re.compile(pattern, re.I) for pattern in (
 
 
 class RelocateError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, reason: str | None = None):
         super().__init__(code)
         self.code = code
+        self.reason = reason
 
 
 @dataclass(frozen=True, repr=False)
@@ -371,7 +372,7 @@ class RelocationHost(LocalHost):
             raise RelocateError('run_conflict')
         registry = self.registry_identity(reader, endpoint)
         if runs and registry is None:
-            raise RelocateError('registry_unverified')
+            raise RelocateError('registry_unverified', reason=self._missing_registry_reason())
         launch_title = row.get('title')
         return {'runtime': reader.runtime_id, 'handle': handle, 'incarnation': endpoint.incarnation,
                 'workspace': endpoint.workspace, 'worktree': str(source_path), 'tab': row['tabId'],
@@ -388,30 +389,48 @@ class RelocationHost(LocalHost):
                 'run': runs[0] if runs else None, 'registry': registry}
 
     def registry_identity(self, reader, endpoint, *, run=None):
-        from ..directory import read_directory
+        from ..directory import filter_agents, read_directory
 
         if self.config.directory is None:
             return None
         directory = read_directory(self.config.directory, runner=reader.run, private_binding=True)
-        if (not directory or directory.get('classification', {}).get('status') != 'ok'
-                or any(item.get('status') != 'ok' for item in directory.get('sources', ()))):
-            raise RelocateError('registry_unverified')
+        agent = self._registry_agent(reader, endpoint, directory, require_rootorc=run is not None)
+        if agent is None:
+            return None
+        if run is not None:
+            if directory.get('unresolved_assignments'):
+                raise RelocateError('registry_unverified', reason='unresolved_assignments')
+            if not filter_agents([agent], run_key=('orca', reader.runtime_id, run)):
+                raise RelocateError('registry_unverified', reason='run_membership_missing')
+        return agent['key']
+
+    def _missing_registry_reason(self):
+        return 'directory_unconfigured' if self.config.directory is None else 'record_missing'
+
+    @staticmethod
+    def _registry_agent(reader, endpoint, directory, *, require_rootorc=False, require_bindings=True):
+        if not directory or any(item.get('status') != 'ok' for item in directory['sources']):
+            raise RelocateError('registry_unverified', reason='directory_source_error')
+        if require_bindings and directory['classification']['status'] != 'ok':
+            raise RelocateError('registry_unverified', reason='bindings_error')
         found = [agent for agent in directory['agents']
                  if agent.get('role') != 'retired'
                  and agent.get('orca_binding', {}).get('runtimeId') == reader.runtime_id
                  and agent.get('orca_binding', {}).get('terminalHandle') == endpoint.handle]
         if not found:
             return None
-        if (len(found) != 1 or found[0]['orca_binding'].get('incarnationId') != endpoint.incarnation
-                or found[0]['orca_binding'].get('worktreeId') != endpoint.workspace
-                or found[0]['worktree_path'] != endpoint.path or found[0]['host_status'] != 'local'):
-            raise RelocateError('registry_unverified')
+        if len(found) != 1:
+            raise RelocateError('registry_unverified', reason='multiple_records')
         agent = found[0]
-        if run is not None and (directory.get('unresolved_assignments') or agent['role'] != 'rootorc'
-                                or not any((item.get('run') or {}).get('key') == ['orca', reader.runtime_id, run]
-                                           for item in agent['memberships'])):
-            raise RelocateError('registry_unverified')
-        return agent['key']
+        if (agent['orca_binding'].get('incarnationId') != endpoint.incarnation
+                or agent['orca_binding'].get('worktreeId') != endpoint.workspace
+                or agent['worktree_path'] != endpoint.path):
+            raise RelocateError('registry_unverified', reason='binding_mismatch')
+        if agent['host_status'] != 'local':
+            raise RelocateError('registry_unverified', reason='host_not_local')
+        if require_rootorc and agent['role'] != 'rootorc':
+            raise RelocateError('registry_unverified', reason='role_not_rootorc')
+        return agent
 
     def exit_source(self, spec, request_id):
         reader = self.reader(spec['runtime'])

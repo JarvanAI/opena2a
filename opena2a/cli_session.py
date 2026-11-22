@@ -37,6 +37,7 @@ def main(argv=None):
     helper = commands.add_parser('resume', help=argparse.SUPPRESS)
     helper.add_argument('--plan-id', required=True)
     args = parser.parse_args(argv)
+    reason = None
     try:
         store = OperationPlans(data_dir() / 'session-relocate')
         if args.command == 'resume':
@@ -86,9 +87,13 @@ def main(argv=None):
         return 0
     except (PlanError, RelocateError, RelocationError, PlaybookError, DaemonError, SwitchError, CoordinationError) as error:
         code = str(error)
+        reason = getattr(error, 'reason', None)
     except CommandError as error:
         code = error.code
     except Exception:
         code = 'relocation_unavailable'
-    print(json.dumps({'code': code}))
+    view = {'code': code}
+    if reason:
+        view['reason'] = reason
+    print(json.dumps(view))
     return 2

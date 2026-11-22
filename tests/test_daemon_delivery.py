@@ -53,6 +53,18 @@ class Transport:
 
 
 class ReadyScreenTests(unittest.TestCase):
+    def test_ready_screen_redacts_email_after_validating_the_composer(self):
+        from opena2a.daemon.delivery import ready_screen
+        from test_agy_switch import composer_screen
+
+        endpoint = SimpleNamespace(handle='term_fixture', incarnation='fixture-inc', agent='antigravity')
+        reader = Mock()
+        email = 'synthetic.user+tag' + '@' + 'fixture.invalid'
+        screen = composer_screen(endpoint, '>', prefix=(f'Welcome {email}',), truncated=False, limited=False)
+        reader.query.return_value = {'terminal': screen}
+        self.assertIn('Welcome <email>', ready_screen(reader, endpoint, require_empty=True))
+        self.assertIn(f'Welcome {email}', screen['tail'])
+
     def test_agy_infers_empty_draft_from_the_current_composer(self):
         from opena2a.daemon.delivery import ready_screen
         from test_agy_switch import AGY_STATUS_FOOTER, composer_screen

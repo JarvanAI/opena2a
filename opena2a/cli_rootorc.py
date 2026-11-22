@@ -15,6 +15,7 @@ from .ops.agy_switch_host import default_home
 from .ops.coordination import CoordinationError
 from .ops.operation_plan import OperationPlans, PlanError, route_selector
 from .ops.playbooks import PlaybookError
+from .ops.rootorc_bind import bind_membership
 from .ops.rootorc_handoff import (
     RootorcHost, catalog_routes, open_backup_events, prepare_takeover, read_takeover, reconcile_takeover,
     record_handoff, take_over, transfer_status,
@@ -88,6 +89,12 @@ def main(argv=None):
     backup.add_argument('--asked-at')
     backup.add_argument('--route', action='append', metavar='AGENT/MODEL/EFFORT',
                         help='Limit confirmation to a planned route (repeatable)')
+    bind = commands.add_parser('bind')
+    bind.add_argument('--terminal', required=True)
+    bind.add_argument('--project', required=True)
+    bind.add_argument('--project-name')
+    bind.add_argument('--run-title')
+    bind.add_argument('--dry-run', action='store_true')
     handoff = commands.add_parser('handoff')
     handoff.add_argument('--plan-id', required=True)
     handoff.add_argument('--file')
@@ -103,22 +110,33 @@ def main(argv=None):
     takeover.add_argument('--digest')
     takeover.add_argument('--offset', type=int, default=0)
     takeover.add_argument('--limit', type=int, default=6000)
+    takeover.add_argument('--handoff-file')
     args = parser.parse_args(argv)
+    reason = None
     try:
         home = _agyw_base_home()
         with use_path_home(home):
             return _run(args, home)
     except (PlanError, RelocateError, RelocationError, PlaybookError, DaemonError, SwitchError, CoordinationError) as error:
         code = str(error)
+        reason = getattr(error, 'reason', None)
     except (CommandError, AccountError, StoreError, LaunchError, QuotaSourceError) as error:
         code = error.code
     except Exception:
         code = 'backup_unavailable'
-    print(json.dumps({'code': code}))
+    view = {'code': code}
+    if reason:
+        view['reason'] = reason
+    print(json.dumps(view))
     return 2
 
 
 def _run(args, home):
+    if args.command == 'bind':
+        view = bind_membership(RootorcHost(home=home), args.terminal, project_id=args.project,
+                               project_name=args.project_name, run_title=args.run_title, dry_run=args.dry_run)
+        print(json.dumps(view))
+        return 0
     store = OperationPlans(data_dir() / 'rootorc-backup')
     if args.command == 'handoff':
         code = record_handoff(store, args.plan_id, RootorcHost(home=home), pid=os.getpid(),
@@ -126,12 +144,14 @@ def _run(args, home):
         print(json.dumps(dict(code=code, plan_id=args.plan_id)))
         return 0
     if args.command == 'takeover':
+        if args.handoff_file is not None and not args.prepare:
+            raise PlanError('invalid_arguments')
         host, pid = RootorcHost(home=home), os.getpid()
         if args.read:
             view = read_takeover(store, args.plan_id, host, pid=pid, digest=args.digest,
                                  offset=args.offset, limit=args.limit)
         elif args.prepare:
-            view = prepare_takeover(store, args.plan_id, host, pid=pid)
+            view = prepare_takeover(store, args.plan_id, host, pid=pid, handoff_file=args.handoff_file)
         elif args.reconcile or args.rollback:
             view = reconcile_takeover(store, args.plan_id, host, pid=pid, rollback=args.rollback)
         else:
@@ -171,7 +191,7 @@ def _run(args, home):
         view = dict(code='awaiting_approval', plan_id=plan_id, routes=[
             dict(agent=item['agent'], model=item['model'], effort=item['effort'], account=item['account'])
             for item in routes
-        ])
+        ], handoff_command=f'opena2a rootorc handoff --plan-id {plan_id} --file <private-file>')
     else:
         record = store.authorize(args.confirm or args.revoke, RootorcHost(home=home), pid=os.getpid(),
                                  human=args.approved_by == 'human', asked_at=args.asked_at,

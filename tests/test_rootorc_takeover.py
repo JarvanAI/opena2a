@@ -200,6 +200,56 @@ class TakeoverTests(unittest.TestCase):
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
         self.assertEqual(len(self.writes), 2)
 
+    def test_prepare_attaches_markdown_once_before_predecessor_dialogue(self):
+        path = self.envelope()
+        path.write_text('# Synthetic handoff\n\nContinue the task.')
+        args = ('takeover', '--plan-id', self.plan, '--prepare', '--handoff-file', str(path))
+        code, receipt = self.invoke(202, *args)
+        self.assertEqual((code, receipt['code'], receipt['handoff_source'], receipt['handoff_missing']),
+                         (0, 'handoff_prepared', 'attached_file', False))
+        self.assertFalse(self.store.read(self.plan)['handoff_missing'])
+        path.unlink()
+        self.assertEqual(self.invoke(202, *args), (0, receipt))
+        body = self.pages(receipt)
+        self.assertTrue(body.startswith('# Synthetic handoff\n\nContinue the task.\n\n'))
+        self.assertIn('Synthetic public continuation', body)
+
+    def test_prepare_validates_attachment_and_accepts_handoff_envelope(self):
+        path = self.envelope()
+        args = ('takeover', '--plan-id', self.plan)
+        self.assertEqual(self.invoke(202, *args, '--read', '--handoff-file', str(path)),
+                         (2, {'code': 'invalid_arguments'}))
+        attachment = ('--prepare', '--handoff-file', str(path))
+        path.chmod(0o644)
+        self.assertEqual(self.invoke(202, *args, *attachment), (2, {'code': 'handoff_file_unverified'}))
+        path.chmod(0o600)
+        content = path.read_text()
+        for invalid in (b'  \n', b'\xff', b'{"protocol": "A2A-Handoff-v1", "summary": " "}'):
+            path.write_bytes(invalid)
+            self.assertEqual(self.invoke(202, *args, *attachment), (2, {'code': 'handoff_envelope_invalid'}))
+        link = path.with_name('link.json')
+        link.symlink_to(path)
+        self.assertEqual(self.invoke(202, *args, '--prepare', '--handoff-file', str(link)),
+                         (2, {'code': 'handoff_file_unverified'}))
+        path.write_text(content)
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
+        self.assertEqual(receipt['handoff_source'], 'attached_file')
+        self.assertEqual(json.loads(self.pages(receipt).split('\n\n', 1)[0]), json.loads(content))
+
+    def test_attaching_handoff_preserves_missing_status_when_dialogue_read_fails(self):
+        path = self.envelope()
+        with patch.object(self.host, 'read_predecessor', side_effect=PlanError('history_unavailable')):
+            receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
+        self.assertTrue(receipt['handoff_missing'])
+        self.assertEqual(receipt['coverage'], 'history_unavailable')
+        self.assertEqual(json.loads(self.pages(receipt)), json.loads(path.read_text()))
+
+    def test_prepare_accepts_plain_text_starting_with_a_brace(self):
+        path = self.envelope()
+        path.write_text('{placeholder} is the synthetic argument.')
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
+        self.assertTrue(self.pages(receipt).startswith(path.read_text() + '\n\n'))
+
     def test_partial_transfer_journals_both_sides_and_replays_without_rebinding_run(self):
         self.prepared()
         self.registry_fails = True

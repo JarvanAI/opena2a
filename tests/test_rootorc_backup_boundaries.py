@@ -567,6 +567,8 @@ class BackupBoundaries(unittest.TestCase):
                 return code, json.loads(output.getvalue())
             code, planned = invoke('--terminal', 'term_source')
             self.assertEqual(code, 0)
+            self.assertEqual(planned['handoff_command'],
+                             f"opena2a rootorc handoff --plan-id {planned['plan_id']} --file <private-file>")
             self.assertEqual(invoke('--terminal', 'term_source')[1]['code'], 'backup_plan_exists')
             self.assertEqual(invoke('--revoke', planned['plan_id'])[0], 0)
             self.assertEqual(invoke('--confirm', planned['plan_id'])[1]['code'], 'approval_revoked')
@@ -641,6 +643,13 @@ class BackupBoundaries(unittest.TestCase):
         self.assertEqual(spec['registry'], identity)
         host.registry_identity.assert_called_with(reader, endpoint, run='run-fixture')
         self.assertFalse(host.claude.call_args.kwargs['check_restart'])
+        host.registry_identity.return_value = None
+        for directory, reason in ((None, 'directory_unconfigured'), ({}, 'record_missing')):
+            host.config = SimpleNamespace(directory=directory)
+            with self.assertRaisesRegex(PlanError, '^registry_unverified$') as caught:
+                host.prepare_backup('term_src', CLAUDE, [])
+            self.assertEqual(caught.exception.reason, reason)
+        host.registry_identity.return_value = identity
         with patch('opena2a.ops.rootorc_handoff._system_quota', return_value='threshold') as quota:
             self.assertEqual(host.verify_claude(spec, [CLAUDE], NOW, 10), 'threshold')
             endpoint.workspace = 'other-worktree'

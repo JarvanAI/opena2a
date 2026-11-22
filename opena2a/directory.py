@@ -204,58 +204,63 @@ def _bindings(path, agents):
     except (UnicodeError, ValueError, RecursionError):
         return 'bindings_invalid', 0
     try:
-        if not _keys(data, ('schema_version', 'projects', 'runs', 'tasks', 'assignments')) or type(data['schema_version']) is not int or data['schema_version'] != 1:
-            raise ValueError
-        if any(not isinstance(data[field], list) for field in ('projects', 'runs', 'tasks', 'assignments')):
-            raise ValueError
-        projects = _entities(data['projects'], lambda row: row['project_id'], ('project_id', 'name'), lambda row: _text(row['project_id']) and _text(row['name']))
-        runs = _entities(data['runs'], lambda row: (row['source'], row['session_ref'], row['run_id']),
-                         ('source', 'session_ref', 'run_id', 'project_id', 'title', 'origin_ref'),
-                         lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['project_id']) and _text(row['title']) and _text(row['origin_ref']))
-        for row in runs.values():
-            if row['project_id'] not in projects:
-                raise ValueError
-        tasks = _entities(data['tasks'], lambda row: (row['source'], row['session_ref'], row['run_id'], row['task_id']),
-                          ('source', 'session_ref', 'run_id', 'task_id', 'title', 'origin_ref'),
-                          lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['task_id']) and _text(row['title']) and _text(row['origin_ref']))
-        for key in tasks:
-            if key[:3] not in runs:
-                raise ValueError
-        memberships = {tuple(agent['key']): [] for agent in agents}
-        unresolved = 0
-        seen = set()
-        for row in data['assignments']:
-            if not _keys(row, ('agent', 'project_id', 'run', 'task_id', 'worktree_path', 'origin_ref')):
-                raise ValueError
-            identity = _identity(row['agent'])
-            if not _text(row['project_id']) or row['project_id'] not in projects or not _worktree_absolute(row['worktree_path']) or not _text(row['origin_ref']):
-                raise ValueError
-            run_key = None if row['run'] is None else _run_key(row['run'])
-            task_id = row['task_id']
-            if task_id is not None and (not _text(task_id) or run_key is None):
-                raise ValueError
-            if run_key is not None and (run_key not in runs or runs[run_key]['project_id'] != row['project_id']):
-                raise ValueError
-            if task_id is not None and (*run_key, task_id) not in tasks:
-                raise ValueError
-            signature = json.dumps(row, sort_keys=True, ensure_ascii=False)
-            if signature in seen:
-                continue
-            seen.add(signature)
-            if identity not in memberships:
-                unresolved += 1
-                continue
-            project = projects[row['project_id']]
-            membership = {'project': {'id': project['project_id'], 'name': project['name']},
-                          'run': {'key': list(run_key), 'title': runs[run_key]['title']} if run_key else None,
-                          'task': {'key': [*run_key, task_id], 'title': tasks[(*run_key, task_id)]['title']} if task_id else None,
-                          'worktree_path': row['worktree_path'], 'origin_ref': row['origin_ref']}
-            memberships[identity].append(membership)
-        for agent in agents:
-            agent['memberships'] = memberships[tuple(agent['key'])]
-        return None, unresolved
+        return None, apply_bindings(data, agents)
     except (KeyError, TypeError, ValueError):
         return 'bindings_invalid', 0
+
+
+def apply_bindings(data, agents):
+    """Validate schema v1 and project its memberships onto the supplied agents."""
+    if not _keys(data, ('schema_version', 'projects', 'runs', 'tasks', 'assignments')) or type(data['schema_version']) is not int or data['schema_version'] != 1:
+        raise ValueError
+    if any(not isinstance(data[field], list) for field in ('projects', 'runs', 'tasks', 'assignments')):
+        raise ValueError
+    projects = _entities(data['projects'], lambda row: row['project_id'], ('project_id', 'name'), lambda row: _text(row['project_id']) and _text(row['name']))
+    runs = _entities(data['runs'], lambda row: (row['source'], row['session_ref'], row['run_id']),
+                     ('source', 'session_ref', 'run_id', 'project_id', 'title', 'origin_ref'),
+                     lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['project_id']) and _text(row['title']) and _text(row['origin_ref']))
+    for row in runs.values():
+        if row['project_id'] not in projects:
+            raise ValueError
+    tasks = _entities(data['tasks'], lambda row: (row['source'], row['session_ref'], row['run_id'], row['task_id']),
+                      ('source', 'session_ref', 'run_id', 'task_id', 'title', 'origin_ref'),
+                      lambda row: _text(row['source']) and _nullable_text(row['session_ref']) and _text(row['run_id']) and _text(row['task_id']) and _text(row['title']) and _text(row['origin_ref']))
+    for key in tasks:
+        if key[:3] not in runs:
+            raise ValueError
+    memberships = {tuple(agent['key']): [] for agent in agents}
+    unresolved = 0
+    seen = set()
+    for row in data['assignments']:
+        if not _keys(row, ('agent', 'project_id', 'run', 'task_id', 'worktree_path', 'origin_ref')):
+            raise ValueError
+        identity = _identity(row['agent'])
+        if not _text(row['project_id']) or row['project_id'] not in projects or not _worktree_absolute(row['worktree_path']) or not _text(row['origin_ref']):
+            raise ValueError
+        run_key = None if row['run'] is None else _run_key(row['run'])
+        task_id = row['task_id']
+        if task_id is not None and (not _text(task_id) or run_key is None):
+            raise ValueError
+        if run_key is not None and (run_key not in runs or runs[run_key]['project_id'] != row['project_id']):
+            raise ValueError
+        if task_id is not None and (*run_key, task_id) not in tasks:
+            raise ValueError
+        signature = json.dumps(row, sort_keys=True, ensure_ascii=False)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        if identity not in memberships:
+            unresolved += 1
+            continue
+        project = projects[row['project_id']]
+        membership = {'project': {'id': project['project_id'], 'name': project['name']},
+                      'run': {'key': list(run_key), 'title': runs[run_key]['title']} if run_key else None,
+                      'task': {'key': [*run_key, task_id], 'title': tasks[(*run_key, task_id)]['title']} if task_id else None,
+                      'worktree_path': row['worktree_path'], 'origin_ref': row['origin_ref']}
+        memberships[identity].append(membership)
+    for agent in agents:
+        agent['memberships'] = memberships[tuple(agent['key'])]
+    return unresolved
 
 
 def read_directory(config, previous=None, *, runner=None, private_binding=False):

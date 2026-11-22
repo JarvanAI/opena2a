@@ -197,6 +197,13 @@ class RootorcHost(RelocationHost):
                 return False
         return True
 
+    @staticmethod
+    def current_run(reader, handle):
+        run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
+        if not isinstance(run, dict) or run.get('coordinator_handle') != handle or not _identifier(run.get('id')):
+            raise PlanError('run_unverified')
+        return run
+
     def prepare_backup(self, handle, account, routes):
         reader = self.reader()
         row, endpoint = self.endpoint(reader, handle)
@@ -204,12 +211,10 @@ class RootorcHost(RelocationHost):
         process, config, sid = observed.process, observed.config, observed.session
         if not self.system_claude(process, config):
             raise PlanError('claude_account_unverified')
-        run = reader.query('orchestration', 'run-current', '--from', handle, '--full').get('run')
-        if not isinstance(run, dict) or run.get('coordinator_handle') != handle or not _identifier(run.get('id')):
-            raise PlanError('run_unverified')
+        run = self.current_run(reader, handle)
         identity = self.registry_identity(reader, endpoint, run=run['id'])
         if identity is None:
-            raise PlanError('registry_unverified')
+            raise PlanError('registry_unverified', reason=self._missing_registry_reason())
         workspace, worktree = self.target(reader, 'id:' + endpoint.workspace)
         if workspace != endpoint.workspace or Path(endpoint.path).resolve(strict=True) != Path(worktree):
             raise PlanError('target_unverified')
@@ -886,16 +891,48 @@ def notify_backup(store, plan_id, host):
         store.save(record)
 
 
-def _private_text(path, *, limit=16 * 1024 * 1024):
+def _private_text(path, *, limit=16 * 1024 * 1024, exact_mode=False):
     path = Path(path)
     parent = path.parent.lstat()
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077
+            or exact_mode and stat.S_IMODE(parent.st_mode) != 0o700):
         raise PlanError('handoff_file_unverified')
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as source:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
         meta = os.fstat(source.fileno())
-        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077 or meta.st_size > limit:
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077
+                or meta.st_size > limit or exact_mode and stat.S_IMODE(meta.st_mode) != 0o600):
             raise PlanError('handoff_file_unverified')
-        return source.read()
+        raw = source.read(limit + 1)
+        if len(raw) > limit:
+            raise PlanError('handoff_file_unverified')
+        return raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _handoff_envelope(data):
+    if (not isinstance(data, dict) or data.get('protocol') != 'A2A-Handoff-v1'
+            or not isinstance(data.get('summary'), str) or not data['summary'].strip()):
+        raise PlanError('handoff_envelope_invalid')
+    return data
+
+
+def _attached_handoff(path):
+    try:
+        text = _private_text(path, limit=1024 * 1024, exact_mode=True)
+    except OSError:
+        raise PlanError('handoff_file_unverified') from None
+    except UnicodeError:
+        raise PlanError('handoff_envelope_invalid') from None
+    if not text.strip():
+        raise PlanError('handoff_envelope_invalid')
+    if text.lstrip().startswith('{'):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return text
+        except RecursionError:
+            raise PlanError('handoff_envelope_invalid') from None
+        _handoff_envelope(data)
+    return text
 
 
 def record_handoff(store, plan_id, host, *, pid, envelope=None, anchor=None):
@@ -914,10 +951,7 @@ def record_handoff(store, plan_id, host, *, pid, envelope=None, anchor=None):
                 data = json.loads(_private_text(envelope, limit=1024 * 1024))
             except (json.JSONDecodeError, UnicodeError, RecursionError):
                 raise PlanError('handoff_envelope_invalid') from None
-            if (not isinstance(data, dict) or data.get('protocol') != 'A2A-Handoff-v1'
-                    or not isinstance(data.get('summary'), str) or not data['summary'].strip()):
-                raise PlanError('handoff_envelope_invalid')
-            record['handoff'] = data
+            record['handoff'] = _handoff_envelope(data)
         if anchor:
             host.read_predecessor(spec, after=anchor, strict=True)
             record['checkpoint'] = anchor
@@ -925,7 +959,7 @@ def record_handoff(store, plan_id, host, *, pid, envelope=None, anchor=None):
         return 'handoff_recorded'
 
 
-def prepare_takeover(store, plan_id, host, *, pid):
+def prepare_takeover(store, plan_id, host, *, pid, handoff_file=None):
     from hashlib import sha256
     from ..daemon.delivery import atomic_private_text
 
@@ -940,7 +974,12 @@ def prepare_takeover(store, plan_id, host, *, pid):
             raise PlanError('claude_limit_unverified')
         spec = record['spec']
         checkpoint = record.get('checkpoint')
-        missing = not record.get('handoff') or not checkpoint
+        recorded = record.get('handoff')
+        attached = handoff_file is not None and not recorded
+        handoff = json.dumps(recorded, ensure_ascii=False) if recorded else ''
+        if attached:
+            handoff = _attached_handoff(handoff_file)
+        missing = not attached and (not recorded or not checkpoint)
         try:
             dialogue, coverage = host.read_predecessor(spec, after=checkpoint, strict=bool(checkpoint))
         except (PlanError, OSError, ValueError):
@@ -949,13 +988,14 @@ def prepare_takeover(store, plan_id, host, *, pid):
                 dialogue, coverage = host.read_predecessor(spec, after=None, strict=False)
             except (PlanError, OSError, ValueError):
                 dialogue, coverage = '', 'history_unavailable'
-        handoff = json.dumps(record['handoff'], ensure_ascii=False) if record.get('handoff') else ''
         packet = '\n\n'.join(item for item in (handoff, dialogue) if item)
         target = store.root / (plan_id + '.dialogue')
         atomic_private_text(target, packet)
         record.update(handoff_missing=missing, packet={'digest': sha256(packet.encode()).hexdigest(),
                                                        'characters': len(packet), 'coverage': coverage,
                                                        'handoff_missing': missing}, delivered=0)
+        if attached:
+            record['packet']['handoff_source'] = 'attached_file'
         store.save(record)
         return dict(record['packet'], code='handoff_prepared')
 
