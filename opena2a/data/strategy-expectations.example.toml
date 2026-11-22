@@ -1,0 +1,59 @@
+# Synthetic sample. Copy to the private config directory with mode 0600.
+version = 1
+
+[[expectation]]
+id = "rootorc-pro-no-fable"
+kind = "exclude"
+role = "rootorc"
+model = "claude/fable"
+plan = "pro"
+origin = "Human 2030-01-01"
+summary = "示例要求 Claude Pro 的候选里排除 Fable"
+
+[[expectation]]
+id = "worker-no-luna"
+kind = "exclude"
+role = "worker"
+model = "codex/gpt-6-luna"
+origin = "Human 2030-01-01"
+summary = "示例要求 worker 不用 Luna"
+
+[[expectation]]
+id = "design-xhigh"
+kind = "allow_only"
+role = "suborc"
+task = "design"
+models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/xhigh"]
+origin = "Human 2030-01-01"
+summary = "示例要求设计任务用 Sol 或 Neon 的 xhigh 档"
+
+[[expectation]]
+id = "review-xhigh"
+kind = "allow_only"
+role = "suborc"
+task = "review"
+models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/xhigh"]
+origin = "Human 2030-01-01"
+summary = "示例要求审查任务用 Sol 或 Neon 的 xhigh 档"
+
+[[expectation]]
+id = "frontier-neon"
+kind = "prefer_when_present"
+role = "suborc"
+task = "frontier"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "示例要求前沿任务在额度许可时首选 Neon xhigh"
+
+[[expectation]]
+id = "rootorc-chain-order"
+kind = "chain"
+role = "rootorc"
+models = [
+  "claude/opus/xhigh",
+  "antigravity/claude-opus-5-5",
+  "antigravity/gemini-4-neon/xhigh",
+  "codex/gpt-6.2-astra",
+]
+origin = "Human 2030-01-01"
+summary = "示例要求候选按 Claude Opus、Antigravity Opus、Neon、Astra 的顺序排列"

@@ -1,0 +1,162 @@
+"""Validated private strategy expectations and review settings."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import stat
+import tomllib
+
+from .catalog.build import load_mapping
+from .paths import config_dir
+from .router.rules import ModelSelector, ROLES, RULES_PATH, RouteRules, RouteRulesError, _selectors
+
+EXPECTATIONS_FILE = 'strategy-expectations.toml'
+RSI_FILE = 'rsi.toml'
+INPUTS = ('aa', 'inventory', 'accounts', 'rules', 'expectations')
+_IDENTIFIER = re.compile(r'[a-z][a-z0-9-]{0,63}')
+_ORIGIN = re.compile(r'Human \d{4}-\d{2}-\d{2}')
+_RULE_ID = re.compile(r'R-[a-z][a-z0-9-]{0,47}')
+_TRIGGER = re.compile(r'[^\W\d_][^\W\d_\s]*(?: [^\W\d_]+)*', re.UNICODE)
+
+
+@dataclass(frozen=True)
+class Expectation:
+    id: str
+    kind: str
+    role: str
+    task: str | None
+    specialty: str | None
+    models: tuple[ModelSelector, ...]
+    plan: str | None
+    origin: str
+
+
+@dataclass(frozen=True)
+class ReviewSettings:
+    inputs: tuple[str, ...] = INPUTS
+    channel: str = 'feishu'
+    throttle_days: int = 1
+    baseline: str = 'confirmed'
+    confirm_rules: tuple[str, ...] = ()
+    review_triggers: tuple[str, ...] = ('核对策略', '核对AR', '策略核对')
+    edit_triggers: tuple[str, ...] = ('改RSI',)
+
+
+def _private_toml(path: Path, *, optional: bool) -> tuple[dict | None, str | None]:
+    try:
+        with path.open('rb') as handle:
+            if stat.S_IMODE(os.fstat(handle.fileno()).st_mode) != 0o600:
+                raise RouteRulesError('strategy_config_permissions')
+            content = handle.read()
+    except FileNotFoundError:
+        if optional:
+            return None, None
+        raise RouteRulesError('strategy_config_missing') from None
+    try:
+        return tomllib.loads(content.decode('utf-8')), sha256(content).hexdigest()
+    except ValueError:
+        raise RouteRulesError('strategy_config_toml') from None
+
+
+def _matches(value, pattern: re.Pattern) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _schema(data: dict, fields: set[str], code: str) -> None:
+    if type(data.get('version')) is not int or data['version'] != 1 or data.keys() - (fields | {'version'}):
+        raise RouteRulesError(code)
+
+
+def _sequence(value, allowed, code: str, *, empty: bool = True) -> tuple[str, ...]:
+    if (not isinstance(value, list) or (not value and not empty)
+            or any(not isinstance(item, str) or not allowed(item) for item in value)
+            or len(value) != len(set(value))):
+        raise RouteRulesError(code)
+    return tuple(value)
+
+
+def load_settings() -> ReviewSettings:
+    data, _ = _private_toml(config_dir() / RSI_FILE, optional=True)
+    if data is None:
+        return ReviewSettings()
+    code = 'strategy_rsi_invalid'
+    _schema(data, {
+        'inputs', 'channel', 'throttle_days', 'baseline', 'confirm_rules', 'review_triggers', 'edit_triggers',
+    }, code)
+    defaults = ReviewSettings()
+    channel = data.get('channel', defaults.channel)
+    throttle = data.get('throttle_days', defaults.throttle_days)
+    baseline = data.get('baseline', defaults.baseline)
+    if (channel not in ('feishu', 'file', 'off') or type(throttle) is not int or throttle < 1
+            or baseline not in ('confirmed', 'previous')):
+        raise RouteRulesError(code)
+    trigger = lambda text: len(text) <= 48 and _matches(text, _TRIGGER)
+    return ReviewSettings(
+        inputs=_sequence(data.get('inputs', list(defaults.inputs)), INPUTS.__contains__, code),
+        channel=channel, throttle=throttle, baseline=baseline,
+        confirm_rules=_sequence(data.get('confirm_rules', []), lambda text: _matches(text, _RULE_ID), code),
+        review_triggers=_sequence(data.get('review_triggers', list(defaults.review_triggers)), trigger, code, empty=False),
+        edit_triggers=_sequence(data.get('edit_triggers', list(defaults.edit_triggers)), trigger, code, empty=False),
+    )
+
+
+def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tuple[Expectation, ...], str | None]:
+    data, digest = _private_toml(path if path is not None else config_dir() / EXPECTATIONS_FILE,
+                                optional=path is None)
+    if data is None:
+        return (), None
+    code = 'strategy_expectations_invalid'
+    _schema(data, {'expectation'}, code)
+    entries = data.get('expectation', [])
+    if not isinstance(entries, list) or not entries:
+        raise RouteRulesError(code)
+    mapping = load_mapping(RULES_PATH.parents[1] / 'aa-map.toml')
+    combos = {(row['agent'], row['model'], row.get('effort')) for row in mapping}
+
+    expectations = []
+    ids: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RouteRulesError(code)
+        identifier, kind, role = (entry.get(key) for key in ('id', 'kind', 'role'))
+        task, specialty, plan = (entry.get(key) for key in ('task', 'specialty', 'plan'))
+        origin, summary = entry.get('origin'), entry.get('summary')
+        if not _matches(identifier, _IDENTIFIER) or identifier in ids or role not in ROLES:
+            raise RouteRulesError(code)
+        if kind not in ('exclude', 'allow_only', 'prefer_when_present', 'chain'):
+            raise RouteRulesError(code)
+        field = 'models' if kind in ('allow_only', 'chain') else 'model'
+        allowed = {'id', 'kind', 'role', 'task', 'specialty', 'origin', 'summary', field}
+        if kind == 'exclude':
+            allowed.add('plan')
+        if entry.keys() - allowed or (task is not None and (not isinstance(task, str) or task not in rules.task_kinds)):
+            raise RouteRulesError(code)
+        if specialty is not None and (specialty != 'security' or role != 'suborc'
+                                      or (task is not None and task not in rules.super_tasks)):
+            raise RouteRulesError(code)
+        if kind == 'chain' and (role != 'rootorc' or task is not None):
+            raise RouteRulesError(code)
+        if plan is not None and not _matches(plan, _IDENTIFIER):
+            raise RouteRulesError(code)
+        if not _matches(origin, _ORIGIN) or not isinstance(summary, str) or not summary.strip():
+            raise RouteRulesError(code)
+        try:
+            date.fromisoformat(origin.removeprefix('Human '))
+        except ValueError:
+            raise RouteRulesError(code) from None
+
+        value = [entry.get(field)] if field == 'model' else entry.get(field)
+        try:
+            models = _selectors(value, combos)
+        except RouteRulesError:
+            raise RouteRulesError('strategy_expectation_selector') from None
+        if not models or any(a.matches(b) or b.matches(a) for i, a in enumerate(models) for b in models[i + 1:]):
+            raise RouteRulesError('strategy_expectation_selector')
+        ids.add(identifier)
+        expectations.append(Expectation(identifier, kind, role, task, specialty, models, plan, origin))
+    return tuple(expectations), digest

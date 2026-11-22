@@ -1,0 +1,11 @@
+# Synthetic sample. Copy to the private config directory with mode 0600.
+version = 1
+
+inputs = ["aa", "inventory", "accounts", "rules", "expectations"]
+channel = "feishu"
+throttle_days = 1
+baseline = "confirmed"
+# Optional additions to rules explicitly marked confirm_with_human.
+confirm_rules = []
+review_triggers = ["核对策略", "核对AR", "策略核对"]
+edit_triggers = ["改RSI"]

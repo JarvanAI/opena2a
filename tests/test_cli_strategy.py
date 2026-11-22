@@ -56,6 +56,51 @@ class CliStrategyTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         return self.data / 'strategy' / out.strip()
 
+    def expectation(self, model='claude/fable', *, path=None):
+        path = path or self.data.parent / 'config' / 'strategy-expectations.toml'
+        path.write_text(f"""version = 1
+[[expectation]]
+id = "fixture-pro-model"
+kind = "exclude"
+role = "rootorc"
+task = "design"
+model = "{model}"
+plan = "pro"
+origin = "Human 2030-01-01"
+summary = "Fixture private rule summary"
+""", encoding='utf-8')
+        path.chmod(0o600)
+        return path
+
+    def test_check_is_read_only_and_snapshot_records_failed_expectations(self):
+        self.expectation()
+        self.assertEqual(self.invoke('check'), (0, '', ''))
+        self.assertFalse((self.data / 'strategy').exists())
+        proposal = self.expectation('claude/opus/xhigh', path=self.root / 'proposal.toml')
+        code, out, err = self.invoke('check', '--expectations', str(proposal))
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('fixture-pro-model', out)
+        self.assertNotIn('Fixture private rule summary', out)
+        snap = self.snapshot('--expectations', str(proposal))
+        report = json.loads(snap.read_text())['expectations']
+        self.assertEqual(report, {'configured': True, 'violations': 1, 'results': [{
+            'id': 'fixture-pro-model', 'origin': 'Human 2030-01-01', 'status': 'fail',
+            'routes': [{'role': 'rootorc', 'task_kind': 'design', 'specialty': None}],
+        }]})
+        self.assertNotIn('Fixture private rule summary', snap.read_text())
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 0)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM quota_runs').fetchone()[0], 0)
+
+    def test_expectation_file_validation_rejects_unknown_fields_and_invalid_selectors(self):
+        path = self.expectation('claude/fixture-invalid')
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_expectation_selector\n'))
+        self.expectation()
+        path.write_text(path.read_text() + 'unknown = true\n', encoding='utf-8')
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_expectations_invalid\n'))
+        self.expectation()
+        path.chmod(0o644)
+        self.assertEqual(self.invoke('check'), (2, '', 'strategy_config_permissions\n'))
+
     def test_snapshot_evaluates_entire_matrix_from_cache_without_saving_dispatches(self):
         rules = load_route_rules()
         root = self.data / 'strategy'
