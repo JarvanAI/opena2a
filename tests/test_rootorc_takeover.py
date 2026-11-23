@@ -601,22 +601,10 @@ class TakeoverTests(unittest.TestCase):
         self.assertIn('rootorc_handoff_missing', channel.path.read_text())
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
 
-    def test_bad_saved_anchor_falls_back_and_rejects_unsafe_ao_script(self):
+    def test_bad_saved_anchor_and_ambiguous_branch_fall_back_to_dialogue_adapter(self):
         record_handoff(self.store, self.plan, self.host, pid=102, anchor='fixture-anchor')
         self.write_dialogue(anchor=False)
-        folder = self.root / '.agents' / 'skills' / 'orca-a2a-comm' / 'scripts'
-        folder.mkdir(parents=True)
-        untrusted = self.root / 'untrusted.py'
-        untrusted.touch()
-        reader = folder / 'ao-session-read.py'
-        reader.symlink_to(untrusted)
-        with self.assertRaisesRegex(PlanError, 'ao_reader_unavailable'):
-            self.host._read_ao(self.source)
-        reader.unlink()
-        reader.touch()
-        reader.chmod(0o666)
-        with self.assertRaisesRegex(PlanError, 'ao_reader_unavailable'):
-            self.host._read_ao(self.source)
+        # The two unlinked turns are ambiguous to the branch reader but readable by the adapter.
         receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
         self.assertTrue(receipt['handoff_missing'])
         self.assertEqual(receipt['coverage'], 'adapter_current_segment')
@@ -657,24 +645,31 @@ class TakeoverTests(unittest.TestCase):
         self.assertTrue(receipt['handoff_missing'])
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
 
-    def test_ao_reader_safe_file_supplies_bounded_fallback_pages(self):
-        folder = self.root / '.agents' / 'skills' / 'orca-a2a-comm' / 'scripts'
-        folder.mkdir(parents=True)
-        program = folder / 'ao-session-read.py'
-        program.touch(mode=0o600)
-        body = 'Synthetic AO public reply'
-        pages = [
-            {'result': 'SELECTED', 'selected_characters': len(body), 'sha256': 'fixture-digest',
-             'leaf_uuid': 'fixture-leaf', 'selection_id': 'fixture-selection', 'selection_complete': True},
-            {'result': 'PAGE', 'selection_id': 'fixture-selection', 'sha256': 'fixture-digest',
-             'start': 0, 'end': len(body), 'total': len(body), 'text': body},
+    def test_builtin_branch_reader_preserves_correction_and_folds_duplicate_report(self):
+        notification = ('<task-notification><task-id>fixture-task</task-id>'
+                        '<tool-use-id>fixture-tool</tool-use-id><summary>Synthetic report</summary>'
+                        '</task-notification>')
+        rows = [
+            ('root', None, 'user', 'Synthetic initial request'),
+            ('old', 'root', 'assistant', 'Synthetic abandoned reply'),
+            ('correction', 'old', 'user', 'Synthetic human correction'),
+            ('new', 'root', 'assistant', 'Synthetic selected reply'),
+            ('report', 'new', 'user', notification),
+            ('copy', 'report', 'user', notification),
         ]
-        with patch.object(self.host, 'runner', side_effect=[json.dumps(response) for response in pages]) as runner:
-            receipt = self.prepared()
-        self.assertEqual(receipt['coverage'], 'ao_branch_reader')
-        self.assertEqual(self.pages(receipt), body)
-        self.assertEqual(runner.call_count, 2)
-        self.assertEqual(runner.call_args.args[0][-4:], ['--cursor', '0', '--chars', '12000'])
+        records = [dict(type=role, uuid=uid, parentUuid=parent, message={'content': body},
+                        **({'origin': {'kind': 'human'}} if uid == 'correction' else {}))
+                   for uid, parent, role, body in rows]
+        records.append({'type': 'last-prompt', 'leafUuid': 'copy'})
+        self.source.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+        receipt = self.prepared()
+        body = self.pages(receipt)
+        # Partial coverage flags the unverified branch provenance despite preserving the correction.
+        self.assertEqual(receipt['coverage'], 'claude_branch_reader_partial')
+        self.assertIn('[user_text; off-branch-unverified; lines=3;', body)
+        self.assertLess(body.index('Synthetic human correction'), body.index('Synthetic selected reply'))
+        self.assertNotIn('Synthetic abandoned reply', body)
+        self.assertEqual(body.count(notification), 1)
 
     def test_nested_agy_caller_requires_the_approved_isolated_home(self):
         self.rows['term_backup']['agentIdentity'] = 'antigravity'

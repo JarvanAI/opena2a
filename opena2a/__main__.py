@@ -24,7 +24,7 @@ commands:
   recommend   Get quota-aware routes for a role and task.
   report      Record dispatch start and finish.
   rootorc     Plan a backup, register a handoff, or take over a Run.
-  session     Plan and manage Claude Code worktree relocation.
+  session     Inspect, read, or relocate Claude Code sessions.
   strategy    Inspect, check, and compare routing strategy.
 
 Run opena2a <command> --help for command-specific usage.
