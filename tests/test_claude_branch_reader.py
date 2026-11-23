@@ -4,10 +4,13 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 def turn(uuid, parent, text, *, role='user', **fields):
@@ -133,6 +136,25 @@ class ClaudeBranchReaderTests(unittest.TestCase):
         self.assertNotIn('Queue bookkeeping', body)
         self.assertEqual(info['ignored_records']['linked_queue_duplicate'], 1)
 
+    def test_non_enqueue_operations_on_the_selected_branch_are_ignored(self):
+        self.write(
+            turn('root', None, 'Initial request'),
+            dict(type='queue-operation', operation='dequeue', uuid='dequeue', parentUuid='root',
+                 content='Dequeued payload'),
+            dict(type='queue-operation', operation='remove', uuid='remove', parentUuid='dequeue',
+                 content='Removed payload'),
+            turn('reply', 'remove', 'Public reply', role='assistant'),
+        )
+        selection = self.inspect()
+        body = self.page(selection)['text']
+        self.assertNotIn('Dequeued payload', body)
+        self.assertNotIn('Removed payload', body)
+        self.assertEqual(selection['ignored_records'], {'queue-operation': 2})
+        self.assertTrue(selection['selection_complete'])
+        previous_id = sha256(json.dumps([3, selection['sha256'], 'reply', 'full', None]).encode()).hexdigest()
+        with self.assertRaisesRegex(self.reader.ClaudeBranchReadError, '^selection_changed$'):
+            self.page(selection, selection_id=previous_id)
+
     def test_reports_deduplicate_only_with_both_ids_and_identical_body(self):
         original = report('Synthetic report')
         changed = report('Updated report')
@@ -230,6 +252,63 @@ class ClaudeBranchReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(self.reader.ClaudeBranchReadError, '^transcript_unavailable$'):
             self.reader.inspect_transcript(self.root / 'missing.jsonl')
 
+    def test_raw_source_size_limit_accepts_exact_size_and_rejects_oversize(self):
+        self.path.write_bytes(b'1234')
+        self.assertEqual(self.reader._read_source(self.path, max_bytes=4), b'1234')
+        self.path.write_bytes(b'12345')
+        with self.assertRaises(self.reader.ClaudeBranchReadError) as error:
+            self.reader._read_source(self.path, max_bytes=4)
+        self.assertEqual(error.exception.reason, 'transcript_too_large')
+        self.assertEqual(error.exception.details, {'max_bytes': 4})
+
+    def test_read_rejects_a_source_that_grew_after_fstat(self):
+        self.path.write_bytes(b'12345')
+        earlier_size = SimpleNamespace(st_mode=stat.S_IFREG, st_size=4)
+        with patch.object(self.reader.os, 'fstat', return_value=earlier_size):
+            with self.assertRaisesRegex(self.reader.ClaudeBranchReadError, '^transcript_too_large$'):
+                self.reader._read_source(self.path, max_bytes=4)
+
+    def test_string_paths_work_for_inspection_and_reading(self):
+        self.write(turn('root', None, 'Initial request'))
+        path = str(self.path)
+        selection = self.reader.inspect_transcript(path)
+        page = self.reader.read_transcript_page(
+            path, sha256=selection['sha256'], selection_id=selection['selection_id'],
+        )
+        self.assertEqual(selection, self.inspect())
+        self.assertEqual(self.reader.read_transcript_full(path), (page['text'], 'claude_branch_reader'))
+
+    def test_empty_file_has_unsupported_format(self):
+        self.path.touch()
+        with self.assertRaisesRegex(self.reader.ClaudeBranchReadError, '^unsupported_format$'):
+            self.inspect()
+
+    def test_block_filter_keeps_public_text_and_flags_unrecognized_nontext_content(self):
+        self.write(turn('root', None, [
+            {'type': 'text', 'text': 'Public reply'},
+            {'type': 'tool_use', 'text': 'Synthetic tool call'},
+            {'type': 'tool_result', 'text': 'Synthetic tool result'},
+            {'type': 'thinking', 'text': 'Synthetic thinking'},
+            {'type': 'image', 'text': 'Synthetic image'},
+        ], role='assistant'))
+        selection = self.inspect()
+        page = self.page(selection)
+        self.assertTrue(page['text'].endswith('Public reply\n'))
+        self.assertNotIn('Synthetic', page['text'])
+        self.assertEqual(selection['excluded_blocks'], {'tool_use': 1, 'tool_result': 1, 'thinking': 1, 'image': 1})
+        self.assertEqual(selection['limitations'], ['nontext_content:image'])
+
+    def test_compaction_meta_and_synthetic_turns_are_counted_and_ignored(self):
+        self.write(turn('root', None, 'Initial request'),
+                   turn('compact', 'root', 'Synthetic summary', isCompactSummary=True),
+                   turn('meta', 'compact', 'Synthetic metadata', isMeta=True),
+                   turn('injected', 'meta', 'Synthetic injection', isSynthetic=True),
+                   turn('reply', 'injected', 'Public reply', role='assistant'))
+        selection = self.inspect()
+        self.assertEqual(selection['ignored_records'], {'compaction_summary': 1, 'injected_reference': 2})
+        self.assertEqual(selection['selected_messages'], 2)
+        self.assertNotIn('Synthetic', self.page(selection)['text'])
+
 
 class SessionReaderCliTests(unittest.TestCase):
     def setUp(self):
@@ -242,7 +321,8 @@ class SessionReaderCliTests(unittest.TestCase):
     def invoke(self, command, *args):
         return subprocess.run([sys.executable, '-m', 'opena2a', 'session', command,
                                '--transcript', str(self.path), *args],
-                              env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True, timeout=10)
+                              env=dict(os.environ, HOME=str(self.home), PYTHONIOENCODING='utf-8'),
+                              capture_output=True, encoding='utf-8', timeout=10)
 
     def test_inspect_and_read_use_explicit_file_with_isolated_home(self):
         inspected = self.invoke('inspect', '--leaf', 'root')
@@ -265,6 +345,24 @@ class SessionReaderCliTests(unittest.TestCase):
         invalid = self.invoke('inspect')
         self.assertEqual(invalid.returncode, 2)
         self.assertEqual(json.loads(invalid.stdout), {'result': 'ERROR', 'code': 'invalid_jsonl', 'line': 1})
+
+    def test_inspect_read_and_error_json_emit_cjk_characters(self):
+        leaf = '測試分支'
+        message = '合成對話'
+        self.path.write_text(json.dumps(turn(leaf, None, message)) + '\n', encoding='utf-8')
+        inspected = self.invoke('inspect')
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertIn(leaf, inspected.stdout)
+        selection = json.loads(inspected.stdout)
+        read = self.invoke('read', '--sha256', selection['sha256'], '--selection-id', selection['selection_id'])
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertIn(message, read.stdout)
+        self.assertIn(message, json.loads(read.stdout)['text'])
+        unknown_leaf = '不存在的分支'
+        invalid = self.invoke('inspect', '--leaf', unknown_leaf)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn(unknown_leaf, invalid.stdout)
+        self.assertEqual(json.loads(invalid.stdout)['leaf_uuid'], unknown_leaf)
 
 
 if __name__ == '__main__':

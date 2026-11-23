@@ -10,7 +10,8 @@ import re
 import stat
 
 
-_READER_VERSION = 3
+_READER_VERSION = 4
+_MAX_SOURCE_BYTES = 128 * 1024 * 1024
 _MAX_PAGE_CHARS = 12000
 _REPORT_THRESHOLD = 1200
 _DEFAULT_PREVIEW_CHARS = 500
@@ -23,15 +24,21 @@ class ClaudeBranchReadError(Exception):
         self.details = details
 
 
-def _read_source(path):
+def _read_source(path, *, max_bytes=_MAX_SOURCE_BYTES):
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ClaudeBranchReadError('invalid_transcript')
         flags = getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
         with open(path, 'rb', opener=lambda name, mode: os.open(name, mode | flags)) as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            meta = os.fstat(source.fileno())
+            if not stat.S_ISREG(meta.st_mode):
                 raise ClaudeBranchReadError('invalid_transcript')
-            return source.read()
+            if meta.st_size > max_bytes:
+                raise ClaudeBranchReadError('transcript_too_large', max_bytes=max_bytes)
+            raw = source.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ClaudeBranchReadError('transcript_too_large', max_bytes=max_bytes)
+            return raw
     except OSError as error:
         raise ClaudeBranchReadError('transcript_unavailable') from error
     except ValueError as error:
@@ -227,12 +234,12 @@ def _public_messages(rows, chain, limitations):
             text = _dialogue_text(row, line, excluded, limitations)
             category = _provenance(row, text)
             origin = row.get('origin')
-        elif role == 'queue-operation' or queued_command:
-            text = row.get('content') if role == 'queue-operation' else attachment.get('prompt')
+        elif queued_operation or queued_command:
+            text = row.get('content') if queued_operation else attachment.get('prompt')
             if not isinstance(text, str):
                 limitations.add('unsupported_queue_content')
                 continue
-            if role == 'queue-operation':
+            if queued_operation:
                 limitations.add('unlinked_queue_records')
             else:
                 origin = attachment.get('origin')
@@ -315,7 +322,7 @@ def _selection(path, *, view, leaf, preview_chars, expected_sha256=None, max_cha
         raise ClaudeBranchReadError('invalid_view')
     if type(preview_chars) is not int or preview_chars < 0:
         raise ClaudeBranchReadError('invalid_preview_chars')
-    path = path.absolute()
+    path = Path(path).absolute()
     raw = _read_source(path)
     digest = _sha256(raw).hexdigest()
     if expected_sha256 is not None and expected_sha256 != digest:
@@ -349,7 +356,7 @@ def _selection(path, *, view, leaf, preview_chars, expected_sha256=None, max_cha
 
 
 def inspect_transcript(
-    path: Path, *, view: str = 'full', leaf: str | None = None, preview_chars: int = _DEFAULT_PREVIEW_CHARS,
+    path: Path | str, *, view: str = 'full', leaf: str | None = None, preview_chars: int = _DEFAULT_PREVIEW_CHARS,
 ) -> dict:
     """Describe a selection and provide the digest and identity required for paging."""
     info, _ = _selection(path, view=view, leaf=leaf, preview_chars=preview_chars)
@@ -357,7 +364,7 @@ def inspect_transcript(
 
 
 def read_transcript_page(
-    path: Path, *, view: str = 'full', leaf: str | None = None, sha256: str, selection_id: str,
+    path: Path | str, *, view: str = 'full', leaf: str | None = None, sha256: str, selection_id: str,
     cursor: int = 0, chars: int = _MAX_PAGE_CHARS, preview_chars: int = _DEFAULT_PREVIEW_CHARS,
 ) -> dict:
     """Return a reproducible slice measured in Unicode characters."""
@@ -385,7 +392,7 @@ def read_transcript_page(
     }
 
 
-def read_transcript_full(path: Path, *, view: str = 'full', max_chars: int = 2_000_000) -> tuple[str, str]:
+def read_transcript_full(path: Path | str, *, view: str = 'full', max_chars: int = 2_000_000) -> tuple[str, str]:
     """Read one bounded selection from a single snapshot for in-process callers."""
     if type(max_chars) is not int or max_chars < 0:
         raise ClaudeBranchReadError('invalid_max_chars')

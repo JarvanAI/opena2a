@@ -671,6 +671,18 @@ class TakeoverTests(unittest.TestCase):
         self.assertNotIn('Synthetic abandoned reply', body)
         self.assertEqual(body.count(notification), 1)
 
+    def test_clean_branch_reports_complete_coverage_and_allows_takeover(self):
+        records = [
+            dict(type='user', uuid='root', parentUuid=None, message={'content': 'Synthetic initial request'}),
+            dict(type='assistant', uuid='reply', parentUuid='root', message={'content': 'Synthetic public reply'}),
+        ]
+        self.source.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.assertEqual(receipt['coverage'], 'claude_branch_reader')
+        body = self.pages(receipt)
+        self.assertLess(body.index('Synthetic initial request'), body.index('Synthetic public reply'))
+        self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+
     def test_nested_agy_caller_requires_the_approved_isolated_home(self):
         self.rows['term_backup']['agentIdentity'] = 'antigravity'
         process = self.proc / '201'

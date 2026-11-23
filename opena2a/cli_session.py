@@ -71,10 +71,10 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         if args.command in ('inspect', 'read'):
-            print(json.dumps(_read_session(args)))
+            print(json.dumps(_read_session(args), ensure_ascii=False))
             return 0
     except ClaudeBranchReadError as error:
-        print(json.dumps({'result': 'ERROR', 'code': error.reason, **error.details}))
+        print(json.dumps({'result': 'ERROR', 'code': error.reason, **error.details}, ensure_ascii=False))
         return 2
     reason = None
     try:

@@ -219,6 +219,7 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/rules/quota.toml',
         'opena2a/quota/collect.py',
         'opena2a/sessions/claude_branch_reader.py',
+        'opena2a/cli_session.py',
         'opena2a/cli_recommend.py',
         'opena2a/cli_dispatch.py',
         'opena2a/data/rules/recommend.toml',
