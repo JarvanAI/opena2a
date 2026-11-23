@@ -20,9 +20,13 @@ class RouteRulesTests(unittest.TestCase):
         path.write_text(body, encoding='utf-8')
         return path
 
+    def rules_without_task_models_or_defaults(self):
+        return ''.join(line for line in routing.RULES_PATH.read_text().splitlines(keepends=True)
+                       if not line.startswith(('task_models = ', 'task_defaults = ')))
+
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 7)
+        self.assertEqual(rules.version, 8)
         self.assertEqual(rules.rootorc_agents, ('claude', 'antigravity', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
         self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
@@ -39,7 +43,7 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
         self.assertEqual({
             key for key, meta in rules.metadata.items()
-            if 'Human 2026-11-22' in meta.basis or 'Human 2026-11-22' in meta.premise
+            if meta.basis == 'Human 2026-11-23' and meta.premise.startswith('Human 2026-11-23.')
         }, {
             'R-rootorc-chain', 'R-plan-exclusions', 'R-daily-medium',
             'R-super-pool', 'R-specialty', 'R-worker-order',
@@ -89,7 +93,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 7', 'version = "fixture@example.com"', 'field'),
+            ('version = 8', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
@@ -103,7 +107,9 @@ text = "unnumbered record"
                 self.assertEqual(str(caught.exception), code)
 
     def test_validates_new_rule_fields_selectors_and_conflicts(self):
-        contents = routing.RULES_PATH.read_text()
+        contents = self.rules_without_task_models_or_defaults().replace(
+            '[daily]', '[daily]\ntask_efforts = { design = "xhigh" }',
+        ).replace('[super]', '[super]\ntask_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }')
         changes = (
             ('[rootorc]', '[rootorc]\nunknown = true', 'field'),
             ('[worker]', '[worker]\nunknown = true', 'field'),
@@ -133,8 +139,8 @@ text = "unnumbered record"
                 self.assertEqual(caught.exception.code, code)
 
     def test_daily_task_selectors_are_validated_against_the_allowed_pool(self):
-        contents = routing.RULES_PATH.read_text().replace(
-            'task_efforts = { design = "xhigh", review = "xhigh" }', 'task_efforts = { review = "xhigh" }',
+        contents = self.rules_without_task_models_or_defaults().replace(
+            '[daily]', '[daily]\ntask_efforts = { review = "xhigh" }',
         ).replace('exclude_models = ["codex/gpt-6.2-astra"',
                   'exclude_models = ["codex/gpt-6.2-sol/low", "codex/gpt-6.2-astra"')
         changes = (
@@ -161,9 +167,9 @@ text = "unnumbered record"
                 self.assertEqual(caught.exception.code, code)
 
     def test_super_task_selectors_are_validated_against_the_allowed_pool(self):
-        contents = routing.RULES_PATH.read_text().replace(
+        contents = self.rules_without_task_models_or_defaults().replace(
             '[blocked]\nmodels = [', '[blocked]\nmodels = [\n  "codex/gpt-6.2-astra/max",',
-        )
+        ).replace('[super]', '[super]\ntask_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }')
         for fields, code in (
             ('task_models = []', 'field'),
             ('task_models = { design = ["codex/gpt-6.2-astra/high"] }', 'field'),

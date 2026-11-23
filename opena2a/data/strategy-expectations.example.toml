@@ -34,22 +34,22 @@ origin = "Human 2030-01-01"
 summary = "示例要求 worker 不用 Luna"
 
 [[expectation]]
-id = "design-xhigh"
+id = "design-neon-high-sol-xhigh"
 kind = "allow_only"
 role = "suborc"
 task = "design"
-models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/xhigh"]
+models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求设计任务用 Sol 或 Neon 的 xhigh 档"
+summary = "示例要求设计任务用 Sol xhigh 或 Neon high"
 
 [[expectation]]
-id = "review-xhigh"
+id = "review-neon-high-sol-xhigh"
 kind = "allow_only"
 role = "suborc"
 task = "review"
-models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/xhigh"]
+models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求审查任务用 Sol 或 Neon 的 xhigh 档"
+summary = "示例要求审查任务用 Sol xhigh 或 Neon high"
 
 [[expectation]]
 id = "frontier-neon"
@@ -67,10 +67,10 @@ role = "rootorc"
 models = [
   "claude/opus/xhigh",
   "antigravity/claude-opus-5-5",
-  "antigravity/gemini-4-neon/xhigh",
+  "antigravity/gemini-4-neon/high",
   "codex/gpt-6.2-astra/high",
 ]
 # Each plan lines up with the model above. An asterisk means the rule has no plan restriction.
 plans = ["pro", "ultra", "*", "*"]
 origin = "Human 2030-01-01"
-summary = "示例顺序为 Claude Pro Opus xhigh、Antigravity Ultra Opus、Neon xhigh、Astra high"
+summary = "示例顺序为 Claude Pro Opus xhigh、Antigravity Ultra Opus、Neon high、Astra high"

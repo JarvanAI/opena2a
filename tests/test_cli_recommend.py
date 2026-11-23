@@ -47,7 +47,7 @@ schema_version = 1
 id = "fixture-label"
 agent = "antigravity"
 model = "gemini-4-neon"
-effort = "high"
+effort = "medium"
 value = "recommended"
 reason = "other"
 evidence = "{SECRET}"
@@ -86,11 +86,11 @@ class CliRecommendTests(unittest.TestCase):
 
     def prepare(self):
         collect(
-            self.conn, runner=lambda argv: 'gemini-4-neon-high\tFixture model\n',
+            self.conn, runner=lambda argv: 'gemini-4-neon-medium\tFixture model\n',
             agents=['antigravity'], now=NOW,
         )
         save_snapshot(self.conn, 5, [{
-            'slug': 'gemini-4-neon-high', 'name': 'Fixture Neon',
+            'slug': 'gemini-4-neon-medium', 'name': 'Fixture Neon',
             'evaluations': {'artificial_analysis_intelligence_index': 58.0},
             'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 1.4}},
         }], NOW)
@@ -530,7 +530,7 @@ class CliRecommendTests(unittest.TestCase):
                  if line.strip().startswith(('orca terminal', '--command', 'orca orchestration'))]
         self.assertEqual(steps, [
             "orca terminal create --worktree '<worktree>' --json \\",
-            f'--command "opena2a agy-launch --account \'{ACCOUNT}\' --model gemini-4-neon-high --effort high"',
+            f'--command "opena2a agy-launch --account \'{ACCOUNT}\' --model gemini-4-neon-medium --effort medium"',
             "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
         ])
 

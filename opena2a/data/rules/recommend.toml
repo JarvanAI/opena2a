@@ -1,10 +1,10 @@
-version = 7
+version = 8
 
 [rootorc]
 chain = [
   { model = "claude/opus/xhigh", pool = "default", plan = "pro" },
   { model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra" },
-  { model = "antigravity/gemini-4-neon/xhigh", pool = "gemini" },
+  { model = "antigravity/gemini-4-neon/high", pool = "gemini" },
   { model = "codex/gpt-6.2-astra/high", pool = "default" },
 ]
 
@@ -14,16 +14,18 @@ tiers = ["medium", "high"]
 models = ["codex/gpt-6.2-sol", "antigravity/gemini-4-neon"]
 defaults = ["antigravity/gemini-4-neon/high"]
 exclude_models = ["codex/gpt-6.2-astra", "codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
-task_efforts = { design = "xhigh", review = "xhigh" }
+task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"], review = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
+task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
 
 [super]
 tasks = ["research", "frontier", "3d"]
 tiers = ["frontier"]
-models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"]
-defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]
+models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-carbon"]
+defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]
 allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]
 specialty_models = ["antigravity/gemini-4-carbon"]
-task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
+task_models = { research = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/gemini-4-carbon/high"] }
+task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }
 
 [worker]
 agents = ["grok", "cursor", "dsh", "codex"]
@@ -31,15 +33,20 @@ tasks = ["implement"]
 tiers = ["low", "medium"]
 models = [
   "codex/gpt-6.2-sol/high",
-  "grok/grok-4.5", "grok/grok-4.6", "grok/grok-4.7",
-  "cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5",
-  "cursor/cursor-grok-4.5-high", "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
-  "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
+  "grok/grok-4.5", "grok/grok-4.7/high",
+  "cursor/grok-4.7-high", "cursor/composer-2.5",
+  "cursor/cursor-grok-4.5-high",
   "dsh/deepseek-flash", "dsh/deepseek-v4-pro",
 ]
 defaults = ["codex/gpt-6.2-sol/high"]
-exclude_models = ["codex/gpt-6-luna"]
-cursor_models = ["cursor/grok-4.7-low", "cursor/grok-4.7-high", "cursor/grok-4.7-xhigh", "cursor/composer-2.5"]
+exclude_models = [
+  "codex/gpt-6-luna",
+  "grok/grok-4.6", "grok/grok-4.7/low", "grok/grok-4.7/xhigh",
+  "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
+  "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
+  "cursor/grok-4.7-low", "cursor/grok-4.7-xhigh",
+]
+cursor_models = ["cursor/grok-4.7-high", "cursor/composer-2.5"]
 
 [tasks]
 implement = "实现与编码，按已批准的方案改代码和测试"
@@ -54,9 +61,11 @@ frontier = "解决需要前沿推理能力的疑难问题。"
 exclude_models = ["claude/fable"]
 
 [plans.antigravity."*"]
+exclude_models = ["antigravity/gemini-4-carbon"]
 task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
 
 [plans.antigravity.ultra]
+exclude_models = []
 task_exclude_models = { frontier = [] }
 
 [blocked]
@@ -110,36 +119,36 @@ push_reset_minutes = 120
 push_min_credits = 2
 
 [rules.R-rootorc-chain]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Rootorc ranks Claude Pro Opus 5.5 xhigh, Ultra Antigravity Opus 5.5 at its highest supported effort, Neon xhigh, then Codex Astra. Human 2026-11-22 confirmed Astra high."
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. Rootorc ranks Claude Pro Opus 5.5 xhigh, Ultra Antigravity Opus 5.5, Neon high (downgraded from xhigh because rootorc tasks are diverse and xhigh costs 2x quota for +1 score), then Codex Astra high."
 confirm_with_human = true
 
 [rules.R-plan-exclusions]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Claude Pro excludes Fable. For rootorc, Antigravity Opus 5.5 requires the Ultra Claude pool because the Pro five-hour window covers one message. Frontier Neon xhigh requires Ultra."
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. Claude Pro excludes Fable. Antigravity Opus 5.5 requires Ultra Claude pool. Frontier Neon xhigh and security Carbon both require Ultra; non-Ultra plans exclude Carbon and frontier Neon xhigh."
 confirm_with_human = true
 
 [rules.R-daily-medium]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Design and review use Sol and Neon at xhigh. Investigation keeps its existing routing policy."
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. Design and review use Neon high (downgraded from xhigh for 2x quota cost) and Sol xhigh. Investigation downgrades Neon to medium while retaining Codex Sol tiers."
 confirm_with_human = true
 
 [rules.R-super-pool]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Frontier prefers Neon xhigh on Ultra and falls back to Astra. Research and 3D keep their existing ranking."
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. Research and 3D downgrade Neon to high alongside Astra high/xhigh. Frontier allows Astra max and does not pin Neon effort on Ultra (high and xhigh both usable; Pro uses high)."
 confirm_with_human = true
 
 [rules.R-specialty]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. Carbon requires a super-pool task, --specialty security, and an Antigravity Ultra account."
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. Keep Carbon only for --specialty security on super-pool tasks with an Antigravity Ultra account; exclude Carbon everywhere else."
 
 [rules.R-agy-no-orchestrator]
 basis = "0010 section 6"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "Human 2026-11-22"
-premise = "Human 2026-11-22. 实现与编码，按已批准的方案改代码和测试。implement 由 worker 执行，首选 Codex Sol high，排除 Luna，额度紧张时依次回退到 Grok、Cursor、DSH。"
+basis = "Human 2026-11-23"
+premise = "Human 2026-11-23. implement 由 worker 执行，首选 Codex Sol high，排除 Luna 与全部 grok-4.6，grok-4.7 仅用 high 档，额度紧张时依次回退到 Grok、Cursor、DSH。"
 confirm_with_human = true
 
 [rules.R-cursor-composer]

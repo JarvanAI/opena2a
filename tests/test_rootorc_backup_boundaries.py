@@ -34,7 +34,7 @@ class BackupBoundaries(unittest.TestCase):
         models = [
             dict(agent='antigravity', model='claude-opus-5-5', effort='high',
                  cli_model_id='opus-fixture', pool='claude-gpt'),
-            dict(agent='antigravity', model='gemini-4-neon', effort='xhigh',
+            dict(agent='antigravity', model='gemini-4-neon', effort='high',
                  cli_model_id='neon-fixture', pool='gemini'),
         ]
         routes = backup_routes(models, [AGY], date(2031, 5, 1))
@@ -72,13 +72,13 @@ class BackupBoundaries(unittest.TestCase):
         self.assertEqual(self._select_backup_route(pending), opus)
         self.assertEqual(
             self._backup_cli('--confirm', plan_id, '--approved-by', 'human', '--asked-at', pending['created_at'],
-                             '--route', 'antigravity/gemini-4-neon/xhigh'),
+                             '--route', 'antigravity/gemini-4-neon/high'),
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         record = store.read(plan_id)
         self.assertEqual(record['spec'], pending['spec'])
         self.assertEqual(record['approval']['routes'],
-                         [dict(agent='antigravity', model='gemini-4-neon', effort='xhigh')])
+                         [dict(agent='antigravity', model='gemini-4-neon', effort='high')])
         self.assertEqual(self._select_backup_route(record), neon)
         self.assertIsNone(self._select_backup_route(record, eligible_routes=[opus]))
 
@@ -86,8 +86,8 @@ class BackupBoundaries(unittest.TestCase):
         store, plan_id, _ = self._backup_plan_for_approval()
         pending = store.read(plan_id)
         self.assertEqual(
-            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh',
-                             '--route', 'antigravity/gemini-4-neon/high'),
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/high',
+                             '--route', 'antigravity/gemini-4-neon/xhigh'),
             (2, {'code': 'route_not_in_plan'}),
         )
         self.assertEqual(store.read(plan_id), pending)
@@ -102,14 +102,14 @@ class BackupBoundaries(unittest.TestCase):
     def test_status_shows_only_approved_route_selectors_in_plan_order(self):
         store, plan_id, _ = self._backup_plan_for_approval()
         self.assertEqual(
-            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh',
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/high',
                              '--route', 'antigravity/claude-opus-5-5/high',
-                             '--route', 'antigravity/gemini-4-neon/xhigh'),
+                             '--route', 'antigravity/gemini-4-neon/high'),
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         selectors = [
             dict(agent='antigravity', model='claude-opus-5-5', effort='high'),
-            dict(agent='antigravity', model='gemini-4-neon', effort='xhigh'),
+            dict(agent='antigravity', model='gemini-4-neon', effort='high'),
         ]
         record = store.read(plan_id)
         self.assertEqual(record['approval']['routes'], selectors)
@@ -126,7 +126,7 @@ class BackupBoundaries(unittest.TestCase):
         store, plan_id, host = self._backup_plan_for_approval()
         opus, neon = store.read(plan_id)['spec']['routes']
         self.assertEqual(
-            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/xhigh'),
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/high'),
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         with self.assertRaisesRegex(PlanError, '^route_not_approved$'):
@@ -145,6 +145,7 @@ class BackupBoundaries(unittest.TestCase):
         codex = Account('<codex-fixture>', 'codex', 'plus', 'fixture-codex', None, True)
         output = ('claude-opus-5-5-high\tClaude Opus 5.5 (High)\n'
                   'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'
+                  'gemini-4-neon-high\tGemini 4 Neon (High)\n'
                   'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
                   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n')
         cache = self.root / 'models.json'
@@ -154,7 +155,7 @@ class BackupBoundaries(unittest.TestCase):
                 codex_cache_path=cache)
         routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
         self.assertEqual([(row['model'], row['effort']) for row in routes],
-                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'xhigh'), ('gpt-6.2-astra', 'high')])
+                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high')])
         self.assertEqual(routes[0]['effort'], 'high')
 
     def test_account_query_is_host_local_and_fenced(self):
@@ -211,8 +212,8 @@ class BackupBoundaries(unittest.TestCase):
         from opena2a.quota.forecast import load_quota_rules
 
         alt = replace(AGY, id='<agy-fallback>', agyw_profile='fixture-other')
-        model = dict(agent='antigravity', model='gemini-4-neon', effort='xhigh',
-                     cli_model_id='gemini-4-neon-xhigh', pool='gemini')
+        model = dict(agent='antigravity', model='gemini-4-neon', effort='high',
+                     cli_model_id='gemini-4-neon-high', pool='gemini')
         routes = backup_routes([model], [AGY, alt], date(2031, 5, 1))
         route_a = next(route for route in routes if route['account'] == AGY.id)
         route_b = next(route for route in routes if route['account'] == alt.id)
