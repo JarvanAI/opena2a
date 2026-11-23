@@ -79,7 +79,7 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertEqual(data['comparison']['human_review_count'], 6)
         route = next(row for row in data['routes'] if row['role'] == 'rootorc')
         self.assertEqual(route['primary']['account'], '<fixture-current>')
-        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-22', 'confirm_with_human': True},
+        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-23', 'confirm_with_human': True},
                       route['rules'])
         self.assertEqual(data['expectations']['violations'], 0)
         self.assertIn({'role': 'a2aops', 'reason': 'no_route_rule'}, data['gaps'])
@@ -124,15 +124,10 @@ class StrategyDashboardTests(unittest.TestCase):
         before = save_snapshot(self.folder, 'baseline', audit(at=now))
         proposal = self.root.parent / 'rules.toml'
         proposal.write_text(RULES_PATH.read_text().replace(
-            '"antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"', '"antigravity/gemini-4-neon/high"',
-        ).replace('specialty_models = ["antigravity/gemini-4-carbon"]', 'specialty_models = []'
-        ).replace('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]',
-                  'defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]'
-        ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
-                  'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'
-        ).replace('allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]', 'allow_discouraged = []'
-        ).replace('task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
-                  'task_exclude_models = { frontier = [] }'), encoding='utf-8')
+            'specialty_models = ["antigravity/gemini-4-carbon"]', 'specialty_models = []',
+        ).replace(', "antigravity/gemini-4-carbon/high"', ''
+        ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }',
+                  'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'), encoding='utf-8')
         self.assertEqual(load_route_rules(proposal).specialty_models, ())
         self.expectations.write_text(self.expectations.read_text().replace(
             'model = "antigravity/gemini-4-neon/xhigh"', 'model = "antigravity/gemini-4-neon/high"\nrequire_default = true',

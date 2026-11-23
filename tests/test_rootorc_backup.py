@@ -39,11 +39,11 @@ class RootorcBackupTests(unittest.TestCase):
             dict(agent='antigravity', model='gemini-4-carbon', cli_model_id='carbon-fixture',
                  effort='high', pool='gemini'),
             dict(agent='antigravity', model='gemini-4-neon', cli_model_id='neon-fixture',
-                 effort='xhigh', pool='gemini'),
+                 effort='high', pool='gemini'),
         ]
         routes = backup_routes(rows, [AGY], date(2031, 5, 1))
         self.assertEqual([(item['model'], item['effort']) for item in routes],
-                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'xhigh')])
+                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'high')])
         paused = replace(AGY, paused_until=date(2031, 5, 2))
         self.assertEqual(backup_routes(rows, [paused], date(2031, 5, 1)), [])
         self.assertEqual(backup_routes(rows, [paused], date(2031, 5, 2)), routes)
