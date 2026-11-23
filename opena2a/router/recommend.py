@@ -173,7 +173,10 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     super_task = request.task_kind in rules.super_tasks
     daily_suborc = request.role == 'suborc' and not super_task
     daily_model = daily_suborc and _matches(rules.daily_models, combo)
-    task_models = rules.daily_task_models.get(request.task_kind, ()) if daily_suborc else ()
+    task_models = ()
+    if request.role == 'suborc':
+        models_by_task = rules.super_task_models if super_task else rules.daily_task_models
+        task_models = models_by_task.get(request.task_kind, ())
     required_effort = rules.task_efforts.get(request.task_kind) if request.role == 'suborc' else None
     explicit_effort = daily_model and required_effort is not None and effort == required_effort
     explicit_task_model = effort is not None and combo in task_models
@@ -185,6 +188,8 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     if row['status'] == 'forbidden':
         return 'R-catalog-availability', 'label_forbidden', 0, False
     if task_models and not _matches(task_models, combo):
+        if super_task:
+            return 'R-super-pool', 'super_pool_ineligible', 0, False
         same_model = any(selector[:2] == combo[:2] for selector in task_models)
         fact = 'task_effort_required' if same_model else 'daily_model_not_allowed'
         return 'R-daily-medium', fact, 0, False
@@ -215,7 +220,7 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         fact = 'role_eligible' if tier in rules.worker_tiers else 'tier_not_allowed'
         return 'R-worker-order', fact, rules.worker_agents.index(agent), False
     if super_task:
-        explicit_high = tier == 'high' and effort is not None and combo in rules.super_models
+        explicit_high = tier == 'high' and (explicit_task_model or (effort is not None and combo in rules.super_models))
         if (tier not in rules.super_tiers and not explicit_high) or not _matches(rules.super_models, combo):
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         if _matches(rules.specialty_models, combo):

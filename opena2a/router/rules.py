@@ -115,6 +115,7 @@ class RouteRules:
     rootorc_chain: tuple[RootorcChoice, ...]
     daily_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     daily_task_defaults: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
+    super_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
 
     @property
     def task_kinds(self) -> frozenset[str]:
@@ -284,6 +285,26 @@ def _task_fields(value: object, tasks: frozenset[str]) -> dict:
     return value
 
 
+def _task_models(fields: dict, combos: set, allowed: set) -> dict[str, tuple[ModelSelector, ...]]:
+    models = {}
+    for task, values in fields.items():
+        selectors = _selectors(values, combos, nonempty=True)
+        if not _matching_combos(combos, selectors) <= allowed:
+            raise RouteRulesError('combination')
+        models[task] = selectors
+    return models
+
+
+def _task_defaults(
+    fields: dict, allowed: set, models: dict[str, tuple[ModelSelector, ...]],
+) -> dict[str, tuple[ModelSelector, ...]]:
+    defaults = {}
+    for task, values in fields.items():
+        task_allowed = _matching_combos(allowed, models[task]) if task in models else allowed
+        defaults[task] = _selectors(values, task_allowed, precise=True, nonempty=True)
+    return defaults
+
+
 def _plan_exclusions(value: object, combos: set, all_tasks: frozenset[str]) -> dict:
     if not isinstance(value, dict) or value.keys() - set(AGENTS):
         raise RouteRulesError('field')
@@ -360,7 +381,8 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     else:
         rootorc = _section(data, 'rootorc', 'chain')
     daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models', 'task_efforts task_models task_defaults')
-    frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models', 'task_defaults')
+    frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models',
+                        'task_models task_defaults')
     worker = _section(data, 'worker', 'agents tiers cursor_models', 'tasks weak_models models defaults exclude_models')
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days')
@@ -384,7 +406,8 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     daily_blocked = _selectors(daily['exclude_models'], combos)
     daily_allowed = daily_combos - globally_blocked - _matching_combos(combos, daily_blocked)
     specialty_models = _selectors(frontier['specialty_models'], super_combos)
-    super_allowed = super_combos - globally_blocked - _matching_combos(super_combos, specialty_models)
+    super_pool = super_combos - globally_blocked
+    super_allowed = super_pool - _matching_combos(super_pool, specialty_models)
 
     if legacy_rootorc:
         rootorc_chain = ()
@@ -415,23 +438,14 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
             raise RouteRulesError('field')
         if not any(combo[2] == effort for combo in daily_allowed):
             raise RouteRulesError('combination')
-    daily_task_models = {
-        task: _selectors(selectors, combos, nonempty=True)
-        for task, selectors in daily_task_fields.items()
-    }
-    daily_task_combos = {
-        task: _matching_combos(combos, selectors) for task, selectors in daily_task_models.items()
-    }
-    if any(not allowed <= daily_allowed for allowed in daily_task_combos.values()):
-        raise RouteRulesError('combination')
-    daily_task_defaults = {
-        task: _selectors(selectors, daily_task_combos.get(task, daily_allowed), precise=True, nonempty=True)
-        for task, selectors in _task_fields(daily.get('task_defaults', {}), daily_tasks).items()
-    }
-    task_defaults = {
-        task: _selectors(selectors, super_allowed, precise=True, nonempty=True)
-        for task, selectors in _task_fields(frontier.get('task_defaults', {}), super_tasks).items()
-    }
+    daily_task_models = _task_models(daily_task_fields, combos, daily_allowed)
+    daily_task_defaults = _task_defaults(
+        _task_fields(daily.get('task_defaults', {}), daily_tasks), daily_allowed, daily_task_models,
+    )
+    super_task_models = _task_models(_task_fields(frontier.get('task_models', {}), super_tasks), combos, super_pool)
+    task_defaults = _task_defaults(
+        _task_fields(frontier.get('task_defaults', {}), super_tasks), super_allowed, super_task_models,
+    )
     all_tasks = daily_tasks | super_tasks | worker_tasks
     descriptions = _task_fields(data.get('tasks', {}), all_tasks)
     if 'tasks' in data and (descriptions.keys() != all_tasks or any(
@@ -485,6 +499,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         rootorc_chain=rootorc_chain,
         daily_task_models=daily_task_models,
         daily_task_defaults=daily_task_defaults,
+        super_task_models=super_task_models,
     )
 
 

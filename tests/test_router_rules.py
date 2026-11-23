@@ -160,6 +160,35 @@ text = "unnumbered record"
                     routing.load_route_rules(path)
                 self.assertEqual(caught.exception.code, code)
 
+    def test_super_task_selectors_are_validated_against_the_allowed_pool(self):
+        contents = routing.RULES_PATH.read_text().replace(
+            '[blocked]\nmodels = [', '[blocked]\nmodels = [\n  "codex/gpt-6.2-astra/max",',
+        )
+        for fields, code in (
+            ('task_models = []', 'field'),
+            ('task_models = { design = ["codex/gpt-6.2-astra/high"] }', 'field'),
+            ('task_models = { research = [] }', 'combination'),
+            ('task_models = { research = "codex/gpt-6.2-astra/high" }', 'combination'),
+            ('task_models = { research = ["codex/gpt-6.2-sol/high"] }', 'combination'),
+            ('task_models = { research = ["codex/gpt-6.2-astra/max"] }', 'combination'),
+            ('task_models = { research = ["codex/gpt-6.2-astra"] }', 'combination'),
+            ('task_models = { frontier = ["antigravity/gemini-4-neon/high"] }', 'combination'),
+        ):
+            with self.subTest(fields=fields):
+                path = self.write('preview.toml', contents.replace('[super]', f'[super]\n{fields}'))
+                with self.assertRaises(routing.RouteRulesError) as caught:
+                    routing.load_route_rules(path)
+                self.assertEqual(caught.exception.code, code)
+
+        contents = contents.replace(
+            'task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+            'task_defaults = { frontier = ["antigravity/gemini-4-carbon/high"] }',
+        ).replace('[super]', '[super]\ntask_models = { frontier = ["antigravity/gemini-4-carbon"] }')
+        path = self.write('preview.toml', contents)
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            routing.load_route_rules(path)
+        self.assertEqual(caught.exception.code, 'combination')
+
     def test_plan_task_exclusions_reject_unknown_tasks_and_other_agents(self):
         for task, selector, code in (
             ('unknown', 'codex/gpt-6.2-sol/high', 'field'),
