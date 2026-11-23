@@ -29,6 +29,7 @@ from ..router.launch import LaunchError, LaunchSpec, launch_argv, valid_model_id
 from ..router.recommend import _pool, _quota_evidence
 from ..router.rules import load_route_rules
 from ..runner import CommandError
+from ..sessions.claude_branch_reader import ClaudeBranchReadError, read_transcript_full
 from ..sessions.relocation import RelocationError, claude_config_root
 from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
@@ -543,8 +544,8 @@ class RootorcHost(RelocationHost):
             raise PlanError('predecessor_history_unavailable')
         if after is None:
             try:
-                return self._read_ao(transcript)
-            except (CommandError, OSError, PlanError, ValueError, KeyError, TypeError):
+                return read_transcript_full(transcript)
+            except ClaudeBranchReadError:
                 pass
         try:
             result = DistillationEngine().read_dialogue(transcript, provider='claude', after=after)
@@ -555,37 +556,6 @@ class RootorcHost(RelocationHost):
         if strict and after is None:
             raise PlanError('handoff_anchor_unverified')
         return format_continue(result), 'adapter_after_anchor' if after is not None else 'adapter_current_segment'
-
-    def _read_ao(self, transcript):
-        import sys
-
-        program = self.home / '.agents/skills/orca-a2a-comm/scripts/ao-session-read.py'
-        metadata = program.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o022:
-            raise PlanError('ao_reader_unavailable')
-        command = [sys.executable, str(program)]
-        args = ['--transcript', str(transcript), '--view', 'full']
-        meta = _object(json.loads(self.runner([*command, 'inspect', *args], timeout=8)))
-        total = meta.get('selected_characters')
-        if meta.get('result') != 'SELECTED' or type(total) is not int or not 0 <= total <= 2_000_000:
-            raise PlanError('ao_reader_unavailable')
-        text, start = [], 0
-        while start < total:
-            page = _object(json.loads(self.runner([
-                *command, 'read', *args, '--sha256', meta['sha256'], '--leaf', meta['leaf_uuid'],
-                '--selection-id', meta['selection_id'], '--cursor', str(start), '--chars', '12000',
-            ], timeout=8)))
-            end = page.get('end')
-            value = page.get('text')
-            if (page.get('result') != 'PAGE' or page.get('selection_id') != meta['selection_id']
-                    or page.get('sha256') != meta['sha256'] or page.get('start') != start
-                    or page.get('total') != total or type(end) is not int or not start < end <= total
-                    or not isinstance(value, str) or len(value) != end - start):
-                raise PlanError('ao_reader_unavailable')
-            text.append(value)
-            start = end
-        coverage = 'ao_branch_reader' if meta.get('selection_complete') is True else 'ao_branch_reader_partial'
-        return ''.join(text), coverage
 
     def transfer_run(self, record, *, persist, authorize):
         spec = record['spec']

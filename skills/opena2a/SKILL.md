@@ -149,10 +149,16 @@ and private account identities out of reports.
 
 Use `opena2a handoff handoff|continue|distill|search` or the corresponding
 `session-*` command. Use a supplied provider and exact session ID or path
-directly. Search for the source when it is unknown. For a takeover, use AO's
-branch-aware reader when it supports the source and report the observed
-coverage. Use `continue --after <turn-id>` with the exact public turn anchor
-when it is available.
+directly. Search for the source when it is unknown. For a Claude Code transcript,
+use `opena2a session inspect --transcript <path>` and pass its `sha256` and
+`selection_id` to `opena2a session read` with the same transcript, view, and
+leaf. Follow `next_cursor` until `done`. In layered view, `deferred_reports`
+gives the pinned full-view arguments and character range for each report.
+
+Use `continue --after <turn-id>` when an exact public turn anchor is available.
+For an unanchored takeover, the built-in reader reports `claude_branch_reader`
+or `claude_branch_reader_partial` when it can select a branch. Report the
+observed coverage.
 
 Keep continuation output in a private file for long dialogues. Capture it
 once with a restrictive file mode, record its character count and digest,

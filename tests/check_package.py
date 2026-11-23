@@ -218,6 +218,8 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/accounts.example.toml',
         'opena2a/data/rules/quota.toml',
         'opena2a/quota/collect.py',
+        'opena2a/sessions/claude_branch_reader.py',
+        'opena2a/cli_session.py',
         'opena2a/cli_recommend.py',
         'opena2a/cli_dispatch.py',
         'opena2a/data/rules/recommend.toml',
@@ -518,7 +520,8 @@ def check_package():
             executable = entrypoint.with_name('session-' + command + entrypoint.suffix)
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
-        for command in (('session', 'relocate'), ('rootorc', 'backup'), ('rootorc', 'takeover'),
+        for command in (('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
+                        ('rootorc', 'backup'), ('rootorc', 'takeover'),
                         ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report', 'dispatch'):
