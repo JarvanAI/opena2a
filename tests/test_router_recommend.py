@@ -11,7 +11,7 @@ from opena2a.quota.accounts import Account, load_accounts
 from opena2a.quota.collect import _save_run
 from opena2a.quota.forecast import Forecast, load_quota_rules
 from opena2a.quota.model import Observation, ParseResult, ResetCredits
-from opena2a.router.rules import load_route_rules
+from opena2a.router.rules import RULES_PATH, load_route_rules
 from opena2a.store import open_db
 
 from opena2a.router import recommend as routing
@@ -51,9 +51,15 @@ class RecommendTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.conn = self.enterContext(closing(open_db(Path(temp.name) / 'test.sqlite')))
+        self.root = Path(temp.name)
+        self.conn = self.enterContext(closing(open_db(self.root / 'test.sqlite')))
         self.rules = load_route_rules()
         self.quota_rules = load_quota_rules()
+
+    def configure(self, contents):
+        path = self.root / 'rules.toml'
+        path.write_text(contents, encoding='utf-8')
+        self.rules = load_route_rules(path)
 
     def route(self, models, accounts, role='suborc', task='investigation', specialty=None):
         return routing.recommend(
@@ -148,6 +154,196 @@ class RecommendTests(unittest.TestCase):
                                  {('gemini-4-neon', 'xhigh'), ('gpt-6.2-sol', 'xhigh')})
         route = self.route(models, [ULTRA, CODEX], task='investigation')
         self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+
+    def test_daily_task_model_selectors_pin_efforts_and_defaults(self):
+        self.configure(RULES_PATH.read_text().replace(
+            'task_efforts = { design = "xhigh", review = "xhigh" }', 'task_efforts = { review = "xhigh" }',
+        ) + """
+[daily.task_models]
+design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"]
+investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"]
+[daily.task_defaults]
+design = ["codex/gpt-6.2-sol/xhigh"]
+""")
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=1,
+                  flags=('knee',), default=True),
+            combo('antigravity', 'gemini-4-neon', 'medium', 'medium', pool='gemini', cost=2),
+            combo('codex', 'gpt-6.2-sol', 'xhigh', 'frontier', flags=('knee',)),
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
+            combo('codex', 'gpt-6.2-sol', 'medium', 'medium', flags=('knee',)),
+            combo('codex', 'gpt-6.1-sol', 'xhigh', 'high'),
+        ]
+        for task, expected, wrong_effort, sol_medium_reason in (
+            ('design', [('gpt-6.2-sol', 'xhigh'), ('gemini-4-neon', 'high')], 'medium',
+             ('R-daily-medium', 'task_effort_required')),
+            ('investigation', [('gemini-4-neon', 'medium'), ('gpt-6.2-sol', 'high')], 'high',
+             ('R-pareto-knee', 'knee')),
+        ):
+            with self.subTest(task=task):
+                route = self.route(models, [AGY, CODEX], task=task)
+                shortlist = [route['primary'], *route['fallbacks']]
+                self.assertEqual([(item['model'], item['effort']) for item in shortlist], expected)
+                excluded = {(row['model'], row['effort']): (row['rule'], row['fact']) for row in route['excluded']}
+                self.assertEqual(excluded['gpt-6.1-sol', 'xhigh'], ('R-daily-medium', 'daily_model_not_allowed'))
+                self.assertEqual(excluded['gemini-4-neon', wrong_effort], ('R-daily-medium', 'task_effort_required'))
+                self.assertEqual(excluded['gpt-6.2-sol', 'medium'], sol_medium_reason)
+                if task == 'design':
+                    self.assertIn('configured_default', reason_codes(route['primary']))
+
+    def test_daily_task_default_can_prefer_a_combo_from_the_global_pool(self):
+        self.configure(RULES_PATH.read_text().replace(
+            '[daily]', '[daily]\ntask_defaults = { investigation = ["codex/gpt-6.2-sol/medium"] }',
+        ))
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        route = self.route([
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=1),
+            combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
+        ], [AGY, CODEX])
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gpt-6.2-sol', 'medium'))
+
+    def test_super_admits_high_tier_only_for_precise_selectors(self):
+        self.configure(RULES_PATH.read_text().replace(
+            '"antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"',
+            '"antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/medium", '
+            '"antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-carbon"',
+        ).replace('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]',
+                  'defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]'
+        ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+                  'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'))
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        route = self.route([
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'medium', 'medium', pool='gemini'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+        ], [AGY, CODEX], task='frontier')
+        self.assertIsNotNone(route['primary'])
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+        self.assertEqual([(row['model'], row['effort']) for row in route['fallbacks']], [('gpt-6.2-astra', 'xhigh')])
+        self.assertEqual({(row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']}, {
+            ('gemini-4-neon', 'medium', 'R-super-pool', 'super_pool_ineligible'),
+            ('gpt-6.2-astra', 'high', 'R-super-pool', 'super_pool_ineligible'),
+        })
+
+    def test_super_task_models_control_efforts_without_bypassing_plan_or_specialty(self):
+        self.configure(RULES_PATH.read_text().replace(
+            'task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+            'task_defaults = { frontier = ["codex/gpt-6.2-astra/xhigh"] }',
+        ).replace('allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]', 'allow_discouraged = []'
+        ).replace('task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+                  'task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-carbon"] }'
+        ) + """
+[super.task_models]
+frontier = [
+  "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/max", "codex/gpt-6.2-astra/xhigh",
+  "antigravity/gemini-4-carbon/high",
+]
+research = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh"]
+3d = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh"]
+""")
+        self.active('agy-auth', AGY)
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini', status='discouraged'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+            combo('codex', 'gpt-6.2-astra', 'max', 'frontier', flags=('knee',)),
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+        ]
+        frontier = self.route(models, [AGY, ULTRA, CODEX], task='frontier')
+        self.assertIsNotNone(frontier['primary'])
+        candidates = [frontier['primary'], *frontier['fallbacks']]
+        self.assertEqual({(row['account'], row['model'], row['effort']) for row in candidates}, {
+            (ULTRA.id, 'gemini-4-neon', 'xhigh'),
+            (CODEX.id, 'gpt-6.2-astra', 'xhigh'),
+            (CODEX.id, 'gpt-6.2-astra', 'max'),
+        })
+        excluded = {(row['account'], row['model'], row['effort']): (row['rule'], row['fact'])
+                    for row in frontier['excluded']}
+        plan_exclusion = ('R-plan-exclusions', 'plan_model_excluded')
+        self.assertEqual(excluded[AGY.id, 'gemini-4-neon', 'xhigh'], plan_exclusion)
+        self.assertEqual(excluded[AGY.id, 'gemini-4-carbon', 'high'], plan_exclusion)
+        self.assertEqual(excluded[ULTRA.id, 'gemini-4-carbon', 'high'], ('R-specialty', 'specialty_required'))
+
+        secure = self.route(models, [AGY, ULTRA, CODEX], task='frontier', specialty='security')
+        self.assertEqual((secure['primary']['account'], secure['primary']['model']),
+                         (ULTRA.id, 'gemini-4-carbon'))
+        self.assertTrue(all(row['model'] != 'gemini-4-carbon' for row in secure['fallbacks']))
+        other = self.route(models, [ULTRA, CODEX], task='frontier', specialty='other')
+        self.assertNotIn('gemini-4-carbon', {row['model'] for row in [other['primary'], *other['fallbacks']]})
+
+        for task in ('3d', 'research'):
+            with self.subTest(task=task):
+                route = self.route(models, [ULTRA, CODEX], task=task, specialty='security')
+                candidates = [route['primary'], *route['fallbacks']]
+                self.assertEqual({(row['model'], row['effort']) for row in candidates}, {
+                    ('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high'), ('gpt-6.2-astra', 'xhigh'),
+                })
+                self.assertEqual({(row['model'], row['effort'], row['rule'], row['fact'])
+                                  for row in route['excluded']}, {
+                    ('gemini-4-neon', 'xhigh', 'R-super-pool', 'super_pool_ineligible'),
+                    ('gpt-6.2-astra', 'max', 'R-super-pool', 'super_pool_ineligible'),
+                    ('gemini-4-carbon', 'high', 'R-super-pool', 'super_pool_ineligible'),
+                })
+
+    def test_super_task_model_without_effort_still_checks_knee_and_tier(self):
+        self.configure(RULES_PATH.read_text() + """
+[super.task_models]
+frontier = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon"]
+""")
+        self.active('codex-auth', CODEX)
+        route = self.route([
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+            combo('codex', 'gpt-6.2-astra', 'max', 'frontier', flags=('knee',)),
+            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
+        ], [CODEX], task='frontier')
+        self.assertEqual(route['primary']['effort'], 'xhigh')
+        self.assertEqual(route['fallbacks'], [])
+        self.assertEqual({(row['effort'], row['rule'], row['fact']) for row in route['excluded'] if row['model']}, {
+            ('max', 'R-pareto-knee', 'knee'),
+            ('high', 'R-super-pool', 'super_pool_ineligible'),
+        })
+
+    def test_plan_model_exclusions_apply_by_task_to_every_role(self):
+        self.configure(RULES_PATH.read_text() + """
+[plans.codex.prolite]
+exclude_models = ["codex/gpt-6.2-sol/medium"]
+[plans.codex.prolite.task_exclude_models]
+investigation = ["codex/gpt-6.2-sol/high", "codex/gpt-6.2-astra/high"]
+implement = ["codex/gpt-6.2-sol/high"]
+research = ["codex/gpt-6.2-astra/xhigh"]
+""")
+        self.active('codex-auth', CODEX)
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
+            combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'frontier'),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
+        ]
+        for role, task, model, effort in (
+            ('suborc', 'investigation', 'gpt-6.2-sol', 'high'),
+            ('suborc', 'research', 'gpt-6.2-astra', 'xhigh'),
+            ('worker', 'implement', 'gpt-6.2-sol', 'high'),
+            ('rootorc', 'investigation', 'gpt-6.2-astra', 'high'),
+        ):
+            with self.subTest(role=role, task=task):
+                route = self.route(models, [CODEX], role=role, task=task)
+                excluded = {(row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']}
+                for key in ((model, effort), ('gpt-6.2-sol', 'medium')):
+                    self.assertIn((*key, 'R-plan-exclusions', 'plan_model_excluded'), excluded)
+                choices = [row for row in [route['primary'], *route['fallbacks']] if row is not None]
+                self.assertNotIn((model, effort), {(row['model'], row['effort']) for row in choices})
+                other_plan = self.route(models, [replace(CODEX, plan='plus')], role=role, task=task)
+                choices = [other_plan['primary'], *other_plan['fallbacks']]
+                self.assertIn((model, effort), {(row['model'], row['effort']) for row in choices})
+        other_task = self.route(models, [CODEX], role='rootorc', task='design')
+        self.assertEqual(other_task['primary']['model'], 'gpt-6.2-astra')
 
     def test_frontier_prefers_ultra_neon_and_preserves_security_routing(self):
         self.active('codex-auth', CODEX)
