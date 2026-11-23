@@ -9,9 +9,14 @@ import unittest
 from unittest.mock import patch
 
 from opena2a import server
+from opena2a.catalog.aa import save_snapshot as save_aa_snapshot
 from opena2a.catalog.inventory import collect
+from opena2a.quota.collect import _save_run
+from opena2a.quota.model import ParseResult
+from opena2a.router.rules import RULES_PATH, load_route_rules
 from opena2a.store import open_db
-from opena2a.strategy import confirm, snapshot
+from opena2a.strategy import audit, compare, confirm, save_snapshot, snapshot
+from opena2a.strategy_view import strategy_view
 
 DATA = Path(__file__).resolve().parents[1] / 'opena2a' / 'data'
 
@@ -104,6 +109,50 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertIsNone(json.loads(live('/api/strategy')[2])['snapshot'])
         self.assertFalse(self.folder.exists())
 
+    def test_strategy_accepts_an_empty_specialty_model_pool(self):
+        now = '2030-01-01T12:00:00Z'
+        account = '<agy-fixture>'
+        with (self.config / 'accounts.toml').open('a', encoding='utf-8') as handle:
+            handle.write(f'\n[[account]]\nid = "{account}"\nagent = "antigravity"\nplan = "ultra"\n')
+        with closing(open_db()) as conn:
+            collect(conn, agents=['antigravity'], now=now, runner=lambda _: 'gemini-4-neon-high\tFixture')
+            save_aa_snapshot(conn, 5, [{
+                'slug': 'gemini-4-neon-high', 'name': 'gemini-4-neon',
+                'evaluations': {'artificial_analysis_intelligence_index': 59},
+            }], now)
+            _save_run(conn, 'agy-auth', now, ParseResult(active={'antigravity': account}), None)
+        before = save_snapshot(self.folder, 'baseline', audit(at=now))
+        proposal = self.root.parent / 'rules.toml'
+        proposal.write_text(RULES_PATH.read_text().replace(
+            '"antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"', '"antigravity/gemini-4-neon/high"',
+        ).replace('specialty_models = ["antigravity/gemini-4-carbon"]', 'specialty_models = []'
+        ).replace('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/xhigh"]',
+                  'defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]'
+        ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+                  'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'
+        ).replace('allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]', 'allow_discouraged = []'
+        ).replace('task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
+                  'task_exclude_models = { frontier = [] }'), encoding='utf-8')
+        self.assertEqual(load_route_rules(proposal).specialty_models, ())
+        self.expectations.write_text(self.expectations.read_text().replace(
+            'model = "antigravity/gemini-4-neon/xhigh"', 'model = "antigravity/gemini-4-neon/high"\nrequire_default = true',
+        ), encoding='utf-8')
+        with patch('opena2a.strategy.RULES_PATH', proposal):
+            current = audit(at=now)
+        self.assertEqual(current['expectations']['violations'], 0)
+        after = save_snapshot(self.folder, 'empty-specialty', current)
+        delta = compare(self.folder / before, self.folder / after)
+        view = strategy_view(self.folder)
+        self.assertEqual(view['snapshot'], after)
+        self.assertEqual(view['comparison']['from'], before)
+        for inputs in (current['routes'], delta['comparisons'], view['routes']):
+            frontier = [row for row in inputs if row['role'] == 'suborc' and row['task_kind'] == 'frontier']
+            self.assertEqual({row['specialty'] for row in frontier}, {None, 'security'})
+            for row in frontier:
+                route = row.get('after', row)
+                self.assertIsNotNone(route['primary'])
+                self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+
     def test_audit_summary_is_visible_without_a_strategy_snapshot(self):
         from opena2a.router.dispatch_audit import save_audit
 
@@ -122,7 +171,7 @@ class StrategyDashboardTests(unittest.TestCase):
     def test_current_review_matches_semantic_diff_and_api_stays_read_only(self):
         from unittest.mock import Mock
 
-        from opena2a.strategy import read_snapshot, save_snapshot
+        from opena2a.strategy import read_snapshot
         from opena2a.strategy_config import load_settings
         from opena2a.strategy_review import run_review, ReviewError
         from opena2a.strategy_review_diff import build_diff

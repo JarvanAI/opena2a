@@ -171,14 +171,23 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     agent, model, effort = combo = row['agent'], row['model'], row['effort']
     tier = row['tier']
     super_task = request.task_kind in rules.super_tasks
-    daily_model = request.role == 'suborc' and not super_task and _matches(rules.daily_models, combo)
+    daily_suborc = request.role == 'suborc' and not super_task
+    daily_model = daily_suborc and _matches(rules.daily_models, combo)
+    task_models = rules.daily_task_models.get(request.task_kind, ()) if daily_suborc else ()
     required_effort = rules.task_efforts.get(request.task_kind) if request.role == 'suborc' else None
     explicit_effort = daily_model and required_effort is not None and effort == required_effort
-    policy_override = explicit_effort or _matches(rules.preferred_combos(request.role, request.task_kind), combo)
+    explicit_task_model = effort is not None and combo in task_models
+    policy_override = (
+        explicit_task_model or explicit_effort or _matches(rules.preferred_combos(request.role, request.task_kind), combo)
+    )
     if _matches(rules.blocked_models, combo) or (agent == 'antigravity' and 'orchestrator' in model.lower()):
         return 'R-agy-no-orchestrator', 'orchestrator_forbidden', 0, False
     if row['status'] == 'forbidden':
         return 'R-catalog-availability', 'label_forbidden', 0, False
+    if task_models and not _matches(task_models, combo):
+        same_model = any(selector[:2] == combo[:2] for selector in task_models)
+        fact = 'task_effort_required' if same_model else 'daily_model_not_allowed'
+        return 'R-daily-medium', fact, 0, False
     if 'knee' in row['flags'] and not policy_override:
         return 'R-pareto-knee', 'knee', 0, False
     if row['status'] == 'discouraged' and not policy_override and not (
@@ -206,7 +215,8 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         fact = 'role_eligible' if tier in rules.worker_tiers else 'tier_not_allowed'
         return 'R-worker-order', fact, rules.worker_agents.index(agent), False
     if super_task:
-        if tier not in rules.super_tiers or not _matches(rules.super_models, combo):
+        explicit_high = tier == 'high' and effort is not None and combo in rules.super_models
+        if (tier not in rules.super_tiers and not explicit_high) or not _matches(rules.super_models, combo):
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         if _matches(rules.specialty_models, combo):
             if not request.specialty or request.specialty not in row['specialty']:
@@ -220,7 +230,7 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         fact = 'daily_model_not_allowed'
     elif required_effort is not None and effort != required_effort:
         fact = 'task_effort_required'
-    elif tier not in rules.daily_tiers and not (explicit_effort and tier in rules.super_tiers):
+    elif tier not in rules.daily_tiers and not (explicit_task_model or (explicit_effort and tier in rules.super_tiers)):
         fact = 'tier_not_allowed'
     return 'R-daily-medium', fact, 0 if daily_model else 1, False
 
@@ -439,8 +449,7 @@ def recommend(
                     continue
                 plan = (account.plan or '').lower()
                 plan_models = rules.excluded_for_plan(agent, plan, None)
-                if super_suborc:
-                    plan_models += rules.excluded_for_plan(agent, plan, request.task_kind)
+                plan_models += rules.excluded_for_plan(agent, plan, request.task_kind)
                 isolate, identity_error, identity_warning = _identity(account, active)
                 expiry_rule, expiry_warnings = account_rule(account, today, rules)
                 if identity_error is None:
