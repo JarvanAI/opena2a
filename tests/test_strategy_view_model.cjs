@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {reviewViewModel, renderReview} = require('../opena2a/web/strategy.js');
+const {reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
 
 test('maps all review verdicts to fixed labels and classes', () => {
   const labels = [
@@ -56,6 +56,34 @@ test('renders provider metadata and model text as DOM text nodes', () => {
     assert.equal(elements.get('review-summary').hidden, true);
     assert.equal(elements.get('review-meta').hidden, true);
     assert.equal(elements.get('review-findings').children.length, 0);
+  } finally {
+    delete global.document;
+  }
+});
+
+test('renders rule expiry warnings and advisory approval streaks', () => {
+  const rows = { replaceChildren(...children) { this.children = children; } };
+  const section = {};
+  global.document = {
+    createElement: () => ({}),
+    getElementById: (id) => id === 'rule-lifecycle-section' ? section : rows,
+  };
+  try {
+    renderLifecycle({
+      expiring_rules: [
+        {rule_id: 'R-worker-order', expires: '2026-12-20', status: 'expired', needs_review: true},
+        {rule_id: 'R-pool-capacity', expires: '2027-12-20', status: 'ok', needs_review: false},
+      ],
+      streaks: {'R-worker-order': {stage: 'A', streak: 10, eligible_for_stage_b: true}},
+    });
+    assert.equal(section.hidden, false);
+    assert.deepEqual(rows.children.map(row => row.textContent), [
+      'R-worker-order · 2026-12-20 · 已到期，需核对',
+      'R-worker-order · 阶段 A · 连续原样批准 10 次 · 可考虑阶段 B',
+    ]);
+    renderLifecycle(null);
+    assert.equal(section.hidden, true);
+    assert.deepEqual(rows.children, []);
   } finally {
     delete global.document;
   }

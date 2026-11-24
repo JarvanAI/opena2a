@@ -80,6 +80,7 @@ models = [
 
 [expiry]
 grok_review_days = 30
+rule_review_days = 14
 
 [capacity]
 sample_days = 30
@@ -157,6 +158,8 @@ premise = "Antigravity Orchestrator cache behavior requires review after the too
 basis = "Human 2026-11-23"
 premise = "Human 2026-11-23. implement 由 worker 执行，首选 Codex Sol high，排除 Luna 与全部 grok-4.6，grok-4.7 仅用 high 档，额度紧张时依次回退到 Grok、Cursor、DSH。"
 confirm_with_human = true
+# Review the Grok subscription premise used by this fallback order.
+expires = "2026-12-20"
 
 [rules.R-cursor-composer]
 basis = "0010 section 8.1"
