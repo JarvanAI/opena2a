@@ -224,6 +224,8 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/sessions/claude_branch_reader.py',
         'opena2a/cli_session.py',
         'opena2a/cli_registry.py',
+        'opena2a/mcp_server.py',
+        'opena2a/cli_mcp.py',
         'opena2a/cli_agent.py',
         'opena2a/ops/agent_init.py',
         'opena2a/ops/agent_send.py',
@@ -552,6 +554,16 @@ def check_package():
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report', 'dispatch', 'registry'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
+        result = _run([str(entrypoint), 'mcp', '--help'], cwd=temp, env=env, timeout=15)
+        if not all(flag in result.stdout for flag in ('--serve', '--list-tools')):
+            raise CheckFailure('Installed MCP help is missing a supported mode.')
+        result = _run([str(entrypoint), 'mcp', '--list-tools'], cwd=temp, env=env, timeout=15)
+        tools = json.loads(result.stdout)
+        if len(tools) != 7 or {tool['name'] for tool in tools} != {
+            'opena2a_recommend', 'opena2a_registry_list', 'opena2a_registry_show',
+            'opena2a_quota_capacity', 'opena2a_daemon_health', 'opena2a_session_search', 'opena2a_playbook_read',
+        }:
+            raise CheckFailure('Installed MCP tool listing does not match the expected tools.')
         result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
         if not all(flag in result.stdout for flag in ('--confirm', '--pause-until', '--event-id', '--step')):
             raise CheckFailure('Installed agy switch help is missing a supported option.')
