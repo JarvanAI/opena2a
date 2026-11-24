@@ -49,11 +49,14 @@ def _sessions(runner, since):
     if since is not None:
         args.extend(['--active-since', since])
     page = []
+    seen = set()
     while True:
         payload = _read_json(runner, *args, *page)
         sessions = payload.get('sessions')
         cursor = payload.get('next_cursor')
         if not isinstance(sessions, list) or (cursor is not None and not isinstance(cursor, str)):
+            raise QuotaSourceError('schema')
+        if cursor and (cursor in seen or cursor.startswith('-')):
             raise QuotaSourceError('schema')
         for session in sessions:
             if not isinstance(session, dict) or not isinstance(session.get('agent'), str):
@@ -61,6 +64,7 @@ def _sessions(runner, since):
             yield session
         if not cursor:
             return
+        seen.add(cursor)
         page = ['--cursor', cursor]
 
 
@@ -177,6 +181,10 @@ def usage_summary(conn, *, days=30, agent=None, model=None, now=None) -> list[di
         cutoff = _stamp(utc_now(now) - timedelta(days=days))
     except OverflowError:
         raise QuotaSourceError('invalid_days') from None
+    if conn is None or conn.execute("""
+        SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_sessions'
+    """).fetchone() is None:
+        return []
     conditions = ['COALESCE(ended_at, started_at) >= ?']
     values = [cutoff]
     if agent is not None:

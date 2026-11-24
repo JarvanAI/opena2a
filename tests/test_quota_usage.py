@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from opena2a.__main__ import main
 from opena2a.quota import usage
-from opena2a.store import MIGRATIONS, open_db
+from opena2a.store import MIGRATIONS, open_db, open_db_readonly
 from opena2a.timeutil import format_utc, utc_now
 
 
@@ -85,7 +85,7 @@ class QuotaUsageTests(unittest.TestCase):
                 code = error.code
         return code, out.getvalue(), err.getvalue()
 
-    def test_migrates_previous_database_and_keeps_existing_rows(self):
+    def create_previous_database(self):
         self.path.parent.mkdir(mode=0o700)
         with closing(sqlite3.connect(self.path)) as previous, previous:
             for migration in MIGRATIONS[:15]:
@@ -93,6 +93,9 @@ class QuotaUsageTests(unittest.TestCase):
                     previous.execute(statement)
             previous.execute('PRAGMA user_version = 15')
             previous.execute("INSERT INTO aa_requests (at, status) VALUES ('test', 200)")
+
+    def test_migrates_previous_database_and_keeps_existing_rows(self):
+        self.create_previous_database()
         conn = self.db()
         self.assertGreater(conn.execute('PRAGMA user_version').fetchone()[0], 15)
         self.assertEqual(conn.execute('SELECT count(*) FROM usage_sessions').fetchone()[0], 0)
@@ -133,6 +136,21 @@ class QuotaUsageTests(unittest.TestCase):
         self.assertEqual(usage.sync_usage(conn, runner=source), {'status': 'ok', 'sessions': 0})
         self.assertEqual(source.list_calls[-1], ('2026-11-19T10:00:11Z', None))
         self.assertEqual(source.usage_calls, [])
+
+    def test_sync_rejects_cyclic_and_flag_like_pagination_cursors(self):
+        conn = self.db()
+        for cursors in (('first', 'second', 'first'), ('--pg',)):
+            with self.subTest(cursors=cursors):
+                pages = [{'sessions': [], 'next_cursor': cursor} for cursor in cursors]
+                pages[-1]['sessions'] = [session('unread')]
+                remaining = iter([*pages, {'sessions': []}])
+
+                def runner(argv, **kwargs):
+                    self.assertEqual(argv[2], 'list')
+                    return json.dumps(next(remaining))
+
+                self.assertEqual(usage.sync_usage(conn, runner=runner), {'status': 'error', 'error': 'schema'})
+                self.assertEqual(next(remaining), {'sessions': []})
 
     def test_groups_by_agent_and_model_and_calculates_cache_hit_and_median(self):
         rows = [
@@ -256,6 +274,43 @@ class QuotaUsageTests(unittest.TestCase):
         saved = conn.execute('SELECT session_id, model, source, output_tokens FROM usage_sessions').fetchone()
         self.assertRegex(saved[0], r'^[0-9a-f]{64}$')
         self.assertEqual(tuple(saved)[1:], ('unknown', 'agentsview', 30))
+
+    def test_cli_cached_usage_leaves_missing_database_absent(self):
+        code, output, error = self.invoke('--json')
+        self.assertEqual((code, error, json.loads(output)), (0, '', {'rows': []}))
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.path.parent.exists())
+
+    def test_cli_validates_days_before_accessing_cached_database(self):
+        with patch('opena2a.cli_quota.db_path', side_effect=AssertionError('database accessed')):
+            for days in ('0', '10000000000'):
+                with self.subTest(days=days):
+                    code, output, error = self.invoke('--days', days, '--json')
+                    self.assertEqual((code, output), (2, ''))
+                    self.assertIn('days', error)
+
+    def test_cli_reads_migrated_database_with_readonly_permissions(self):
+        row = session('one', started=format_utc(utc_now() - timedelta(seconds=10)), ended=format_utc())
+        source = Agentsview([row], {'one': report('one', tokens('model-a', 10, 20))})
+        with closing(open_db()) as conn:
+            self.assertEqual(usage.sync_usage(conn, runner=source), {'status': 'ok', 'sessions': 1})
+            conn.execute('PRAGMA journal_mode = DELETE')
+        self.path.chmod(0o400)
+        code, output, error = self.invoke('--json')
+        self.assertEqual((code, error), (0, ''))
+        self.assertEqual([(row['model'], row['output_tokens']) for row in json.loads(output)['rows']],
+                         [('model-a', 20)])
+        with closing(open_db_readonly(self.path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
+
+    def test_cli_reads_pre_migration_database_with_readonly_permissions(self):
+        self.create_previous_database()
+        self.path.chmod(0o400)
+        code, output, error = self.invoke('--json')
+        self.assertEqual((code, error), (0, ''))
+        self.assertEqual(json.loads(output), {'rows': []})
+        with closing(open_db_readonly(self.path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 15)
 
     def test_cli_sync_and_cached_views_with_filters(self):
         row = session('one', started=format_utc(utc_now() - timedelta(seconds=10)), ended=format_utc())

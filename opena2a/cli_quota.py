@@ -1,14 +1,14 @@
 """CLI for refreshing quota, displaying forecasts, and summarizing cache use."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import sqlite3
 import sys
 
 from .catalog.inventory import AGENTS
 from .daemon.service import collect_scheduled, refresh_after_switch
-from .paths import data_dir
+from .paths import data_dir, db_path
 from .quota.accounts import AccountError, load_accounts
 from .quota.cache_stats import collect_cache_stats, summarize
 from .quota.collect import COLLECTABLE_SOURCES, collect_quota
@@ -18,7 +18,7 @@ from .quota.monthly_capacity import monthly_pool_capacity
 from .quota.snapshot import read_snapshot
 from .quota.usage import sync_usage, usage_summary
 from .runner import CommandError, run_command
-from .store import StoreError, open_db
+from .store import StoreError, open_db, open_db_readonly
 from .timeutil import utc_now
 
 _CACHE_SOURCE = 'agentsview usage daily'
@@ -187,10 +187,16 @@ def _capacity(conn, args) -> int:
     return 0
 
 
-def _usage(conn, args) -> int:
-    sync = sync_usage(conn, runner=run_command) if args.sync else None
+def _usage(args) -> int:
+    path = db_path()
+    if args.sync:
+        database = closing(open_db(path))
+    else:
+        database = closing(open_db_readonly(path)) if path.is_file() else nullcontext()
     try:
-        rows = usage_summary(conn, days=args.days, agent=args.agent, model=args.model)
+        with database as conn:
+            sync = sync_usage(conn, runner=run_command) if args.sync else None
+            rows = usage_summary(conn, days=args.days, agent=args.agent, model=args.model)
     except QuotaSourceError as error:
         print(f'usage_{error.code}', file=sys.stderr)
         return 2
@@ -260,13 +266,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == 'capacity' and args.months < 1:
         capacity.error('--months must be positive')
+    if args.command == 'usage' and args.days >= utc_now().toordinal():
+        usage.error('--days exceeds the supported date range')
     try:
         if args.command == 'cache':
             with closing(open_db()) as conn:
                 return _cache(conn, args)
         if args.command == 'usage':
-            with closing(open_db()) as conn:
-                return _usage(conn, args)
+            return _usage(args)
         if args.command == 'capacity':
             with closing(open_db()) as conn, conn:
                 conn.execute('BEGIN')
