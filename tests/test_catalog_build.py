@@ -59,7 +59,8 @@ class CatalogBuildTests(unittest.TestCase):
                 'evaluations': {'artificial_analysis_intelligence_index': 31.0},
                 'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 7.5}},
                 'pricing': {'price_1m_input_tokens': 1.0, 'price_1m_output_tokens': 4.0},
-                'performance': {'median_output_tokens_per_second': 120.0},
+                'performance': {'median_output_tokens_per_second': 120.0,
+                                'median_time_to_first_token_seconds': 1.25},
             },
         ]
         save_snapshot(self.conn, 5, rows, fetched_at)
@@ -134,9 +135,10 @@ class CatalogBuildTests(unittest.TestCase):
         self.assertEqual(row['tier'], 'low')
         self.assertEqual(row['pool'], 'gemini')
         self.assertEqual(row['facts_as_of'], '2026-11-19T00:00:00Z')
+        self.assertEqual(row['ttft_s'], 1.25)
         expected_keys = {
             'agent', 'model', 'effort', 'cli_model_id', 'pool', 'aa_slug',
-            'tier', 'ii', 'cost_per_task', 'price_in', 'price_out', 'tok_per_sec',
+            'tier', 'ii', 'cost_per_task', 'price_in', 'price_out', 'tok_per_sec', 'ttft_s',
             'status', 'is_default', 'specialty', 'flags', 'labels', 'facts_as_of',
         }
         self.assertEqual(set(row.keys()), expected_keys)

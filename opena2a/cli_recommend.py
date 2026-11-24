@@ -74,6 +74,16 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
     print(f"{indent}{label} {candidate['candidate_id']} {candidate['agent']} {candidate['account']} "
           f"{candidate['model']}{effort} [{quota['pool']}, {candidate['posture']}, {capacity} tasks, "
           f"{quota['open_outcome_count']} open outcomes]")
+    if quota.get('active_reservations'):
+        print(f"{indent}  {quota['active_reservations']} active reservations, {quota['reserved_points']:g} points reserved")
+    telemetry = candidate.get('telemetry')
+    if telemetry:
+        print(f"{indent}  Shadow rank {telemetry['shadow_rank']}, "
+              f"{telemetry['completed']}/{telemetry['total']} completed, "
+              f"{telemetry['tok_per_sec']} tok/s, TTFT {telemetry['ttft_s']} s, "
+              f"cache hit rate {telemetry['cache_hit_rate']}")
+        if telemetry['advisory_flags']:
+            print(f"{indent}    {', '.join(telemetry['advisory_flags'])}")
     for window in quota['windows']:
         observed = window['observed_at'] or '—'
         source = window['source'] or '—'
@@ -94,6 +104,8 @@ def _print_candidate(candidate: dict, label: str, indent: str = '') -> None:
             print(f'{indent}  {shlex.join(step)}')
     if not candidate['launch']['steps']:
         print(f"{indent}  {candidate['launch']['method']}")
+    if candidate.get('warm_target'):
+        print(f"{indent}  Warm terminal {candidate['warm_target']}")
     if quota['fast_hint']:
         print(f"{indent}  Consider {quota['fast_hint']} with the confirmed executor.")
     if candidate['worker']:
@@ -140,7 +152,7 @@ def _read_choice(conn, request, rules, accounts, quota_rules, now, today, *, bri
         conn.execute('BEGIN IMMEDIATE' if brief else 'BEGIN')
         catalog = build_routing_catalog(conn, today)
         choice = recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
-                           catalog=catalog, now=now, today=today)
+                           catalog=catalog, now=now, today=today, include_reservations=True)
         version = None
         if brief:
             from .strategy_version import effective_version
@@ -188,6 +200,8 @@ def recommend_main(argv: list[str] | None = None) -> int:
         parser.add_argument('--role', choices=ROLES, required=True)
         parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
         parser.add_argument('--specialty')
+        parser.add_argument('--worktree', default='current', help='Target workspace path for warm lookup.')
+        parser.add_argument('--reuse-warm', action='store_true', help='Look for an idle terminal in full output.')
         output = parser.add_mutually_exclusive_group()
         output.add_argument('--brief', action='store_true', help='Show the shortlist and launch command (default).')
         output.add_argument('--explain', action='store_true', help='Show full reasons and evidence.')
@@ -200,7 +214,17 @@ def recommend_main(argv: list[str] | None = None) -> int:
             choice, version = choose(conn, RouteRequest(args.role, args.task, args.specialty), rules, accounts,
                                      quota_rules, now, today, brief=not (args.json or args.explain))
         if version is None:
-            _print_recommendation(choice.to_payload(), args.json)
+            payload = choice.to_payload()
+            if args.reuse_warm and choice.primary is not None:
+                from .router.warm import find_warm_terminal
+
+                account = next(item for item in accounts if item.id == choice.primary.account)
+                worktree = args.worktree if args.worktree in ('current', 'active') else Path(args.worktree)
+                target, reason = find_warm_terminal(choice.primary, worktree_path=worktree, account=account)
+                payload['primary']['warm_target'] = target
+                if reason:
+                    payload['warnings'].append(reason)
+            _print_recommendation(payload, args.json)
         else:
             print('\n'.join(brief_lines(choice, version)))
         return 0

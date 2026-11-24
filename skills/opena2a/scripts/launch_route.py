@@ -51,6 +51,8 @@ def main(argv=None):
             output = {'route_id': args.route_id, 'candidate_id': args.candidate_id}
             create = spec.method == 'agyw' and args.terminal is None
             with checked_launch(conn, spec, accounts, args.account) as account:
+                if spec.method == 'orca' and args.terminal is not None:
+                    raise LaunchError('launch_terminal_invalid')
                 command = launch_argv(
                     spec, worktree=args.worktree, spec_file=args.spec_file, terminal=args.terminal, account=account,
                 )

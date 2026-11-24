@@ -253,6 +253,9 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/router/capacity.py',
         'opena2a/router/recommend.py',
         'opena2a/router/launch.py',
+        'opena2a/router/reservations.py',
+        'opena2a/router/telemetry.py',
+        'opena2a/router/warm.py',
     ]
     missing = [name for name in required if name not in members]
     if missing:

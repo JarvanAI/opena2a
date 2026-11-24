@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import json
 import re
 
-from ..catalog.inventory import EFFORTS
+from ..catalog.inventory import EFFORTS, valid_model_id
 
 
 class RegistryError(ValueError):
@@ -231,11 +231,8 @@ def observation_parts(observation):
     for key, value in meta.items():
         if value is not None and (not isinstance(value, str) or '\0' in value):
             raise RegistryError(f'invalid_{key}')
-    if meta.get('model') is not None:
-        from ..router.launch import valid_model_id
-
-        if not valid_model_id(meta['model'], allow_space=False):
-            raise RegistryError('invalid_model')
+    if meta.get('model') is not None and not valid_model_id(meta['model']):
+        raise RegistryError('invalid_model')
     if meta.get('effort') is not None and meta['effort'] not in EFFORTS:
         raise RegistryError('invalid_effort')
     for key in ('description', 'role', 'binding_ref'):

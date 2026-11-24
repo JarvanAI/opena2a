@@ -18,7 +18,9 @@ from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, PoolCapacity, WindowCapacity, current_window, estimate_capacity
 from .launch import LaunchSpec, launch_for, valid_model_id
 from .records import count_open_outcomes, load_task_deltas
+from .reservations import active_reservations, limiting_window
 from .rules import ROLES, TIERS, ModelSelector, RouteRules, RouteRulesError, account_rule
+from .telemetry import load_telemetry, shadow_order
 
 
 @dataclass(frozen=True)
@@ -80,9 +82,11 @@ class QuotaEvidence:
     valid_reset_credits: int
     push_evidence: tuple[str, ...]
     open_outcome_count: int
+    active_reservations: int | None = None
+    reserved_points: float | None = None
 
     def to_payload(self) -> dict:
-        return {
+        payload = {
             'pool': self.pool, 'tasks_remaining': self.capacity.tasks_remaining, 'quality': self.capacity.quality,
             'limiting_period': self.capacity.limiting_period, 'warnings': list(self.capacity.warnings),
             'expected_periods': list(self.expected_periods), 'windows': [window.to_payload() for window in self.windows],
@@ -90,6 +94,9 @@ class QuotaEvidence:
             'fast_hint': '/fast' if self.push_evidence else None,
             'open_outcome_count': self.open_outcome_count,
         }
+        if self.active_reservations is not None:
+            payload.update(active_reservations=self.active_reservations, reserved_points=self.reserved_points)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -106,19 +113,23 @@ class Candidate:
     reasons: tuple[Reason, ...]
     quota: QuotaEvidence
     use_agyw: bool
+    telemetry: dict | None = None
 
     @property
     def launch(self) -> LaunchSpec:
         return launch_for(self, use_agyw=self.use_agyw)
 
     def to_payload(self) -> dict:
-        return {
+        payload = {
             'candidate_id': self.candidate_id, 'agent': self.agent, 'account': self.account,
             'model': self.model, 'cli_model_id': self.cli_model_id, 'effort': self.effort,
             'covers': list(self.covers), 'posture': self.posture,
             'worker': self.worker.to_payload() if self.worker else None, 'launch': self.launch.to_payload(),
             'reasons': [reason.to_payload() for reason in self.reasons], 'quota': self.quota.to_payload(),
         }
+        if self.telemetry is not None:
+            payload['telemetry'] = self.telemetry
+        return payload
 
 
 @dataclass(frozen=True)
@@ -344,12 +355,8 @@ def _capacity_rank(capacity: PoolCapacity, save_below: float) -> tuple[int, floa
 
 def _limiting_used_percent(quota: QuotaEvidence) -> float:
     # Without task estimates, use the tightest current window by percent.
-    period = quota.capacity.limiting_period
-    return max(
-        (window.row.used_percent for window in quota.windows
-         if window.row is not None and window.status == 'ok' and (period is None or window.estimate.period == period)),
-        default=math.inf,
-    )
+    window = limiting_window(quota)
+    return window.row.used_percent if window else math.inf
 
 
 def _facts_as_of(primary: Candidate | None) -> str | None:
@@ -371,7 +378,7 @@ def _facts_as_of(primary: Candidate | None) -> str | None:
 
 def recommend(
     conn, request: RouteRequest, *, accounts: list[Account], rules: RouteRules, quota_rules: QuotaRules,
-    catalog: Catalog, now: str, today: date,
+    catalog: Catalog, now: str, today: date, include_reservations: bool = False, include_telemetry: bool = True,
 ) -> Recommendation:
     if request.role not in ROLES or request.task_kind not in rules.tasks_for_role(request.role):
         raise RouteRulesError('route_input')
@@ -491,6 +498,9 @@ def recommend(
                             conn, account, pool, quota_rows.get(key, []), credits.get(account.id), rules, quota_rules, now,
                         )
                         warnings.update(dict.fromkeys(pool_warnings))
+                        if include_reservations:
+                            holds, points = active_reservations(conn, *key, now=now)
+                            pools[key] = replace(pools[key], active_reservations=holds, reserved_points=points)
                     quota = pools[key]
                     if quota.capacity.quality in ('exhausted', 'stale_exhausted'):
                         if excluded is not None:
@@ -567,8 +577,24 @@ def recommend(
                         '', agent, account.id, model, row['cli_model_id'], effort, (role,), posture, None,
                         tuple(reasons), quota, isolate,
                     )
-                    result.append((order, candidate))
-        return [candidate for _, candidate in sorted(result, key=lambda entry: entry[0])]
+                    result.append((order, candidate, row))
+        result.sort(key=lambda entry: entry[0])
+        if not include_telemetry or not result:
+            return [candidate for _, candidate, _ in result]
+
+        telemetry = load_telemetry(conn, (row for _, _, row in result), task_kind=request.task_kind, now=now)
+        evidence = [telemetry[item.agent, item.model, item.effort, item.cli_model_id] for _, item, _ in result]
+
+        def shadow_key(index):
+            # Preserve the rootorc chain and all policy priorities through default_rank.
+            order = result[index][0]
+            return (*order[:5], *shadow_order(evidence[index]), *order[5:])
+
+        shadow_ranks = {index: rank for rank, index in enumerate(sorted(range(len(result)), key=shadow_key), 1)}
+        return [
+            replace(item, telemetry=dict(evidence[index], shadow_rank=shadow_ranks[index]))
+            for index, (_, item, _) in enumerate(result)
+        ]
 
     excluded = []
     candidates = choices(request.role, excluded)

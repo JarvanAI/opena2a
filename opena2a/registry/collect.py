@@ -4,10 +4,9 @@ import os
 from pathlib import Path
 import sys
 
-from ..catalog.inventory import EFFORTS
+from ..catalog.inventory import EFFORTS, valid_model_id
 from ..daemon.orca import RegistryConfig, RuntimeReader
 from ..ops.agy_switch_host import _claims_pane, _parent_chain, process_chain, read_process, session_leaders
-from ..router.launch import valid_model_id
 from ..runner import CommandError, run_command
 from .schema import (
     BOOL_DIAGNOSTICS, LIFTED, TERMINAL_ID, RegistryError, binding_fields, complete_binding,
@@ -172,16 +171,16 @@ def _pane_leader(terminal, proc):
     return roots[0] if len(roots) == 1 else None
 
 
-def read_pane_metadata(root_pid, brand, *, proc=_PROC, expected_start=None):
+def _foreground_agent(root_pid, brand, *, proc, expected_start):
     """Read a same-UID foreground process in the supplied pane's tty session."""
     if type(root_pid) is not int or root_pid <= 0:
-        return _EMPTY_PROCESS
+        return None
     try:
         root_path = proc / str(root_pid)
         root = _owned_process(root_path)
         if (root.pid != root.session or not root.tty or root.foreground <= 0
                 or expected_start is not None and root.start != expected_start):
-            return _EMPTY_PROCESS
+            return None
         processes = _process_snapshot(proc)
 
         matches = []
@@ -199,16 +198,44 @@ def read_pane_metadata(root_pid, brand, *, proc=_PROC, expected_start=None):
             if _owned_process(path) == process and identity[0] and (brand is None or brand == identity[0]):
                 matches.append((process, chain, identity))
         if not matches:
-            return _EMPTY_PROCESS
+            return None
         # A provider wrapper and its native child can both advertise the same brand.
         newest = max(matches, key=lambda item: len(item[1]))
         if any(item[0] not in newest[1] or item[2][0] != newest[2][0] for item in matches):
-            return _EMPTY_PROCESS
+            return None
         if _owned_process(root_path) == root and _owned_process(proc / str(newest[0].pid)) == newest[0]:
-            return newest[2]
+            return newest[0], newest[2]
     except (OSError, ValueError, IndexError):
         pass
-    return _EMPTY_PROCESS
+    return None
+
+
+def read_pane_metadata(root_pid, brand, *, proc=_PROC, expected_start=None):
+    agent = _foreground_agent(root_pid, brand, proc=proc, expected_start=expected_start)
+    return agent[1] if agent else _EMPTY_PROCESS
+
+
+def read_pane_home(terminal, identity):
+    """Read only HOME from the verified local foreground process."""
+    leader = _pane_leader(terminal, _PROC)
+    if leader is None:
+        return None
+    agent = _foreground_agent(leader.pid, identity[0], proc=_PROC, expected_start=leader.start)
+    if agent is None or agent[1] != identity:
+        return None
+    process = agent[0]
+    path = _PROC / str(process.pid)
+    try:
+        with (path / 'environ').open('rb') as handle:
+            data = handle.read(_ENV_LIMIT + 1)
+        if len(data) > _ENV_LIMIT or not data.endswith(b'\0') or _owned_process(path) != process:
+            return None
+        homes = [os.fsdecode(item[5:]) for item in data.split(b'\0') if item.startswith(b'HOME=')]
+        if len(homes) == 1 and Path(homes[0]).is_absolute():
+            return Path(homes[0]).resolve()
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def _caller_pane_pid(terminal, *, proc=_PROC):
