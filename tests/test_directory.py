@@ -2,6 +2,8 @@ import copy
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,6 +38,20 @@ def seed_native(db):
         worktree_path=r'C:\work\a', execution_host_id='here', tab_title='PRIVATE TITLE',
         orca_session_id=PRIVATE_BINDING['orcaSessionId'], aliases=(AliasObservation('PRIVATE', 'fixture'),),
         binding_diagnostics=dict(diagnostics, bindingState='live'), **metadata))
+
+
+class DirectoryImportTests(unittest.TestCase):
+    def test_directory_and_registry_defer_runtime_imports(self):
+        cases = {
+            'opena2a.directory': ('opena2a.catalog.inventory', 'opena2a.registry', 'opena2a.router.launch'),
+            'opena2a.registry': ('opena2a.router.launch', 'opena2a.quota.collect', 'urllib.request'),
+        }
+        for module, deferred in cases.items():
+            with self.subTest(module=module):
+                script = (f'import sys\nimport {module}\n'
+                          f'print(*(name for name in {deferred!r} if name in sys.modules))')
+                loaded = subprocess.check_output([sys.executable, '-c', script], text=True)
+                self.assertEqual(loaded.split(), [])
 
 
 class DirectoryTests(unittest.TestCase):
