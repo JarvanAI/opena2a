@@ -16,6 +16,7 @@ from .quota.forecast import load_quota_rules
 from .quota.model import QuotaSourceError
 from .quota.monthly_capacity import monthly_pool_capacity
 from .quota.snapshot import read_snapshot
+from .quota.usage import sync_usage, usage_summary
 from .runner import CommandError, run_command
 from .store import StoreError, open_db
 from .timeutil import utc_now
@@ -186,6 +187,34 @@ def _capacity(conn, args) -> int:
     return 0
 
 
+def _usage(conn, args) -> int:
+    sync = sync_usage(conn, runner=run_command) if args.sync else None
+    try:
+        rows = usage_summary(conn, days=args.days, agent=args.agent, model=args.model)
+    except QuotaSourceError as error:
+        print(f'usage_{error.code}', file=sys.stderr)
+        return 2
+    failed = sync is not None and sync['status'] != 'ok'
+    if args.json:
+        payload = {'rows': rows}
+        if sync is not None:
+            payload['sync'] = sync
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        _table(
+            ('AGENT', 'MODEL', 'SESSIONS', 'INPUT', 'OUTPUT', 'CACHE_READ', 'CACHE_HIT', 'TOK/S'),
+            [
+                (row['agent'], row['model'], str(row['sessions']), str(row['input_tokens']),
+                 str(row['output_tokens']), str(row['cache_read_tokens']),
+                 _number(row['cache_hit_ratio'], '.1%'), _number(row['median_tokens_per_second']))
+                for row in rows
+            ],
+        )
+        if failed:
+            print(f'agentsview_{sync["error"]}', file=sys.stderr)
+    return 2 if failed else 0
+
+
 def _number(value, spec='.1f', suffix=''):
     return f'{value:{spec}}{suffix}' if value is not None else '-'
 
@@ -217,6 +246,12 @@ def main(argv: list[str] | None = None) -> int:
     cache = commands.add_parser('cache', help='Summarize agentsview cache hit rates')
     cache.add_argument('--days', type=_days, default=7)
     cache.add_argument('--json', action='store_true')
+    usage = commands.add_parser('usage', help='Summarize cached session token usage by agent and model')
+    usage.add_argument('--days', type=_days, default=30)
+    usage.add_argument('--agent', choices=AGENTS)
+    usage.add_argument('--model', help='Filter by model ID')
+    usage.add_argument('--sync', action='store_true', help='Import changes from the local agentsview archive first')
+    usage.add_argument('--json', action='store_true')
     capacity = commands.add_parser('capacity', help='Report observed monthly pool capacity by model and effort')
     capacity.add_argument('--months', type=int, default=6, help='UTC calendar months including the current month')
     capacity.add_argument('--account', help='Filter by configured account placeholder')
@@ -229,6 +264,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'cache':
             with closing(open_db()) as conn:
                 return _cache(conn, args)
+        if args.command == 'usage':
+            with closing(open_db()) as conn:
+                return _usage(conn, args)
         if args.command == 'capacity':
             with closing(open_db()) as conn, conn:
                 conn.execute('BEGIN')
