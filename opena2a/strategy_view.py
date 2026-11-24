@@ -54,7 +54,7 @@ def _llm_review(root, previous, current, source, comparison, settings):
 def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
-        'routes': [], 'expectations': None, 'backup_coverage': [],
+        'routes': [], 'expectations': None, 'backup_coverage': [], 'quota_context': None,
         'dispatch_audit': None, 'llm_review': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
@@ -74,7 +74,7 @@ def strategy_view(root: Path) -> dict:
     protected = set(settings.confirm_rules)
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
                 confirmed=baseline.name if baseline else None, expectations=current.get('expectations'),
-                backup_coverage=current.get('backup_coverage', []))
+                backup_coverage=current.get('backup_coverage', []), quota_context=current.get('quota_context'))
     changes = {}
     try:
         start, _, source = select_snapshots(root, None, latest, effective_only=True, allow_first=True)

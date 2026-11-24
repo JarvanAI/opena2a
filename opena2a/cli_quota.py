@@ -14,6 +14,7 @@ from .quota.cache_stats import collect_cache_stats, summarize
 from .quota.collect import COLLECTABLE_SOURCES, collect_quota
 from .quota.forecast import load_quota_rules
 from .quota.model import QuotaSourceError
+from .quota.monthly_capacity import monthly_pool_capacity
 from .quota.snapshot import read_snapshot
 from .runner import CommandError, run_command
 from .store import StoreError, open_db
@@ -166,6 +167,29 @@ def _cache(conn, args) -> int:
     return 0
 
 
+def _capacity(conn, args) -> int:
+    rows = [row for row in monthly_pool_capacity(conn, months=args.months, now=utc_now())
+            if (args.account is None or row['account'] == args.account)
+            and (args.model is None or row['model'] == args.model)]
+    if args.json:
+        print(json.dumps({'rows': rows}, indent=2, ensure_ascii=False))
+    else:
+        _table(
+            ('MONTH', 'ACCOUNT', 'POOL', 'MODEL', 'EFFORT', 'PERIOD', 'SAMPLES', 'PTS/TASK', 'EST.TASKS', 'MOM_CHANGE'),
+            [
+                (row['month'], row['account'], row['pool'], row['model'] or '-', row['effort'] or '-', row['period'],
+                 str(row['sample_count']), _number(row['median_points_per_task']),
+                 _number(row['estimated_tasks_per_window']), _number(row['capacity_change_percent'], '+.1f', '%'))
+                for row in rows
+            ],
+        )
+    return 0
+
+
+def _number(value, spec='.1f', suffix=''):
+    return f'{value:{spec}}{suffix}' if value is not None else '-'
+
+
 def _days(value: str) -> int:
     days = int(value)
     if days < 1:
@@ -193,11 +217,22 @@ def main(argv: list[str] | None = None) -> int:
     cache = commands.add_parser('cache', help='Summarize agentsview cache hit rates')
     cache.add_argument('--days', type=_days, default=7)
     cache.add_argument('--json', action='store_true')
+    capacity = commands.add_parser('capacity', help='Report observed monthly pool capacity by model and effort')
+    capacity.add_argument('--months', type=int, default=6, help='UTC calendar months including the current month')
+    capacity.add_argument('--account', help='Filter by configured account placeholder')
+    capacity.add_argument('--model', help='Filter by model ID')
+    capacity.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    if args.command == 'capacity' and args.months < 1:
+        capacity.error('--months must be positive')
     try:
         if args.command == 'cache':
             with closing(open_db()) as conn:
                 return _cache(conn, args)
+        if args.command == 'capacity':
+            with closing(open_db()) as conn, conn:
+                conn.execute('BEGIN')
+                return _capacity(conn, args)
         accounts = load_accounts()
         rules = load_quota_rules()
         with closing(open_db()) as conn:

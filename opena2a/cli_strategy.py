@@ -57,6 +57,36 @@ def _print_diff(result: dict) -> None:
           f"({summary['added']} added, {summary['removed']} removed, {summary['changed']} modified)")
     if result['human_review_count']:
         print(f"{result['human_review_count']} 个组合需要 Human 核对")
+    if context := result.get('quota_context', {}).get('after'):
+        _print_quota_context(context)
+
+
+def _print_quota_context(context: dict) -> None:
+    forecasts = context['forecasts']
+    if forecasts:
+        print(f'Quota forecasts ({len(forecasts)} windows)')
+    for row in forecasts[:5]:
+        details = [f"{row['used_percent']:.1f}% used", row['forecast_status']]
+        if row['rate_per_hour'] is not None:
+            details.append(f"{row['rate_per_hour']:.1f} pts/hour")
+        if row['forecast_status'] == 'exhausts_before_reset':
+            details.append(f"exhausts {row['exhausts_at']}")
+        if row['unused_at_reset'] is not None:
+            details.append(f"{row['unused_at_reset']:.1f}% unused at reset")
+        print(f"  {row['account']} {row['pool']}/{row['period']}  " + ', '.join(details))
+    capacity = context['monthly_capacity']
+    if capacity:
+        print(f'Monthly pool capacity ({len(capacity)} rows)')
+    for row in capacity[:5]:
+        scope = f"{row['month']} {row['account']} {row['pool']}/{row['period']}"
+        if row['estimated_tasks_per_window'] is None:
+            print(f"  {scope}  insufficient task samples, {row['max_used_percent']:.1f}% max used")
+            continue
+        effort = f"/{row['effort']}" if row['effort'] else ''
+        change = (f" ({row['capacity_change_percent']:+.1f}%, {row['drift']})"
+                  if row['capacity_change_percent'] is not None else '')
+        print(f"  {scope} {row['model']}{effort} "
+              f"{row['estimated_tasks_per_window']:.1f} tasks/window, {row['sample_count']} samples{change}")
 
 
 def _review(root: Path, args) -> int:

@@ -7,6 +7,7 @@ import tomllib
 
 from ..timeutil import format_utc, utc_now
 from .collect import NETWORK_SOURCES, OBSERVATION_ORDER
+from .model import ResetCredits
 
 _RULES_PATH = Path(__file__).resolve().parent.parent / 'data' / 'rules' / 'quota.toml'
 _WINDOW_MINUTES = {'weekly': 10080, 'monthly': 43200}
@@ -56,6 +57,15 @@ class Forecast:
     unused_at_reset: float | None = None
     basis_minutes: float | None = None
     sample_count: int = 0
+
+
+def valid_reset_credits(credits: ResetCredits | None, now: str, rules: QuotaRules) -> int:
+    if credits is None:
+        return 0
+    age = utc_now(now) - utc_now(credits.observed_at)
+    if not timedelta() <= age <= timedelta(minutes=rules.age_minutes('codex-auth')):
+        return 0
+    return min(credits.available, sum(expiry > now for expiry in credits.expiries))
 
 
 def load_samples(

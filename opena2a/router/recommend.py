@@ -12,7 +12,7 @@ from ..catalog.build import Catalog
 from ..catalog.inventory import EFFORTS, EFFORT_ORDER
 from ..quota.accounts import Account, is_account_id
 from ..quota.collect import SOURCES, ActiveAccount, QuotaRow, latest_active, latest_credits, latest_quota
-from ..quota.forecast import Forecast, QuotaRules, forecast, load_samples
+from ..quota.forecast import Forecast, QuotaRules, forecast, load_samples, valid_reset_credits
 from ..quota.model import PERIODS, POOLS, ResetCredits
 from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, PoolCapacity, WindowCapacity, current_window, estimate_capacity
@@ -263,15 +263,6 @@ def _identity(account: Account, active: dict[str, ActiveAccount]) -> tuple[bool,
     return False, 'active_account_unknown' if state.account is None else 'account_not_active', None
 
 
-def _valid_credits(credits: ResetCredits | None, now: str, rules: QuotaRules) -> int:
-    if credits is None:
-        return 0
-    age = utc_now(now) - utc_now(credits.observed_at)
-    if not timedelta() <= age <= timedelta(minutes=rules.age_minutes('codex-auth')):
-        return 0
-    return min(credits.available, sum(expiry > now for expiry in credits.expiries))
-
-
 def _quota_evidence(
     conn, account: Account, pool: str, rows: list[QuotaRow], credits: ResetCredits | None,
     rules: RouteRules, quota_rules: QuotaRules, now: str,
@@ -304,7 +295,7 @@ def _quota_evidence(
             prediction = Forecast(status)
         windows.append(WindowEvidence(estimate, row, status, prediction))
 
-    valid_credits = _valid_credits(credits, now, quota_rules)
+    valid_credits = valid_reset_credits(credits, now, quota_rules)
     push_evidence = []
     if capacity.tasks_remaining is not None and capacity.tasks_remaining >= rules.push_at_least:
         limiting = by_period[capacity.limiting_period]

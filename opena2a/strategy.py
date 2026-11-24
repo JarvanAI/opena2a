@@ -9,7 +9,11 @@ import re
 from .cli_recommend import _clock, build_routing_catalog
 from .daemon.delivery import atomic_private_text
 from .quota.accounts import load_accounts
-from .quota.forecast import load_quota_rules
+from .quota.forecast import load_quota_rules, valid_reset_credits
+from .quota.model import PERIODS, POOLS, ResetCredits
+from .quota.monthly_capacity import monthly_pool_capacity
+from .quota.snapshot import read_snapshot as read_quota_snapshot
+from .router.capacity import UNCERTAIN_FLAGS
 from .router.dispatch_audit import latest_audit
 from .router.recommend import Candidate, RouteRequest, recommend
 from .router.rules import ROLES, RULES_PATH, RouteRulesError, load_route_rules
@@ -23,6 +27,7 @@ _CONFIRMED = 'confirmed.json'
 _DIGEST = re.compile(r'[0-9a-f]{64}')
 CHOICE_FIELDS = ('agent', 'account', 'model', 'effort')
 _SNAPSHOT_VERSION = 2
+_QUOTA_ROW_LIMIT = 30
 
 
 def _choice(candidate: Candidate | None) -> dict | None:
@@ -156,6 +161,43 @@ def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
                                  catalog=catalog, now=now, today=today)
 
 
+def _quota_context(conn, accounts, rules, now):
+    quota = read_quota_snapshot(conn, accounts, rules, utc_now(now))
+    credits = {item['account']: valid_reset_credits(ResetCredits(**item), now, rules)
+               for item in quota['reset_credits']}
+    forecasts = []
+    priority = {'exhausts_before_reset': 0, 'lasts_to_reset': 1, 'idle': 2, 'insufficient': 3}
+    for row in quota['rows']:
+        if row['pool'] not in POOLS or row['period'] not in PERIODS:
+            continue
+        prediction = row['forecast']
+        status = prediction['status']
+        exhausts_at = prediction['exhausts_at']
+        if (row['observed_at'] > now or any(flag in UNCERTAIN_FLAGS for flag in row['flags'])
+                or status == 'reset_passed'):
+            status, exhausts_at, prediction = 'insufficient', None, {}
+        elif status == 'exhausted' and row['resets_at'] is not None:
+            status, exhausts_at = 'exhausts_before_reset', row['observed_at']
+        forecasts.append({
+            **{key: row[key] for key in ('agent', 'account', 'pool', 'period', 'used_percent', 'resets_at', 'source')},
+            'forecast_status': status if status in priority else 'insufficient',
+            'rate_per_hour': prediction.get('rate_per_hour'), 'exhausts_at': exhausts_at,
+            'unused_at_reset': prediction.get('unused_at_reset'),
+            'valid_reset_credits': credits.get(row['account'], 0),
+        })
+    forecasts.sort(key=lambda row: (priority[row['forecast_status']], row['agent'], row['account'],
+                                    row['pool'], row['period']))
+    capacity = monthly_pool_capacity(conn, months=3, now=now)
+    capacity.sort(key=lambda row: (row['drift'] != 'shrunk', row['sample_count'] == 0))
+    capacity = capacity[:_QUOTA_ROW_LIMIT]
+    if forecasts or capacity:
+        return {
+            'forecasts': forecasts[:_QUOTA_ROW_LIMIT], 'monthly_capacity': capacity,
+            'shrink_alerts': [row for row in capacity if row['drift'] == 'shrunk'],
+        }
+    return None
+
+
 def audit(*, rules_path: Path | None = None, expectations_path: Path | None = None,
           database: Path | None = None, initialize: bool = False, at: str | None = None,
           dispatch=None) -> dict:
@@ -191,6 +233,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
                 'excluded': [exclusion.to_payload() for exclusion in choice.excluded],
                 'rules': _route_rules(request, rules, shortlist_reasons, choice.excluded),
             })
+        quota_context = _quota_context(conn, accounts, quota_rules, format_utc(now))
 
     return {
         'version': _SNAPSHOT_VERSION, 'captured_at': now, 'rules_version': rules.version, 'routes': routes,
@@ -202,6 +245,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
             for key, meta in rules.metadata.items()
         },
         'backup_coverage': _backup_coverage(rules, catalog, accounts, today, ranked_routes),
+        **({'quota_context': quota_context} if quota_context else {}),
     }
 
 
@@ -374,9 +418,13 @@ def compare_snapshots(old_snapshot: dict, new_snapshot: dict, source: str) -> di
             'confirm_rules': sorted(confirm_rules),
         })
     total = len(comparisons)
-    return {
+    result = {
         'comparisons': comparisons,
         'baseline': source, 'human_review_count': sum(bool(row['confirm_rules']) for row in comparisons),
         'expectations': {'before': old_snapshot.get('expectations'), 'after': new_snapshot.get('expectations')},
         'summary': {'total': total, 'changed_combinations': total - summary['unchanged'], **summary},
     }
+    before, after = old_snapshot.get('quota_context'), new_snapshot.get('quota_context')
+    if before is not None or after is not None:
+        result['quota_context'] = {'before': before, 'after': after}
+    return result

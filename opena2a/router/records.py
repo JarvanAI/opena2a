@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import timedelta
 import json
@@ -273,6 +274,18 @@ def load_task_deltas(
     conn, account: str, pool: str, since: str, now: str, *, quota_rules: QuotaRules | None = None,
     route_rules: RouteRules | None = None,
 ) -> list[TaskDelta]:
+    return [
+        delta for _, delta in load_task_delta_samples(
+            conn, account, pool, since, now, quota_rules=quota_rules, route_rules=route_rules,
+        )
+    ]
+
+
+def load_task_delta_samples(
+    conn, account: str, pool: str, since: str, now: str, *, quota_rules: QuotaRules | None = None,
+    route_rules: RouteRules | None = None,
+) -> list[tuple[sqlite3.Row, TaskDelta]]:
+    """Pair each comparable, non-overlapping delta with its recorded outcome."""
     rules = quota_rules if quota_rules is not None else load_quota_rules()
     earliest_start = conn.execute(
         "SELECT min(started_at) FROM outcomes WHERE account = ? AND pool = ? AND status = 'completed' "
@@ -303,16 +316,18 @@ def load_task_deltas(
             if at - timedelta(minutes=rules.age_minutes(window['source'])) <= utc_now(window['observed_at']) <= at
         ]
         left = min([started, *observed_starts])
-        index = len(intervals)
         intervals.append((left, finished))
         if row['status'] != 'completed' or not since <= row['finished_at'] <= now:
             continue
         for period in (period for period in PERIODS if period in start and period in end):
             delta = _comparable_delta(start[period], end[period], row, rules)
             if delta is not None:
-                deltas.append((index, start[period]['observed_at'], finished, delta))
+                deltas.append((start[period]['observed_at'], finished, row, delta))
+    starts = sorted(begin for begin, _ in intervals)
+    stops = sorted(stop for _, stop in intervals)
+    # Starts before the sample ends minus stops at or before it starts.
+    # Keep a sample only when its own outcome is the single overlap.
     return [
-        delta for index, left, right, delta in deltas
-        if not any(other != index and left < stop and begin < right
-                   for other, (begin, stop) in enumerate(intervals))
+        (row, delta) for left, right, row, delta in deltas
+        if bisect_left(starts, right) - bisect_right(stops, left) == 1
     ]
