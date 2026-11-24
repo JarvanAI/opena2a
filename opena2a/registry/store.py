@@ -12,6 +12,7 @@ from tempfile import mkstemp
 from urllib.parse import quote
 
 from ..paths import data_dir
+from ..store import BackupError, copy_database
 from .schema import (
     CHAT_ID, COLUMNS, DIAGNOSTICS, LIFTED, METADATA, SCHEMA, SCHEMA_VERSION, TABLE, TERMINAL_ID,
     UNSET, AgentRecord, AliasObservation, AuthorityScope, ConflictError, RegistryError,
@@ -183,6 +184,29 @@ class AgentRegistry:
     def list_agents(self, scope):
         with self._connection() as conn:
             return list(self._scoped_agents(conn, scope))
+
+    def remove_agents(self, scope, names, *, expected_records=None, backup_path=None):
+        """Delete canonical rows and their inline aliases, optionally fencing a deletion plan."""
+        names = sorted({agent_name(name) for name in names})
+        with self._write() as conn:
+            present = []
+            for name in names:
+                record = self._get(conn, scope, name)
+                if record is None:
+                    continue
+                if expected_records is not None and record != expected_records[name]:
+                    raise ConflictError('registry_binding_conflict', agent_name=name)
+                present.append(name)
+
+            if present and backup_path is not None:
+                # The write lock keeps the backup and deletion on the same registry state.
+                try:
+                    copy_database(self.database, backup_path)
+                except BackupError as error:
+                    code = 'registry_backup_exists' if error.code == 'target_exists' else 'registry_backup_failed'
+                    raise RegistryError(code) from None
+            return [name for name in present
+                    if conn.execute(f'DELETE FROM {TABLE} WHERE {_KEY}', (*scope.key(), name)).rowcount]
 
     @staticmethod
     def _scoped_agents(conn, scope):

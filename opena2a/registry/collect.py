@@ -345,6 +345,21 @@ class OrcaCollector:
             raise RegistryError('orca_topology_invalid')
         return terminals, result.get('visualLayouts', [])
 
+    def terminal_census(self):
+        """Return the handles and tabs present in one runtime-wide terminal list."""
+        result = self._query('terminal', 'list', '--limit', _OBSERVATION_LIMIT)
+        terminals = self._rows(result, 'terminals')
+        scope = result.get('hostScope', {})
+        if not isinstance(scope, dict):
+            raise RegistryError('orca_topology_invalid')
+        if scope.get('omittedHostIds') or result.get('totalCount', len(terminals)) != len(terminals):
+            raise RegistryError('orca_topology_incomplete')
+        handles = {_text(row.get('handle')) for row in terminals}
+        if None in handles:
+            raise RegistryError('orca_topology_invalid')
+        tabs = {tab for row in terminals if (tab := _text(row.get('tabId')))}
+        return handles, tabs
+
     def _show(self, kind, selector):
         result = self._query(kind, 'show', f'--{kind}', selector)
         row = result.get(kind)
