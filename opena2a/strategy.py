@@ -271,36 +271,65 @@ def read_snapshot(path: Path) -> dict:
     return _parse_snapshot(path.read_bytes())
 
 
-def _manual_review_path(root: Path, before: Path, after: Path) -> Path:
-    key = sha256(f'{before.name}:{after.name}'.encode()).hexdigest()
+def _manual_review_path(root: Path, before: Path, payload_digest: str) -> Path:
+    key = sha256(f'{before.name}:{payload_digest}'.encode()).hexdigest()
     return root / f'reviewed-{key}.json'
 
 
+def _manual_review_digest(before: dict, after: dict) -> str:
+    from .strategy_review_diff import build_diff
+
+    limit = load_settings().llm_review.max_input_chars
+    return build_diff(before, after, 'explicit', max_input_chars=limit).payload_digest
+
+
+def _strategy_input_digests(snapshot: dict) -> list[str | None]:
+    return [snapshot.get('rules_digest'), snapshot.get('expectations_digest')]
+
+
 def mark_reviewed(root: Path, before: Path, after: Path) -> dict:
-    digests = []
+    snapshots, digests = [], []
     for path in (before, after):
         if (not _SNAPSHOT_ID.fullmatch(path.name) or path.is_symlink()
                 or path.resolve() != root.resolve() / path.name):
             raise RouteRulesError('strategy_snapshot_id')
         raw = path.read_bytes()
-        _parse_snapshot(raw)
+        snapshots.append(_parse_snapshot(raw))
         digests.append(sha256(raw).hexdigest())
+    before_data, after_data = snapshots
+    payload_digest = _manual_review_digest(before_data, after_data)
     receipt = {
         'status': 'marked_reviewed', 'from_snapshot': before.name, 'to_snapshot': after.name,
         'snapshot_digests': digests, 'reviewed_at': format_utc(),
+        'payload_digest': payload_digest, 'input_digests': _strategy_input_digests(after_data),
     }
-    atomic_private_text(_manual_review_path(root, before, after), json.dumps(receipt) + '\n')
+    atomic_private_text(_manual_review_path(root, before, payload_digest), json.dumps(receipt) + '\n')
     return receipt
 
 
-def manually_reviewed(root: Path, before: Path | None, after: Path) -> bool:
+def manually_reviewed(root: Path, before: Path | None, after: Path, *, payload_digest: str | None = None) -> bool:
     if before is None:
         return False
     try:
-        receipt = json.loads(_manual_review_path(root, before, after).read_bytes())
-    except FileNotFoundError:
+        current = read_snapshot(after) if payload_digest is None else None
+        if payload_digest is None:
+            payload_digest = _manual_review_digest(read_snapshot(before), current)
+        path = _manual_review_path(root, before, payload_digest)
+        if path.is_symlink() or not path.is_file():
+            return False
+        receipt = json.loads(path.read_bytes())
+        if (not isinstance(receipt, dict) or receipt['status'] != 'marked_reviewed'
+                or receipt['from_snapshot'] != before.name or receipt['payload_digest'] != payload_digest
+                or not _SNAPSHOT_ID.fullmatch(receipt['to_snapshot'])):
+            return False
+        reviewed = root / receipt['to_snapshot']
+        if any(path.is_symlink() for path in (before, reviewed, after)):
+            return False
+        if receipt['snapshot_digests'] != [sha256(path.read_bytes()).hexdigest() for path in (before, reviewed)]:
+            return False
+        return receipt['input_digests'] == _strategy_input_digests(read_snapshot(after) if current is None else current)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
-    return receipt['snapshot_digests'] == [sha256(path.read_bytes()).hexdigest() for path in (before, after)]
 
 
 def confirm(root: Path, name: str) -> dict:

@@ -197,7 +197,6 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
         if comparison is not None:
             counts['human_review'] = comparison['human_review_count']
         if (schedule_review is not None and llm.enabled and start != path
-                and not manually_reviewed(folder, start, path)
                 and (source == 'confirmed' or not _matches_confirmed(folder, path, data, start, llm.max_input_chars))):
             diff = build_diff(before, data, source, max_input_chars=llm.max_input_chars, comparison=comparison)
             if diff.has_substantive_changes:
@@ -206,10 +205,12 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
                     # The CLI labels a pair selected with --from as explicit.
                     explicit = build_diff(before, data, 'explicit', max_input_chars=llm.max_input_chars,
                                           comparison=comparison)
-                    record = cached_review(folder, explicit, llm)
-                    if (record is not None
-                            and (record.get('from_snapshot'), record.get('to_snapshot')) == (start.name, path.name)):
-                        cached = record
+                    if manually_reviewed(folder, start, path, payload_digest=explicit.payload_digest):
+                        diff = None
+                    else:
+                        record = cached_review(folder, explicit, llm)
+                        if record is not None and record.get('from_snapshot') == start.name:
+                            cached = record
     except RouteRulesError as error:
         codes.append('strategy_review_failed' if error.code == 'review_payload_rejected' else 'strategy_watch_failed')
 

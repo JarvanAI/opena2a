@@ -274,21 +274,22 @@ summary = "Fixture private policy"
         baseline = self.snapshots()[0]
         confirm(baseline.parent, baseline.name)
         self.expect('claude/opus')
-        self.watch()
-        target = self.snapshots()[-1]
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(['snapshot', '--label', 'review']), 0)
+        target = out.getvalue().strip()
         with patch('opena2a.strategy_review.DshStrategyReviewer') as reviewer, redirect_stdout(StringIO()):
             reviewer.return_value.review.return_value = GOOD
-            self.assertEqual(main(['review', '--from', baseline.name, '--to', target.name]), 0)
-        (target.parent / 'rsi-watch.json').unlink()
-        self.sender.reset_mock()
+            self.assertEqual(main(['review', '--from', baseline.name, '--to', target]), 0)
 
         schedule = Mock()
-        self.assertEqual(self.watch(LATER, schedule_review=schedule), ())
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        self.assertEqual(len(self.snapshots()), 2)
+        self.assertNotEqual(self.snapshots()[-1].name, target)
         schedule.assert_not_called()
         self.sender.assert_called_once()
         self.assertIn('LLM 审查', self.sender.call_args.args[0])
 
-    def test_manual_review_skips_only_the_reviewed_snapshot_pair(self):
+    def test_manual_review_is_reused_for_fresh_auto_snapshot_until_inputs_change(self):
         from contextlib import redirect_stdout
         from io import StringIO
 
@@ -300,21 +301,37 @@ summary = "Fixture private policy"
         baseline = self.snapshots()[0]
         confirm(baseline.parent, baseline.name)
         self.expect('claude/opus')
-        self.watch()
-        target = self.snapshots()[-1]
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(['snapshot', '--label', 'review']), 0)
+        target = out.getvalue().strip()
         with redirect_stdout(StringIO()):
-            self.assertEqual(main(['review', '--mark-reviewed', '--from', baseline.name, '--to', target.name]), 0)
-        (target.parent / 'rsi-watch.json').unlink()
-        self.sender.reset_mock()
+            self.assertEqual(main(['review', '--mark-reviewed', '--from', baseline.name, '--to', target]), 0)
 
         schedule = Mock()
-        self.assertEqual(self.watch(LATER, schedule_review=schedule), ())
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        self.assertEqual(len(self.snapshots()), 2)
+        self.assertNotEqual(self.snapshots()[-1].name, target)
         schedule.assert_not_called()
         self.sender.assert_called_once()
         self.assertEqual(self.sender.call_args.args[0], '策略有 1 条期望违反。回复“核对策略”开始。')
 
+        expectations = self.config / 'strategy-expectations.toml'
+        for path, old, new in (
+            (self.rules_path, 'request a verified resolution or escalation', 'request a verified disposition'),
+            (expectations, 'Fixture private policy', 'Fixture updated policy'),
+        ):
+            with self.subTest(path=path.name):
+                body = path.read_text()
+                self.assertIn(old, body)
+                path.write_text(body.replace(old, new))
+                schedule.reset_mock()
+                self.assertEqual(self.watch(schedule_review=schedule), ())
+                schedule.assert_called_once()
+                path.write_text(body)
+
         self.accounts('fixture-unreviewed')
-        self.assertEqual(self.watch(LATER, schedule_review=schedule), ())
+        schedule.reset_mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
         schedule.assert_called_once()
 
     def test_independent_notice_is_only_for_suspect_regression_and_throttles_daily(self):
