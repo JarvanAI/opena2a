@@ -134,7 +134,10 @@ class DemoPreviewTests(unittest.TestCase):
         for agent in agents:
             self.assertIn(agent['host_status'], {'local', 'unknown'})
             self.assertNotIn('online', agent)
-            self.assertEqual(agent['source_task'], {'ref': None, 'title': None})
+            for field in ('project', 'workspace', 'branch', 'model', 'effort'):
+                self.assertTrue(isinstance(agent[field], str) and agent[field], field)
+            self.assertIn(agent['binding_state'], ('live', 'stale', 'unavailable'))
+            self.assertTrue({'source_task', 'orca_binding', 'tab_title', 'orca_session_id'}.isdisjoint(agent))
             self.assertTrue(agent['worktree_path'].startswith('/synthetic/'))
             self.assertTrue(agent['memberships'])
             for membership in agent['memberships']:

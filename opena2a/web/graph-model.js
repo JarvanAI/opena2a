@@ -30,7 +30,8 @@ function buildGraphModel(snapshot, filters = {}, options = {}) {
   const groupMap = new Map();
   const pins = options.pinnedGroups?.[mode] || {};
   let nodes = filterAgents(agents, filters).filter(agent => !search ||
-    [agent.name, agent.brand, agent.role, JSON.stringify(agent.key.slice(0, 2)), `${agent.key[0]} / ${agent.key[1]}`]
+    [agent.name, agent.brand, agent.role, agent.model, agent.project, agent.branch,
+      JSON.stringify(agent.key.slice(0, 2)), `${agent.key[0]} / ${agent.key[1]}`]
       .some(value => String(value ?? '').toLowerCase().includes(search))
   ).map(agent => {
     const id = JSON.stringify(agent.key);

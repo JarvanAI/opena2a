@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.daemon.service import DaemonConfig
-from opena2a.ops.coordination import CoordinationError
+from opena2a.ops.coordination import CoordinationError, registry_record
 from opena2a.ops.operation_plan import OperationPlans, PlanError
 from opena2a.ops.rootorc_handoff import (
     RootorcHost, backup_title, prepare_takeover, read_takeover, record_handoff, take_over,
@@ -21,6 +21,7 @@ from opena2a.runner import CommandError
 from opena2a.sessions.relocation import project_dir
 from opena2a.timeutil import utc_now
 from test_rootorc_backup import NOW
+from test_rootorc_bind import seed_coordinator
 
 RUNTIME = 'fixture-runtime'
 RUN = 'run-fixture'
@@ -217,6 +218,24 @@ class TakeoverTests(unittest.TestCase):
             take_over(self.store, self.plan, self.host, pid=102)
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
         self.assertEqual(len(self.writes), 2)
+
+    def test_native_takeover_rebinds_sqlite_and_persists_replacement_metadata(self):
+        directory = self.host.config.directory
+        seed_coordinator(directory, self.root / 'registry.sqlite3', self.registry,
+                         model='sonnet', branch='predecessor-branch')
+        self.rows['term_backup'].update(branch='replacement-branch', effort='high')
+        with patch.object(self.reader, 'run', side_effect=AssertionError('ao launched')):
+            self.prepared()
+            self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+            bound = registry_record(directory, IDENTITY, self.reader)
+            self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
+            self.assertEqual(registry_record(directory, IDENTITY, self.reader), bound)
+        self.assertEqual([write[:2] for write in self.writes], [('orchestration', 'run-use')])
+        self.assertEqual(self.run_state['coordinator_handle'], 'term_backup')
+        self.assertEqual(bound['binding_diagnostics']['terminalHandle'], 'term_backup')
+        self.assertEqual(bound['execution_host_id'], 'fixture-host-key')
+        self.assertEqual((bound['branch'], bound['tab_title'], bound['model'], bound['effort']),
+                         ('replacement-branch', self.rows['term_backup']['title'], 'gpt-6.2-astra', 'high'))
 
     def test_prepare_attaches_markdown_once_before_predecessor_dialogue(self):
         path = self.envelope()

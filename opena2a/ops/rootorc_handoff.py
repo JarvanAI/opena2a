@@ -34,7 +34,7 @@ from ..sessions.relocation import RelocationError, claude_config_root
 from ..timeutil import format_utc, utc_now
 from .agy_switch import SwitchError
 from .coordination import (CoordinationError, bind_registry, bind_run, registry_binding,
-                           registry_matches, registry_record, registry_rootorc, run_record)
+                           registry_matches, registry_record, registry_rootorc, run_record, terminal_metadata)
 from .operation_plan import OperationPlans, PlanError, route_selector
 from .agy_switch_host import process_chain
 from .session_relocate import RelocationHost, RelocateError
@@ -591,8 +591,10 @@ class RootorcHost(RelocationHost):
         bind_run(reader, spec['run'], old_handle, new_handle, _transfer_request(record, 'takeover'),
                  previous_generation=baseline, before_write=claim_transfer)
         authorize()
+        route = {} if _manual_takeover(record) else record.get('route') or {}
         bind_registry(self.config.directory, spec['registry'], reader, old, new, endpoint.agent,
-                      role='rootorc', original_brand=spec.get('brand') or 'claude')
+                      role='rootorc', original_brand=spec.get('brand') or 'claude',
+                      metadata=terminal_metadata(row, model=route.get('cli_model'), effort=route.get('effort')))
         after = run_record(reader, spec['run'])
         if after.get('coordinator_handle') != new_handle or after['consumer_generation'] <= record['before_generation']:
             raise CoordinationError('run_binding_unverified')

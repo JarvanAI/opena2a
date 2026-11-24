@@ -14,13 +14,14 @@ from unittest.mock import patch
 
 from opena2a.__main__ import main
 from opena2a.daemon.service import DaemonConfig, DaemonError, LockBusy
-from opena2a.ops.coordination import CoordinationError
+from opena2a.ops.coordination import CoordinationError, registry_record
 from opena2a.ops.operation_plan import OperationPlans, PlanError
 from opena2a.ops.playbooks import PlaybookError
 from opena2a.ops.rootorc_handoff import RootorcHost
 from opena2a.ops.session_relocate import RelocateError, RelocationHost, execute, resume, rollback
 from opena2a.runner import CommandError
 from opena2a.sessions.relocation import RelocationError, claude_config_root, claude_startup, project_dir
+from test_rootorc_bind import seed_coordinator
 
 RUNTIME = 'fixture-runtime'
 RUN = 'run-fixture'
@@ -824,6 +825,33 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(self.runtime.registry['binding_diagnostics'], self.diagnostics(row))
         self.assertEqual(self.runtime.registry['agent_name'], IDENTITY[-1])
         self.assertEqual(Path(spec['destination']).read_text(), self.initial * 2)
+
+    def test_native_relocation_rebinds_sqlite_without_ao(self):
+        directory = self.host.config.directory
+        seed_coordinator(directory, self.root / 'registry.sqlite3', self.runtime.registry,
+                         model='old-model', tab_title='Old tab')
+        run = self.runtime.run
+
+        def version_only(command, *, timeout):
+            self.assertEqual(command[1:], ['--version'])
+            return run(command, timeout=timeout)
+
+        with patch.object(self.runtime, 'run', side_effect=version_only):
+            plan, _ = self.plan()
+            self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
+            with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve'):
+                resume(self.store, plan, self.host, pid=200)
+            row = self.install_terminal('replacement', self.target, 200, claude=True)
+            row.update(branch='fixture-target-branch', title='Replacement tab', model='not a model\x00')
+            self.assertEqual(execute(self.store, plan, self.host, pid=301), 'continue_from_replacement')
+            self.assertEqual(execute(self.store, plan, self.host, pid=201), 'relocated')
+            bound = registry_record(directory, IDENTITY, self.runtime)
+        self.assertEqual(len(self.mutations(('terminal', 'send'))), 1)
+        self.assertEqual(self.runtime.run_state['coordinator_handle'], row['handle'])
+        self.assertEqual(bound['binding_diagnostics']['terminalHandle'], row['handle'])
+        self.assertEqual(bound['worktree_path'], str(self.target))
+        self.assertEqual((bound['branch'], bound['tab_title'], bound['model'], bound['effort']),
+                         ('fixture-target-branch', 'Replacement tab', None, 'high'))
 
     def test_resume_preserves_an_inherited_config_and_discards_target_overrides(self):
         alias = self.root / '.claude'

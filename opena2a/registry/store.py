@@ -73,6 +73,8 @@ def _connect(path, *, read_only):
         code = getattr(error, 'sqlite_errorcode', 0) & 0xff
         if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise RegistryError('registry_busy') from None
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise RegistryError('registry_database_invalid') from None
         raise RegistryError('registry_database_error') from None
 
 
@@ -151,13 +153,13 @@ class AgentRegistry:
         with self._connection() as conn:
             if conn.execute('PRAGMA journal_mode').fetchone()[0] != 'delete':
                 raise RegistryError('registry_journal_mode_invalid')
-            conn.execute('PRAGMA journal_mode = DELETE')
-            with conn:
-                conn.execute('BEGIN IMMEDIATE')
-                if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
-                    conn.execute(SCHEMA)
-                    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-                _verify_schema(conn, SCHEMA_VERSION, COLUMNS)
+            if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
+                        conn.execute(SCHEMA)
+                        conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+            _verify_schema(conn, SCHEMA_VERSION, COLUMNS)
 
     def _connection(self):
         return _connect(self.database, read_only=self.read_only)

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from opena2a.directory import read_directory
 from opena2a.__main__ import main
 from opena2a.server import create_server
+from test_directory import PUBLIC_AGENT_KEYS, PUBLIC_METADATA, native_directory, seed_native
 
 CLI = str(Path(__file__).parent / 'fixtures' / 'fake_ao.py')
 
@@ -114,6 +115,32 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result['agents'][0]['key'], ['auth', 'profile', 'worker'])
         self.assertNotIn('PRIVATE', body.decode())
         self.assertEqual(len(result['agents']), 1)
+
+    def test_api_serves_only_public_v2_fields_on_fresh_and_stale_responses(self):
+        db = self.root / 'native.sqlite3'
+        seed_native(db)
+        self.config = native_directory(self.config, db)
+        clock = [100.0]
+        with patch('opena2a.server.time.monotonic', side_effect=lambda: clock[0]), \
+             patch('opena2a.directory.subprocess.Popen', side_effect=AssertionError('subprocess')):
+            server = self.start()
+            for state in ('ok', 'stale'):
+                with self.subTest(state=state):
+                    status, _, body = self.request(server, 'GET', '/api/directory')
+                    self.assertEqual(status, 200)
+                    payload = json.loads(body)
+                    self.assertEqual(payload['sources'][0]['status'], state)
+                    self.assertEqual(len(payload['agents']), 1)
+                    agent = payload['agents'][0]
+                    self.assertEqual(set(agent), PUBLIC_AGENT_KEYS)
+                    self.assertEqual({key: agent[key] for key in PUBLIC_METADATA}, PUBLIC_METADATA)
+                    for private in ('orca_binding', 'tab_title', 'orca_session_id', 'terminalHandle',
+                                    'tabId', 'leafId', 'runtimeId', 'aliases', 'binding_diagnostics',
+                                    'source_task', 'PRIVATE', 'fixture-session'):
+                        self.assertNotIn(private.encode(), body)
+                    if state == 'ok':
+                        db.unlink()
+                        clock[0] += 6
 
     def test_explicit_lan_binding_serves_the_same_read_only_directory(self):
         server = self.start(host='0.0.0.0')

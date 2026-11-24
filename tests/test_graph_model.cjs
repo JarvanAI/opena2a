@@ -58,6 +58,91 @@ test('TC05 literal search fields share final list identities and preserve totals
  for(const [search,n] of [['WORKER',2],['fixturebrand',5],['auth-2',1],['prof-2',1],['[.*',0]]) {const m=build(fixture,{}, {search});assert.equal(m.nodes.length,n);assert.equal(m.agents.length,n);assert.equal(m.counts.local_registered,4);assert.equal(m.counts.matched_total,n);}
  assert.equal(build(fixture,{project:project('P1')},{search:'worker'}).nodes.length,2);
 });
+test('collected model, project and branch match literal search without creating memberships', () => {
+  const snapshot = copy();
+  Object.assign(snapshot.agents[3], {model: 'test-model', project: 'Sample [Project]', branch: 'feat/new'});
+  for (const search of ['TEST-MODEL', '[project]', 'FEAT/NEW']) {
+    for (const mode of ['project', 'run']) {
+      const model = build(snapshot, {}, {mode, search, focusedAgentId: id(3), showTaskLinks: true});
+      assert.deepEqual(model.nodes.map(node => node.id), [id(3)]);
+      assert.deepEqual(model.nodes[0].groupIds, [JSON.stringify(['local', mode, null])]);
+      assert.deepEqual(model.nodes[0].memberships, []);
+      assert.deepEqual(model.relations, []);
+    }
+  }
+});
+
+test('list and selected graph node render metadata as text and handle missing values', async () => {
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.dataset = {};
+      this.style = {};
+      this.text = '';
+    }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener() {}
+    setAttribute() {}
+    contains() { return false; }
+    set innerHTML(_) { throw new Error('HTML injection'); }
+    set textContent(text) { this.text = text; }
+    get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
+  }
+
+  const snapshot = copy();
+  Object.assign(snapshot.agents[0], {
+    model: 'test-model', effort: 'high', project: '<img src=x>', workspace: 'Fixture workspace',
+    branch: 'feature/branch', binding_state: 'live',
+  });
+  Object.assign(snapshot.agents[3], {
+    model: null, effort: null, project: 'Collected project', branch: null, binding_state: null,
+  });
+  const elements = new Map();
+  let ready;
+  const document = {
+    addEventListener: (_, callback) => { ready = callback; },
+    getElementById: key => {
+      if (!elements.has(key)) elements.set(key, new Element('div'));
+      return elements.get(key);
+    },
+    querySelectorAll: () => [],
+    createElement: tag => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag),
+    createTextNode: text => ({textContent: text}),
+  };
+  const browser = vm.createContext({
+    document, setInterval() {}, fetch: async () => ({ok: true, json: async () => snapshot}),
+  });
+  for (const script of ['graph-model.js', 'graph-view.js', 'app.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../opena2a/web', script), 'utf8'), browser);
+  }
+  ready();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const list = elements.get('local-list');
+  const summary = key => list.children.find(row => row.dataset.agentKey === key).children[0];
+  assert.match(summary(id(0)).textContent, /FixtureBrand · test-model \(high\)/);
+  assert.match(summary(id(0)).textContent, /P1.*feature\/branch/);
+  assert.doesNotMatch(summary(id(0)).textContent, /<img/);
+  assert.match(summary(id(0)).textContent, /绑定状态.*live/);
+  assert.match(summary(id(3)).textContent, /Collected project/);
+  assert.equal(summary(id(3)).children[1].children[1].textContent, snapshot.agents[3].brand);
+  assert.match(list.textContent, /Orca 项目<img src=x>WorkspaceFixture workspace/);
+  assert.doesNotMatch(list.textContent, /AO 来源任务/);
+
+  const details = new Element('aside');
+  const graph = browser.createGraphView(new Element('div'), details, () => {});
+  graph.update(build(snapshot, {}, {focusedAgentId: id(0)}));
+  for (const text of ['模型：test-model', 'Effort：high', 'Orca 项目：<img src=x>',
+                      '分支：feature/branch', '绑定状态：live']) {
+    assert.ok(details.textContent.includes(text), text);
+  }
+  graph.update(build(snapshot, {}, {focusedAgentId: id(3)}));
+  assert.match(details.textContent, /模型：未提供/);
+  assert.match(details.textContent, /Orca 项目：Collected project/);
+});
 test('TC06 non-ok classification discards memberships without changing input',()=>{
  for(const status of ['error','not-configured']) {const s=copy();s.classification.status=status;const before=JSON.stringify(s);const m=build(s,{}, {mode:'project',focusedAgentId:id(0),showTaskLinks:true});assert.equal(m.nodes.length,5);assert.equal(m.relations.length,0);assert.ok(m.nodes.every(n=>n.memberships.length===0&&n.agent.memberships.length===0));assert.ok(m.messages.some(t=>t.includes(status==='error'?'分类错误':'未配置')));assert.equal(JSON.stringify(s),before);}
  const s=copy();s.sources[0].status='stale';assert.equal(build(s).nodes[0].agent.observed_at,fixture.agents.find(a=>JSON.stringify(a.key)===build(s).nodes[0].id).observed_at);

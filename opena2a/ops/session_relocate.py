@@ -529,7 +529,10 @@ class RelocationHost(LocalHost):
         return True
 
     def rebind(self, spec, replacement, request_id, *, pid):
-        from .coordination import (bind_registry, bind_run, registry_binding, registry_matches, registry_record)
+        from .coordination import (
+            bind_registry, bind_run, registry_binding, registry_matches, registry_record, terminal_metadata,
+        )
+        from ..registry.collect import parse_agent_argv
 
         reader = self.reader(spec['runtime'])
         row, endpoint = self._replacement_endpoint(reader, spec, replacement)
@@ -547,7 +550,9 @@ class RelocationHost(LocalHost):
                 return False
             bind_run(reader, spec['run'], spec['handle'], endpoint.handle, request_id)
         if spec['registry'] is not None:
-            bind_registry(self.config.directory, spec['registry'], reader, old, new, 'claude')
+            _, model, effort = parse_agent_argv(spec['base_argv'])
+            bind_registry(self.config.directory, spec['registry'], reader, old, new, 'claude',
+                          metadata=terminal_metadata(row, model=model, effort=effort))
         return True
 
     def close_source(self, spec):
