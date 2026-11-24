@@ -1,0 +1,321 @@
+"""Collect private registry metadata from a fenced Orca runtime and local panes."""
+
+import os
+from pathlib import Path
+import sys
+
+from ..catalog.inventory import EFFORTS
+from ..daemon.orca import RegistryConfig, RuntimeReader
+from ..ops.agy_switch_host import _parent_chain, process_chain, read_process
+from ..router.launch import valid_model_id
+from ..runner import CommandError, run_command
+from .schema import (
+    BOOL_DIAGNOSTICS, LIFTED, TERMINAL_ID, RegistryError, binding_fields, complete_binding,
+    endpoint, normalize_brand, required_text,
+)
+
+
+_PROVIDERS = {
+    'agy': 'antigravity', 'antigravity': 'antigravity', 'claude': 'claude', 'codex': 'codex',
+    'grok': 'grok', 'cursor-agent': 'cursor', 'agent': 'cursor',
+}
+_SHORT_FLAGS = {'-m': '--model', '-c': '--config'}
+_VALUE_FLAGS = frozenset({
+    '--model', '--effort', '--config', '--permission-mode', '--sandbox', '--ask-for-approval',
+    '--output-format', '--input-format', '--conversation', '--cwd', '--cd', '--profile', '--settings',
+    '--agent', '--session-id', '--add-dir',
+})
+_SWITCHES = frozenset({
+    '--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--full-auto',
+    '--allow-dangerously-skip-permissions', '--no-alt-screen', '--continue', '--last',
+    '--yolo', '--no-interactive', '--login', '--bare',
+})
+_IDENTIFIERS = (*TERMINAL_ID[:5], 'ptyId')
+_OBSERVATION_LIMIT = '1000'
+_EMPTY_PROCESS = (None, None, None)
+
+
+def _text(value):
+    return value if isinstance(value, str) and value.strip() and '\0' not in value else None
+
+
+def parse_agent_argv(argv):
+    """Return (brand, model, effort), stopping before unclassified positional data."""
+    if not argv:
+        return _EMPTY_PROCESS
+    command = Path(argv[0]).name
+    start = 1
+    if command in ('node', 'nodejs') and len(argv) > 1 and Path(argv[1]).name in ('codex', 'codex.js'):
+        command, start = 'codex', 2
+    brand = _PROVIDERS.get(command)
+    if brand is None:
+        return _EMPTY_PROCESS
+
+    model = effort = None
+    effort_set = False
+    tokens = iter(argv[start:])
+    for token in tokens:
+        if not token.startswith('-') or token in ('-', '--'):
+            break
+        flag, equals, value = token.partition('=')
+        flag = _SHORT_FLAGS.get(flag, flag)
+        if brand == 'codex' and flag == '--managed-daemon':
+            return _EMPTY_PROCESS
+        if flag == '--effort':
+            effort_set = True
+        if flag in _SWITCHES:
+            continue
+        if flag not in _VALUE_FLAGS:
+            if equals and flag.startswith('--'):
+                continue
+            break
+        if not equals:
+            value = next(tokens, '')
+            if not value or value.startswith('-'):
+                break
+        if flag == '--model':
+            model = value
+        elif flag == '--effort':
+            effort = value
+        elif flag == '--config' and brand == 'codex':
+            setting, separator, configured = value.partition('=')
+            if separator and setting in ('model', 'model_reasoning_effort'):
+                configured = configured.strip()
+                if len(configured) >= 2 and configured[0] == configured[-1] and configured[0] in ('"', "'"):
+                    configured = configured[1:-1]
+                if setting == 'model':
+                    model = configured
+                else:
+                    effort, effort_set = configured, True
+
+    if not valid_model_id(model, allow_space=False):
+        model = None
+    if brand == 'antigravity' and model and not effort_set:
+        prefix, _, suffix = model.rpartition('-')
+        if suffix in EFFORTS and valid_model_id(prefix, allow_space=False):
+            model, effort = prefix, suffix
+    return brand, model, effort if effort in EFFORTS else None
+
+
+def _read_argv(path):
+    with (path / 'cmdline').open('rb') as handle:
+        data = handle.read(65537)
+    if not data or len(data) > 65536 or not data.endswith(b'\0'):
+        return ()
+    return tuple(os.fsdecode(token) for token in data[:-1].split(b'\0'))
+
+
+def _owned_process(path):
+    if path.stat().st_uid != os.getuid():
+        raise PermissionError
+    return read_process(path)
+
+
+def read_pane_metadata(root_pid, brand, *, proc=Path('/proc')):
+    """Read a same-UID foreground process in the supplied pane's tty session."""
+    if type(root_pid) is not int or root_pid <= 0:
+        return _EMPTY_PROCESS
+    try:
+        root_path = proc / str(root_pid)
+        root = _owned_process(root_path)
+        if root.pid != root.session or not root.tty or root.foreground <= 0:
+            return _EMPTY_PROCESS
+        processes = {}
+        for path in proc.iterdir():
+            if path.name.isdecimal():
+                try:
+                    process = _owned_process(path)
+                except (OSError, ValueError, IndexError):
+                    continue
+                processes[process.pid] = process
+
+        matches = []
+        for process in processes.values():
+            if (process.tty, process.session, process.group, process.foreground) != (
+                    root.tty, root.session, root.foreground, root.foreground):
+                continue
+            chain = process_chain(process, processes)
+            if not chain or chain[-1].key != root.key:
+                continue
+            path = proc / str(process.pid)
+            if _owned_process(path) != process:
+                continue
+            identity = parse_agent_argv(_read_argv(path))
+            if _owned_process(path) == process and identity[0] and (brand is None or brand == identity[0]):
+                matches.append((process, chain, identity))
+        if not matches:
+            return _EMPTY_PROCESS
+        # A provider wrapper and its native child can both advertise the same brand.
+        newest = max(matches, key=lambda item: len(item[1]))
+        if any(item[0] not in newest[1] or item[2][0] != newest[2][0] for item in matches):
+            return _EMPTY_PROCESS
+        if _owned_process(root_path) == root and _owned_process(proc / str(newest[0].pid)) == newest[0]:
+            return newest[2]
+    except (OSError, ValueError, IndexError):
+        pass
+    return _EMPTY_PROCESS
+
+
+def _caller_pane_pid(terminal, *, proc=Path('/proc')):
+    """Use only the invoking pane's inherited Orca identity and actual tty ancestry."""
+    pane = f"{terminal['tabId']}:{terminal['leafId']}"
+    if (os.environ.get('ORCA_TERMINAL_HANDLE') != terminal['handle']
+            or os.environ.get('ORCA_PANE_KEY') != pane
+            or os.environ.get('ORCA_WORKTREE_ID') != terminal['worktreeId']):
+        return None
+    processes = {}
+    pid = os.getpid()
+    try:
+        while pid > 1 and pid not in processes and len(processes) < 64:
+            process = _owned_process(proc / str(pid))
+            if process.pid != pid:
+                return None
+            processes[pid] = process
+            pid = process.parent
+        for process in _parent_chain(processes.get(os.getpid()), processes):
+            if process.tty:
+                chain = process_chain(process, processes)
+                if chain and process.group == process.foreground:
+                    return chain[-1].pid
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _terminal_binding(runtime, row):
+    diag = {key: _text(row.get('handle' if key == 'terminalHandle' else key)) for key in _IDENTIFIERS}
+    diag.update((key, row.get(key) if type(row.get(key)) is bool else None) for key in BOOL_DIAGNOSTICS)
+    diag.update(runtimeId=runtime, surface='terminal', bindingState='unavailable')
+    meta = {column: _text(row.get(key)) for key, column in LIFTED.items()}
+    if (diag['connected'] is True and diag['writable'] is True and diag['orphaned'] is False
+            and complete_binding(binding_fields(diag, meta))):
+        diag['bindingState'] = 'live'
+    return diag, meta
+
+
+def _tabs(layout):
+    if isinstance(layout, dict):
+        if isinstance(layout.get('tabId'), str) and isinstance(layout.get('title'), str):
+            yield layout
+        else:
+            for child in layout.values():
+                yield from _tabs(child)
+    elif isinstance(layout, list):
+        for child in layout:
+            yield from _tabs(child)
+
+
+class OrcaCollector:
+    """Reuse the daemon's pinned JSON runtime reader for one topology observation."""
+
+    def __init__(self, environment='local', *, runner=run_command, runtime_id=None):
+        self.environment = required_text(environment, 'environment')
+        self.reader = RuntimeReader(RegistryConfig(None, environment, runtime_id, b''), runner, b'', budget=120)
+        if runner is not run_command and self.reader.executable is None:
+            self.reader.executable = 'orca'
+        try:
+            self.reader.fence()
+        except CommandError as error:
+            raise RegistryError(error.code) from None
+        self.runtime_id = self.reader.runtime_id
+        self._repos = None
+        self._agents = None
+
+    def _query(self, *args):
+        try:
+            result = self.reader.query(*args)
+        except CommandError as error:
+            raise RegistryError(error.code) from None
+        if result.get('truncated') is True:
+            raise RegistryError('orca_topology_incomplete')
+        return result
+
+    @staticmethod
+    def _rows(result, key):
+        rows = result.get(key)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise RegistryError('orca_topology_invalid')
+        return rows
+
+    def worktrees(self):
+        result = self._query('worktree', 'list', '--limit', _OBSERVATION_LIMIT)
+        scope = result.get('hostScope', {})
+        if not isinstance(scope, dict):
+            raise RegistryError('orca_topology_invalid')
+        return self._rows(result, 'worktrees'), scope.get('omittedHostIds', [])
+
+    def terminals(self, worktree_id):
+        result = self._query('terminal', 'list', '--worktree', worktree_id, '--limit',
+                             _OBSERVATION_LIMIT, '--include-visual-layouts')
+        terminals = self._rows(result, 'terminals')
+        if any(row.get('worktreeId') != worktree_id for row in terminals):
+            raise RegistryError('orca_topology_invalid')
+        return terminals, result.get('visualLayouts', [])
+
+    def _show(self, kind, selector):
+        result = self._query(kind, 'show', f'--{kind}', selector)
+        row = result.get(kind)
+        if not isinstance(row, dict):
+            raise RegistryError('orca_topology_invalid')
+        return row
+
+    def live(self, row):
+        return _terminal_binding(self.runtime_id, row)[0]['bindingState'] == 'live'
+
+    def _check_terminal(self, diag, meta, row):
+        other, other_meta = _terminal_binding(self.runtime_id, row)
+        if (other['bindingState'] != 'live' or diag['ptyId'] != other['ptyId']
+                or endpoint(binding_fields(diag, meta)) != endpoint(binding_fields(other, other_meta))):
+            raise RegistryError('orca_terminal_changed')
+
+    def collect_terminal(self, terminal_handle, *, topology=None):
+        shown = self._show('terminal', terminal_handle)
+        diag, meta = _terminal_binding(self.runtime_id, shown)
+        worktree_id = meta['worktree_id']
+        if diag['bindingState'] != 'live' or diag['terminalHandle'] != terminal_handle:
+            raise RegistryError('orca_terminal_unverified')
+        terminals, layouts = topology if topology is not None else self.terminals(worktree_id)
+        matches = [row for row in terminals if row.get('handle') == terminal_handle]
+        if len(matches) != 1:
+            raise RegistryError('orca_terminal_changed')
+        listed = matches[0]
+        self._check_terminal(diag, meta, listed)
+
+        workspace = self._show('worktree', worktree_id)
+        if workspace.get('id') != worktree_id:
+            raise RegistryError('orca_worktree_changed')
+        if self._repos is None:
+            self._repos = self._rows(self._query('repo', 'list'), 'repos')
+        if self._agents is None:
+            self._agents = self._rows(self._query('agent', 'list'), 'agents')
+        repos = [repo for repo in self._repos if repo.get('id') == workspace.get('repoId')]
+        pane = f"{diag['tabId']}:{diag['leafId']}"
+        agents = [row for row in self._agents if row.get('kind') == 'terminal'
+                  and row.get('worktreeId') == worktree_id and row.get('paneKey') == pane
+                  and row.get('hostId', meta['execution_host_id']) == meta['execution_host_id']]
+        agent = agents[0] if len(agents) == 1 else {}
+        brand = _text(shown.get('agentIdentity')) or _text(agent.get('agent'))
+        brand = normalize_brand(brand) if brand and brand == brand.strip() else None
+        titles = {tab['title'] for tab in _tabs(layouts) if tab['tabId'] == diag['tabId']}
+        session = _text(agent.get('orcaSessionId'))
+        model = effort = None
+        if self.environment == 'local' and meta['execution_host_id'] == 'local' and sys.platform.startswith('linux'):
+            pid = shown.get('ptyPid')
+            if type(pid) is not int or pid <= 0 or pid != listed.get('ptyPid'):
+                pid = _caller_pane_pid(shown)
+            if pid:
+                process_brand, model, effort = read_pane_metadata(pid, brand)
+                after = self._show('terminal', terminal_handle)
+                self._check_terminal(diag, meta, after)
+                if shown.get('ptyPid') != after.get('ptyPid'):
+                    raise RegistryError('orca_terminal_changed')
+                brand = process_brand or brand
+        return dict(
+            meta, binding_diagnostics=diag, brand=brand, model=model, effort=effort,
+            project=_text(repos[0].get('displayName')) if len(repos) == 1 else _text(agent.get('repo')),
+            workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),
+            branch=_text(shown.get('branch')) or _text(workspace.get('branch')),
+            tab_title=next(iter(titles)) if len(titles) == 1 else _text(shown.get('title')),
+            orca_session_id=session,
+        )
