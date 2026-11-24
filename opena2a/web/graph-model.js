@@ -1,4 +1,8 @@
 /* Pure projections of the read-only directory snapshot; no DOM or network access. */
+const directoryAgentFields = {
+  worktree: 'worktree_path', orca_project: 'project', brand: 'brand', role: 'role', binding_state: 'binding_state',
+};
+
 function visibleMemberships(agent, filters) {
   return (agent.memberships || []).filter((membership) =>
     (!filters.project || JSON.stringify([membership.project.id]) === filters.project) &&
@@ -7,10 +11,11 @@ function visibleMemberships(agent, filters) {
 }
 
 function filterAgents(agents, filters) {
+  const activeFields = Object.entries(directoryAgentFields).filter(([key]) => filters[key]);
   const found = new Map();
   for (const agent of agents) {
     if (agent.host_status === 'remote') continue;
-    if (filters.worktree && agent.worktree_path !== filters.worktree) continue;
+    if (activeFields.some(([key, field]) => agent[field] !== filters[key])) continue;
     if ((filters.project || filters.run) && visibleMemberships(agent, filters).length === 0) continue;
     found.set(JSON.stringify(agent.key), agent);
   }
@@ -31,6 +36,7 @@ function buildGraphModel(snapshot, filters = {}, options = {}) {
   const pins = options.pinnedGroups?.[mode] || {};
   let nodes = filterAgents(agents, filters).filter(agent => !search ||
     [agent.name, agent.brand, agent.role, agent.model, agent.project, agent.branch,
+      agent.workspace, agent.effort, agent.binding_state, agent.worktree_path, agent.description,
       JSON.stringify(agent.key.slice(0, 2)), `${agent.key[0]} / ${agent.key[1]}`]
       .some(value => String(value ?? '').toLowerCase().includes(search))
   ).map(agent => {

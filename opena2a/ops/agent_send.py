@@ -1,4 +1,4 @@
-"""Resolve a scoped agent and deliver mail through Orca orchestration."""
+"""Send, check, and reply to mail through Orca orchestration."""
 
 import json
 import os
@@ -108,6 +108,48 @@ def _run(reader, handle):
     return None
 
 
+def resolve_current_terminal(terminal):
+    terminal = terminal if terminal is not None else os.environ.get('ORCA_TERMINAL_HANDLE')
+    if not terminal:
+        raise RegistryError('current_terminal_missing')
+    return required_text(terminal, 'current_terminal')
+
+
+def _mail_runtime(terminal, run_id, environment, runtime_id):
+    if run_id is not None:
+        required_text(run_id, 'run_id')
+    reader = _reader(environment, runtime_id)
+    return reader, run_id if run_id is not None else _run(reader, terminal)
+
+
+def check_agent(*, terminal, run_id=None, environment='local', runtime_id=None):
+    reader, run_id = _mail_runtime(terminal, run_id, environment, runtime_id)
+    args = ['--run', run_id] if run_id is not None else []
+    result = reader.query('orchestration', 'check', *args, '--terminal', terminal, '--full')
+    return dict(result='SUCCESS', terminal=terminal, run_id=run_id, messages=_rows(result.get('messages')))
+
+
+def _check_body_length(body, allow_long):
+    if not allow_long and (len(body) > 1200 or len(body.splitlines()) > 20):
+        raise RegistryError('body_too_long_use_letter')
+
+
+def reply_agent(*, terminal, msg_id, body, run_id=None, allow_long=False, environment='local', runtime_id=None):
+    required_text(msg_id, 'msg_id')
+    if '\0' in body:
+        raise RegistryError('invalid_body')
+    _check_body_length(body, allow_long)
+    reader, run_id = _mail_runtime(terminal, run_id, environment, runtime_id)
+    args = [f'--body={body}'] if body.startswith('--') else ['--body', body]
+    if run_id is not None:
+        args.extend(('--run', run_id))
+    result = reader.query('orchestration', 'reply', '--from', terminal, '--id', msg_id, *args)
+    message_id = result.get('messageId')
+    if not _identifier(message_id):
+        raise CommandError('orca_schema')
+    return dict(result='SUCCESS', message_id=message_id, in_reply_to=msg_id, terminal=terminal, run_id=run_id)
+
+
 def _terminal_mailbox(reader, handle, sender, follow_up):
     run_id = _run(reader, handle)
     if run_id:
@@ -195,8 +237,7 @@ def _send(reader, argv, retry_request, *, follow_up):
 def send_agent(database, scope, *, to, subject, body, message_type='status', priority=None, thread_id=None,
                retry_request=None, sender=None, from_agent=None, on=None, follow_up=False, allow_long=False,
                environment='local', runtime_id=None):
-    if not allow_long and (len(body) > 1200 or len(body.splitlines()) > 20):
-        raise RegistryError('body_too_long_use_letter')
+    _check_body_length(body, allow_long)
     required_text(subject, 'subject')
     if '\0' in body:
         raise RegistryError('invalid_body')

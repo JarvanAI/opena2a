@@ -1,6 +1,13 @@
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (id) => document.getElementById(id);
-  const filters = { project: '', run: '', worktree: '' };
+  const filters = { project: '', run: '', worktree: '', orca_project: '', brand: '', role: '', binding_state: '' };
+  const agentSelects = [
+    ['worktree', 'worktree-filter', '全部登记工作目录'],
+    ['orca_project', 'orca-project-filter', '全部 Orca 项目'],
+    ['brand', 'brand-filter', '全部品牌'],
+    ['role', 'role-filter', '全部角色'],
+    ['binding_state', 'state-filter', '全部绑定状态'],
+  ];
   const expandedAgents = new Set();
   let snapshot = null;
   let loading = false;
@@ -88,13 +95,16 @@ document.addEventListener('DOMContentLoaded', () => {
       cell.append(node('small', '', label), node('span', '', value));
       if (label === 'Agent') cell.append(node('em', 'scope', `${agent.key[0]} / ${agent.key[1]}`));
       if (label === '角色' && agent.binding_state) cell.append(node('em', 'scope', `绑定状态 · ${agent.binding_state}`));
+      if (label === 'Project / 分支' && agent.workspace && agent.workspace !== agent.project) {
+        cell.append(node('em', 'scope', `Workspace · ${agent.workspace}`));
+      }
       summary.append(cell);
     }
     details.append(summary);
 
     const body = node('div', 'agent-detail');
     const identity = node('dl', 'detail-grid');
-    addField(identity, '完整 AO 身份', JSON.stringify(agent.key));
+    addField(identity, '完整注册身份', JSON.stringify(agent.key));
     addField(identity, '宿主归属', agent.host_status === 'local' ? '本机' : '主机未知');
     addField(identity, '品牌', agent.brand);
     addField(identity, '模型', agent.model);
@@ -151,10 +161,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderFilters(agents) {
     const projects = new Map();
     const runs = new Map();
-    const worktrees = new Map();
-    for (const agent of agents) {
-      if (agent.host_status === 'remote') continue;
-      if (agent.worktree_path) worktrees.set(agent.worktree_path, agent.worktree_path);
+    const visible = agents.filter(agent => agent.host_status !== 'remote');
+    for (const agent of visible) {
       for (const membership of agent.memberships || []) {
         const project = membership.project;
         projects.set(JSON.stringify([project.id]), `${project.name} · ${project.id}`);
@@ -165,7 +173,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     fillSelect($('project-filter'), projects, filters.project, '全部 Project');
     fillSelect($('run-filter'), runs, filters.run, '全部 Run');
-    fillSelect($('worktree-filter'), worktrees, filters.worktree, '全部登记工作目录');
+    for (const [key, id, placeholder] of agentSelects) {
+      const values = new Map();
+      for (const agent of visible) {
+        const value = agent[directoryAgentFields[key]];
+        if (value) values.set(value, value);
+      }
+      fillSelect($(id), values, filters[key], placeholder);
+    }
   }
 
   function renderSources(data) {
@@ -241,7 +256,7 @@ document.addEventListener('DOMContentLoaded', () => {
     $('unknown-count').textContent = String(unknown.length);
     renderSources(snapshot);
     renderFilters(agents);
-    const selected = filters.project || filters.run || filters.worktree || graphOptions.search || graphOptions.groupId;
+    const selected = Object.values(filters).some(Boolean) || graphOptions.search || graphOptions.groupId;
     const complete = (snapshot.sources || []).length > 0 && snapshot.sources.every((source) => source.status === 'ok');
     const empty = selected ? '当前筛选无匹配的 Agent。' : complete ? '已接来源中没有此类登记 Agent。' : '当前没有可显示记录；请查看上方来源状态。';
     renderList($('local-list'), local, empty);
@@ -254,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
     }
-    $('selection-note').textContent = selected ? '筛选作用于当前可见快照；本机与主机未知数量按完整 AO 身份去重。' : '默认展示本机和主机未知的注册记录。已注册不等于在线。';
+    $('selection-note').textContent = selected ? '本机与主机未知数量按完整注册身份去重。' : '默认展示本机和主机未知的注册记录。已注册不等于在线。';
     $('unresolved').textContent = snapshot.unresolved_assignments
       ? `另有 ${snapshot.unresolved_assignments} 条执行关联未匹配到所接名册，未计为 Agent。` : '';
   }
@@ -304,11 +319,11 @@ document.addEventListener('DOMContentLoaded', () => {
     render();
   });
   $('run-filter').addEventListener('change', (event) => { filters.run = event.target.value; render(); });
-  $('worktree-filter').addEventListener('change', (event) => { filters.worktree = event.target.value; render(); });
+  for (const [key, id] of agentSelects) {
+    $(id).addEventListener('change', (event) => { filters[key] = event.target.value; render(); });
+  }
   $('reset-filters').addEventListener('click', () => {
-    filters.project = '';
-    filters.run = '';
-    filters.worktree = '';
+    for (const key of Object.keys(filters)) filters[key] = '';
     graphOptions.search = '';
     graphOptions.groupId = '';
     $('agent-search').value = '';
