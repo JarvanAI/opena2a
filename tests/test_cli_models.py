@@ -56,7 +56,7 @@ class CliModelsTests(unittest.TestCase):
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_models_list_does_not_start_server(self):
-        with patch('opena2a.__main__.create_server', side_effect=AssertionError('server started')):
+        with patch('opena2a.server.create_server', side_effect=AssertionError('server started')):
             code, stdout, _ = self._run_main(['models', 'list', '--json'])
         self.assertEqual(code, 0)
         payload = json.loads(stdout)
@@ -216,8 +216,8 @@ class CliModelsTests(unittest.TestCase):
                 self.closed = True
 
         server = FakeServer()
-        with patch('opena2a.__main__.create_server', return_value=server) as create, \
-             patch('opena2a.__main__.webbrowser.open') as browser, \
+        with patch('opena2a.server.create_server', return_value=server) as create, \
+             patch('webbrowser.open') as browser, \
              patch('sys.stdout', new_callable=io.StringIO):
             code = main(['--demo', '--no-open'])
         self.assertEqual(code, 0)

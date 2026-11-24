@@ -17,7 +17,7 @@ class RelocatePlanTests(unittest.TestCase):
 
         with (TemporaryDirectory() as tmp, StringIO() as output, redirect_stdout(output),
               patch.dict('os.environ', {'OPENA2A_DATA_DIR': tmp}),
-              patch('opena2a.cli_session.RelocationHost') as host):
+              patch('opena2a.ops.session_relocate.RelocationHost') as host):
             host.return_value.inspect.return_value = dict(runtime='fixture-runtime', launcher='wrapped',
                                                          launcher_shared_write=True, source_env={'HOME': tmp})
             args = ['session', 'relocate', '--terminal', 'term_fixture', '--to', 'fixture-target']

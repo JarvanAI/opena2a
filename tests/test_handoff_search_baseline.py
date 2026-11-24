@@ -555,18 +555,18 @@ class SearchBaselineTests(unittest.TestCase):
         finally:
             conn.close()
         assert {thread.ident for thread in threading.enumerate()} == before
-        started = time.perf_counter()
-        help_run = subprocess.run(
-            [sys.executable, "-m", "opena2a", "handoff", "search", "--help"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        assert help_run.returncode == 0
-        assert "query" in help_run.stdout
         # Interpreter startup is most of this wall time; the engine cold start is cold_ms.
-        assert time.perf_counter() - started < 0.2
+        for command in ("handoff", "session"):
+            with self.subTest(command=command):
+                started = time.perf_counter()
+                help_run = subprocess.run(
+                    [sys.executable, "-m", "opena2a", command, "search", "--help"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                elapsed = time.perf_counter() - started
+                self.assertEqual(help_run.returncode, 0, help_run.stderr)
+                self.assertIn("query", help_run.stdout)
+                self.assertLess(elapsed, 0.2)
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX pipes")
     def test_agentsview_rejects_huge_cli_and_mcp_frames_and_error_json(self):

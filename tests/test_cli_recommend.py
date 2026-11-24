@@ -185,7 +185,7 @@ class CliRecommendTests(unittest.TestCase):
     def test_recommend_and_report_roundtrip_without_external_calls(self):
         self.prepare()
         forbidden = ['subprocess.Popen', 'urllib.request.urlopen', 'socket.create_connection',
-                     'opena2a.__main__.create_server', 'opena2a.cli_recommend.collect_quota']
+                     'opena2a.server.create_server', 'opena2a.cli_recommend.collect_quota']
         with contextlib.ExitStack() as stack:
             for name in forbidden:
                 stack.enter_context(patch(name, side_effect=AssertionError(name)))

@@ -95,10 +95,10 @@ class DemoPreviewTests(unittest.TestCase):
             def server_close(self):
                 pass
 
-        with patch('opena2a.__main__.load_config', side_effect=AssertionError('config read')), \
+        with patch('opena2a.directory.load_config', side_effect=AssertionError('config read')), \
              patch('opena2a.directory.subprocess.Popen', side_effect=AssertionError('ao launched')), \
-             patch('opena2a.__main__.webbrowser.open') as browser, \
-             patch('opena2a.__main__.create_server', return_value=FakeServer()) as create:
+             patch('webbrowser.open') as browser, \
+             patch('opena2a.server.create_server', return_value=FakeServer()) as create:
             try:
                 code = main(['--demo', '--no-open'])
             except SystemExit as error:

@@ -534,6 +534,7 @@ def check_package():
             executable = entrypoint.with_name('session-' + command + entrypoint.suffix)
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
+            _run([str(entrypoint), 'session', command, '--help'], cwd=temp, env=env, timeout=15)
         for command in (('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
                         ('agent', 'init'), ('agent', 'send'),
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
