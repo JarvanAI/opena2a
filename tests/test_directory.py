@@ -1,4 +1,5 @@
 import copy
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 import tempfile
@@ -6,8 +7,35 @@ import unittest
 from unittest.mock import patch
 
 from opena2a.directory import filter_agents, load_config, read_directory
+from opena2a.registry import AgentObservation, AgentRegistry, AliasObservation, AuthorityScope
 
 CLI = str(Path(__file__).parent / 'fixtures' / 'fake_ao.py')
+PUBLIC_METADATA = dict(project='Fixture Project', workspace='Fixture Workspace', branch='feature/sample',
+                       model='gpt-6.2-sol', effort='high', binding_state='live')
+PUBLIC_AGENT_KEYS = {'key', 'name', 'brand', 'role', 'description', 'observed_at', 'worktree_path',
+                     'host_status', 'memberships', *PUBLIC_METADATA}
+PRIVATE_BINDING = dict(runtimeId='fixture-runtime', terminalHandle='fixture-terminal',
+                       incarnationId='fixture-incarnation', worktreeId='fixture-worktree',
+                       tabId='fixture-tab', leafId='fixture-leaf', orcaSessionId='fixture-session',
+                       surface='terminal')
+
+
+def native_directory(config, db):
+    return dict(schema_version=2, current_host_id=config['current_host_id'],
+                sources=[dict(config['sources'][0], db=str(db) if db is not None else None)],
+                bindings_file=config['bindings_file'])
+
+
+def seed_native(db):
+    db.parent.mkdir(mode=0o700, exist_ok=True)
+    metadata = {key: value for key, value in PUBLIC_METADATA.items() if key != 'binding_state'}
+    diagnostics = {key: value for key, value in PRIVATE_BINDING.items()
+                   if key not in ('orcaSessionId', 'worktreeId')}
+    AgentRegistry(db).observe(AgentObservation(
+        'auth', 'profile', 'a', 'codex', datetime.now(UTC), worktree_id=PRIVATE_BINDING['worktreeId'],
+        worktree_path=r'C:\work\a', execution_host_id='here', tab_title='PRIVATE TITLE',
+        orca_session_id=PRIVATE_BINDING['orcaSessionId'], aliases=(AliasObservation('PRIVATE', 'fixture'),),
+        binding_diagnostics=dict(diagnostics, bindingState='live'), **metadata))
 
 
 class DirectoryTests(unittest.TestCase):
@@ -54,10 +82,61 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(result['counts'], {'local_registered': 1, 'host_unknown': 1, 'remote_excluded': 1})
         self.assertEqual(result['sources'][0]['status'], 'ok')
         self.assertEqual([a['host_status'] for a in result['agents']], ['local', 'remote', 'unknown'])
-        self.assertEqual(set(result['agents'][0]), {'key', 'name', 'brand', 'role', 'description', 'observed_at', 'worktree_path', 'host_status', 'source_task', 'memberships'})
+        self.assertEqual(set(result['agents'][0]), PUBLIC_AGENT_KEYS)
+        self.assertTrue(all(result['agents'][0][field] is None for field in PUBLIC_METADATA))
         self.assertNotIn('PRIVATE', json.dumps(result))
         self.assertEqual(result['agents'][0]['memberships'], [])
         self.assertFalse(self.rows[0]['binding_diagnostics']['connected'])
+
+    def test_legacy_binding_states_outside_public_enum_do_not_reject_source(self):
+        for row, state in zip(self.rows, ('ready', 'stale-export', 'live')):
+            row['binding_diagnostics']['bindingState'] = state
+        self.write('db.json', {'data': {'view': 'current-diagnostic', 'agents': self.rows}})
+
+        result = read_directory(self.config)
+        self.assertEqual(result['sources'][0]['status'], 'ok')
+        self.assertEqual([agent['binding_state'] for agent in result['agents']], [None, None, 'live'])
+
+    def test_reads_public_and_private_native_projections_without_subprocesses(self):
+        db = self.root / 'native.sqlite3'
+        seed_native(db)
+        config = native_directory(self.config, db)
+        self.assertEqual(load_config(self.write('v2.json', config)), config)
+        with patch('opena2a.directory.subprocess.Popen', side_effect=AssertionError('subprocess')):
+            public = read_directory(config)
+            private = read_directory(config, private_binding=True)
+        agent = public['agents'][0]
+        self.assertEqual(set(agent), PUBLIC_AGENT_KEYS)
+        self.assertEqual({key: agent[key] for key in PUBLIC_METADATA}, PUBLIC_METADATA)
+        self.assertEqual(agent['worktree_path'], r'C:\work\a')
+        self.assertEqual(agent['host_status'], 'local')
+        self.assertEqual(private['agents'][0], dict(agent, orca_binding=PRIVATE_BINDING))
+
+    def test_native_default_path_and_stale_projection_strip_private_and_old_fields(self):
+        with patch.dict('os.environ', OPENA2A_DATA_DIR=str(self.root)):
+            from opena2a.registry import default_database_path
+
+            db = default_database_path(AuthorityScope('auth', 'profile'))
+            db.parent.parent.mkdir(mode=0o700)
+            seed_native(db)
+            config = native_directory(self.config, None)
+            previous = read_directory(config, private_binding=True)
+            previous['agents'][0].update(source_task={'ref': 'PRIVATE'}, tab_title='PRIVATE')
+            db.unlink()
+            stale = read_directory(config, previous)
+            self.assertEqual(stale['sources'][0]['status'], 'stale')
+            self.assertEqual(stale['sources'][0]['error_code'], 'source_unavailable')
+            self.assertEqual(set(stale['agents'][0]), PUBLIC_AGENT_KEYS)
+            self.assertEqual(stale['agents'][0]['model'], PUBLIC_METADATA['model'])
+            self.assertFalse(db.exists())
+            db.write_text('invalid database')
+            self.assertEqual(read_directory(config)['sources'][0]['error_code'], 'source_invalid')
+
+    def test_v2_config_rejects_ao_cli_and_backend_keys(self):
+        config = native_directory(self.config, None)
+        for key in ('ao_cli', 'backend'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'config_invalid'):
+                read_directory(dict(config, **{key: 'builtin'}))
 
     def test_bindings_and_filter_semantics(self):
         self.config['bindings_file'] = self.write('bindings.json', self.bindings())

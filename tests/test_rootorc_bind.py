@@ -1,7 +1,9 @@
 from contextlib import redirect_stdout
+from datetime import UTC, datetime
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -10,12 +12,30 @@ from unittest.mock import Mock, patch
 from opena2a.cli_rootorc import main
 from opena2a.daemon.service import DaemonConfig
 from opena2a.directory import read_directory
+from opena2a.ops.coordination import CoordinationError, bind_registry, registry_matches, registry_record
 from opena2a.ops.rootorc_handoff import RootorcHost
+from opena2a.registry import AgentObservation, AgentRegistry, AliasObservation
+from opena2a.registry.schema import DIAGNOSTICS
 
 HANDLE = 'term_fixture'
 RUNTIME = 'runtime-fixture'
 RUN = 'run-fixture'
 IDENTITY = ['authority-fixture', 'profile-fixture', 'agent-fixture']
+
+
+def seed_coordinator(directory, database, row, **metadata):
+    directory['schema_version'] = 2
+    directory.pop('ao_cli')
+    directory['sources'][0]['db'] = str(database)
+    identity = [row[key] for key in ('authority_id', 'profile_id', 'agent_name')]
+    binding = dict(tabId='source-tab', leafId='source-leaf', bindingState='live')
+    binding.update(row['binding_diagnostics'])
+    registry = AgentRegistry(database)
+    registry.observe(AgentObservation(
+        *identity, row['brand'], datetime(2025, 1, 1, tzinfo=UTC), role=row['role'],
+        description='Authored description', aliases=(AliasObservation('Registry alias', 'fixture'),),
+        binding_diagnostics=binding, **metadata))
+    return registry
 
 
 class RootorcBindTests(unittest.TestCase):
@@ -83,6 +103,74 @@ class RootorcBindTests(unittest.TestCase):
         self.assertFalse(self.invoke()[1]['changed'])
         self.assertEqual(self.bindings.stat().st_ino, before)
         self.assertEqual(self.read(), data)
+
+    def test_native_directory_supports_rootorc_bind_without_ao(self):
+        seed_coordinator(self.directory, self.root / 'registry.sqlite3', self.row)
+        self.assertEqual(self.invoke()[1]['code'], 'bound')
+        self.assertEqual(self.host.registry_identity(self.reader, self.endpoint, run=RUN), IDENTITY)
+        self.reader.run.assert_not_called()
+
+    def test_native_bind_compares_endpoint_and_brand_then_replays_without_writing(self):
+        db = self.root / 'registry.sqlite3'
+        seed_coordinator(self.directory, db, self.row, project='Old project', model='sonnet', effort='low')
+        old = self.row['binding_diagnostics']
+        new = dict(old, terminalHandle='term_successor', incarnationId='inc-successor',
+                   tabId='successor-tab', leafId='successor-leaf')
+        current = registry_record(self.directory, IDENTITY, self.reader)
+        self.assertEqual(current['view'], 'current-diagnostic')
+        self.assertTrue(registry_matches(current, {'worktree_id': old['worktreeId'],
+                                                   'worktreePath': old['worktreePath']}))
+        for original, brand in ((dict(old, worktreePath='/fixture/wrong'), 'claude'), (old, 'codex')):
+            with self.subTest(brand=brand), self.assertRaisesRegex(CoordinationError, 'registry_binding_conflict'):
+                bind_registry(self.directory, IDENTITY, self.reader, original, new, 'codex', original_brand=brand)
+            self.assertEqual(registry_record(self.directory, IDENTITY, self.reader), current)
+
+        trace = []
+        connect = sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            conn.set_trace_callback(trace.append)
+            return conn
+
+        with patch('opena2a.registry.store.sqlite3.connect', side_effect=traced_connect):
+            bind_registry(self.directory, IDENTITY, self.reader, old, new, 'codex',
+                          original_brand='claude', metadata={'branch': 'fixture-branch'})
+        self.assertEqual(trace.count('BEGIN IMMEDIATE'), 1)
+        updated = registry_record(self.directory, IDENTITY, self.reader)
+        self.assertEqual(updated['brand'], 'codex')
+        self.assertEqual(updated['binding_generation'], current['binding_generation'] + 1)
+        self.assertTrue(registry_matches(updated, dict(new, surface='terminal', bindingState='live')))
+        self.assertEqual(updated['description'], current['description'])
+        self.assertEqual(updated['aliases'], current['aliases'])
+        self.assertEqual(updated['role'], 'rootorc')
+        self.assertEqual(updated['branch'], 'fixture-branch')
+        self.assertTrue(all(updated[key] is None for key in ('project', 'model', 'effort')))
+        bind_registry(self.directory, IDENTITY, self.reader, old, new, 'codex',
+                      original_brand='claude', metadata={'branch': 'other-branch'})
+        self.assertEqual(registry_record(self.directory, IDENTITY, self.reader), updated)
+        self.reader.run.assert_not_called()
+
+    def test_native_cas_refuses_a_concurrent_binding_change_after_preflight(self):
+        registry = seed_coordinator(self.directory, self.root / 'registry.sqlite3', self.row)
+        old = self.row['binding_diagnostics']
+        new = dict(old, terminalHandle='term_successor', incarnationId='inc-successor',
+                   tabId='successor-tab', leafId='successor-leaf')
+        other = dict(new, terminalHandle='term_other', incarnationId='inc-other', bindingState='live')
+        compare = AgentRegistry.compare_and_bind
+
+        def race(writer, observation, **kwargs):
+            self.assertLessEqual(set(observation.binding_diagnostics), DIAGNOSTICS)
+            compare(registry, AgentObservation(*IDENTITY, 'codex', datetime.now(UTC),
+                                              binding_diagnostics=other),
+                    expected_binding=dict(old, tabId='source-tab', leafId='source-leaf'),
+                    expected_brand='claude', rootorc_takeover=True)
+            return compare(writer, observation, **kwargs)
+
+        with patch.object(AgentRegistry, 'compare_and_bind', race):
+            with self.assertRaisesRegex(CoordinationError, 'registry_binding_conflict'):
+                bind_registry(self.directory, IDENTITY, self.reader, old, new, 'codex', original_brand='claude')
+        self.assertTrue(registry_matches(registry_record(self.directory, IDENTITY, self.reader), other))
 
     def test_merges_with_existing_projects_tasks_and_unresolved_assignments(self):
         self.run['objective'] = '  '

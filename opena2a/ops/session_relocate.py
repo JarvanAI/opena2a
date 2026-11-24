@@ -529,16 +529,20 @@ class RelocationHost(LocalHost):
         return True
 
     def rebind(self, spec, replacement, request_id, *, pid):
-        from .coordination import (bind_registry, bind_run, registry_binding, registry_matches, registry_record)
+        from .coordination import (
+            bind_registry, bind_run, registry_binding, registry_matches, registry_record, terminal_metadata,
+        )
+        from ..registry.collect import parse_agent_argv
 
         reader = self.reader(spec['runtime'])
         row, endpoint = self._replacement_endpoint(reader, spec, replacement)
         old = dict(runtimeId=spec['runtime'], terminalHandle=spec['handle'],
                    incarnationId=spec['incarnation'], worktreeId=spec['workspace'],
                    worktreePath=spec['worktree'])
-        new = registry_binding(reader, row, endpoint)
         if spec['registry'] is not None:
             registry = registry_record(self.config.directory, spec['registry'], reader)
+            previous_host = (registry.get('binding_diagnostics') or {}).get('executionHostId')
+            new = registry_binding(reader, row, endpoint, previous_host=previous_host)
             if not registry_matches(registry, old) and not registry_matches(registry, new):
                 raise RelocateError('registry_binding_conflict')
         if spec['run'] is not None:
@@ -547,7 +551,9 @@ class RelocationHost(LocalHost):
                 return False
             bind_run(reader, spec['run'], spec['handle'], endpoint.handle, request_id)
         if spec['registry'] is not None:
-            bind_registry(self.config.directory, spec['registry'], reader, old, new, 'claude')
+            _, model, effort = parse_agent_argv(spec['base_argv'])
+            bind_registry(self.config.directory, spec['registry'], reader, old, new, 'claude',
+                          metadata=terminal_metadata(row, model=model, effort=effort))
         return True
 
     def close_source(self, spec):

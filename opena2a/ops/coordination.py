@@ -6,8 +6,14 @@ import os
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_OID, uuid5
 
+from ..catalog.inventory import EFFORTS
 from ..daemon.orca import _object
-from ..directory import read_directory
+from ..directory import native_registry_location, read_directory
+from ..registry import AgentObservation, AgentRegistry, ConflictError, RegistryError
+from ..registry.schema import LIFTED, TERMINAL_ID
+from ..router.launch import valid_model_id
+
+_BINDING_COLUMNS = dict(LIFTED, orcaSessionId='orca_session_id')
 
 
 class CoordinationError(ValueError):
@@ -44,23 +50,38 @@ def bind_run(reader, run_id, original, replacement, request_id, *, previous_gene
     return after
 
 
-def registry_args(directory, identity):
+def _registry_source(directory, identity):
     if directory is None:
         raise CoordinationError('registry_unverified', reason='directory_unconfigured')
-    authority, profile, name = identity
+    authority, profile, _ = identity
     sources = [row for row in directory['sources']
                if (row['authority_id'], row['profile_id']) == (authority, profile)]
     if len(sources) != 1:
         raise CoordinationError('registry_unverified', reason='directory_source_error')
+    return sources[0]
+
+
+def registry_args(directory, identity):
+    source = _registry_source(directory, identity)
+    authority, profile, name = identity
     argv = [directory['ao_cli'], 'agent-registry', '--authority', authority, '--profile', profile]
-    if sources[0].get('db'):
-        argv.extend(('--db', sources[0]['db']))
+    if source.get('db'):
+        argv.extend(('--db', source['db']))
     return argv, name
 
 
 def registry_record(directory, identity, reader):
-    argv, name = registry_args(directory, identity)
-    result = _object(json.loads(reader.run([*argv, 'show', '--agent-name', name], timeout=5)))
+    if directory is not None and directory.get('schema_version') == 2:
+        source = _registry_source(directory, identity)
+        try:
+            scope, db = native_registry_location(source)
+            record = AgentRegistry(db, read_only=True).get_agent(scope, identity[2])
+            result = dict(record.to_dict(compat_diagnostics=True), view='current-diagnostic') if record else {}
+        except (OSError, RegistryError, TypeError):
+            raise CoordinationError('registry_unverified', reason='directory_source_error') from None
+    else:
+        argv, name = registry_args(directory, identity)
+        result = _object(json.loads(reader.run([*argv, 'show', '--agent-name', name], timeout=5)))
     if ([result.get(k) for k in ('authority_id', 'profile_id', 'agent_name')] != list(identity)
             or result.get('view') != 'current-diagnostic'):
         raise CoordinationError('registry_unverified', reason='record_missing')
@@ -89,9 +110,19 @@ def registry_rootorc(directory, name, reader):
     return agent
 
 
+def _registry_evidence(record):
+    evidence = dict(record.get('binding_diagnostics') or {})
+    for diagnostic, column in _BINDING_COLUMNS.items():
+        value = record.get(column)
+        if value is None:
+            value = evidence.get(diagnostic)
+        evidence[diagnostic] = evidence[column] = value
+    return evidence
+
+
 def registry_matches(record, expected):
-    diagnostics = record.get('binding_diagnostics') or {}
-    return all(diagnostics.get(key) == value for key, value in expected.items())
+    evidence = _registry_evidence(record)
+    return all(evidence.get(key) == value for key, value in expected.items())
 
 
 def registry_binding(reader, row, endpoint, *, previous_host=None):
@@ -104,9 +135,52 @@ def registry_binding(reader, row, endpoint, *, previous_host=None):
     return binding
 
 
-def bind_registry(directory, identity, reader, original, replacement, brand, *, role=None, original_brand=None):
-    argv, name = registry_args(directory, identity)
-    observed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+def terminal_metadata(row, *, model=None, effort=None):
+    return dict(project=row.get('project'), workspace=row.get('workspace'), branch=row.get('branch'),
+                tab_title=row.get('title'), orca_session_id=row.get('orcaSessionId'),
+                model=row.get('model') or model, effort=row.get('effort') or effort)
+
+
+def _bind_native_registry(directory, identity, current, original, replacement, brand, metadata):
+    source = _registry_source(directory, identity)
+    # Persisted plans can omit tab and leaf. Carry forward the preflight evidence
+    # for the CAS, along with the generation, role and brand.
+    evidence = _registry_evidence(current)
+    expected = {key: evidence.get(key) for key in TERMINAL_ID}
+    expected.update(original)
+    optional = {}
+    for field in ('project', 'workspace', 'branch', 'tab_title', 'orca_session_id', 'model', 'effort'):
+        value = metadata.get(field)
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            continue
+        if (field == 'model' and not valid_model_id(value, allow_space=False)
+                or field == 'effort' and value not in EFFORTS):
+            continue
+        optional[field] = value
+    diagnostics = dict(replacement, surface='terminal', bindingState='live')
+    for diagnostic, column in _BINDING_COLUMNS.items():
+        if diagnostic in diagnostics:
+            optional[column] = diagnostics.pop(diagnostic)
+    observation = AgentObservation(
+        *identity, brand, datetime.now(timezone.utc), binding_diagnostics=diagnostics, **optional)
+    try:
+        _, db = native_registry_location(source)
+        verified = AgentRegistry(db).compare_and_bind(
+            observation, expected_binding=expected, expected_role=current['role'],
+            expected_brand=current['brand'], expected_generation=current['binding_generation'],
+            rootorc_takeover=current['role'] == 'rootorc')
+    except ConflictError as error:
+        code = 'registry_binding_unverified' if str(error) == 'registry_readback_mismatch' else 'registry_binding_conflict'
+        raise CoordinationError(code) from None
+    except (OSError, RegistryError):
+        raise CoordinationError('registry_binding_unverified') from None
+    if (not registry_matches(verified.to_dict(), replacement) or verified.brand != brand
+            or verified.role != current['role']):
+        raise CoordinationError('registry_binding_unverified')
+
+
+def bind_registry(directory, identity, reader, original, replacement, brand, *,
+                  role=None, original_brand=None, metadata=None):
     current = registry_record(directory, identity, reader)
     role = current.get('role') if role is None else role
     if current.get('role') != role:
@@ -116,6 +190,11 @@ def bind_registry(directory, identity, reader, original, replacement, brand, *, 
     if (not registry_matches(current, original)
             or original_brand is not None and current.get('brand') != original_brand):
         raise CoordinationError('registry_binding_conflict')
+    if directory['schema_version'] == 2:
+        _bind_native_registry(directory, identity, current, original, replacement, brand, metadata or {})
+        return
+    argv, name = registry_args(directory, identity)
+    observed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds')
     binding_ref = str(uuid5(NAMESPACE_OID, json.dumps(replacement, sort_keys=True)))
     payload = {k: current[k] for k in ('description', 'role', 'task_ref', 'task_title',
                                        'context_refs', 'knowledge_refs', 'aliases') if current.get(k) is not None}

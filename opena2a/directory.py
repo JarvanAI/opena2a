@@ -8,8 +8,17 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
+from .catalog.inventory import EFFORTS
+from .registry import AgentRegistry, AuthorityScope, RegistryError, default_database_path
+from .registry.schema import STATES, SURFACES
+
 SOURCE_TIMEOUT = 10
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
+_PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort')
+_PUBLIC_AGENT_FIELDS = ('key', 'name', 'brand', 'role', 'description', 'observed_at',
+                        'worktree_path', 'host_status', 'binding_state', *_PUBLIC_METADATA)
+_PRIVATE_BINDING_FIELDS = ('runtimeId', 'terminalHandle', 'incarnationId', 'worktreeId',
+                           'tabId', 'leafId', 'orcaSessionId', 'surface')
 
 
 def _text(value):
@@ -37,9 +46,17 @@ def _keys(value, expected):
 
 
 def _valid_config(config):
-    if not _keys(config, ('schema_version', 'ao_cli', 'current_host_id', 'sources', 'bindings_file')):
+    if not isinstance(config, dict):
         return False
-    if type(config['schema_version']) is not int or config['schema_version'] != 1 or not _config_text(config['ao_cli']) or not _text(config['current_host_id']) or not _absolute(config['bindings_file']):
+    version = config.get('schema_version')
+    if type(version) is not int or version not in (1, 2):
+        return False
+    keys = ('schema_version', 'current_host_id', 'sources', 'bindings_file')
+    if not _keys(config, (*keys, 'ao_cli') if version == 1 else keys):
+        return False
+    if version == 1 and not _config_text(config['ao_cli']):
+        return False
+    if not _text(config['current_host_id']) or not _absolute(config['bindings_file']):
         return False
     if not isinstance(config['sources'], list) or not config['sources']:
         return False
@@ -86,7 +103,7 @@ def _read_source(config, source, *, runner=None, private_binding=False):
             return None, 'source_timeout' if error.code == 'timeout' else 'source_unavailable'
         except (ValueError, RecursionError):
             return None, 'source_invalid'
-        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
+        return _project_source(data, source, config['current_host_id'], native=False, private_binding=private_binding)
     try:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, shell=False)
     except OSError:
@@ -118,7 +135,7 @@ def _read_source(config, source, *, runner=None, private_binding=False):
             data = json.loads(output.decode('utf-8'))
         except (ValueError, UnicodeError, RecursionError):
             return None, 'source_invalid'
-        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
+        return _project_source(data, source, config['current_host_id'], native=False, private_binding=private_binding)
     finally:
         if process.poll() is None:
             process.kill()
@@ -126,7 +143,31 @@ def _read_source(config, source, *, runner=None, private_binding=False):
         process.stdout.close()
 
 
-def _project_source(data, source, current_host, *, private_binding=False):
+def native_registry_location(source):
+    scope = AuthorityScope(source['authority_id'], source['profile_id'])
+    return scope, source['db'] if source['db'] is not None else default_database_path(scope)
+
+
+def _read_native_source(config, source, *, private_binding=False):
+    try:
+        scope, db = native_registry_location(source)
+        records = AgentRegistry(db, read_only=True).list_agents(scope)
+    except OSError:
+        return None, 'source_unavailable'
+    except RegistryError as error:
+        if str(error) in ('registry_busy', 'registry_database_error'):
+            return None, 'source_unavailable'
+        return None, 'source_invalid'
+    data = {'view': 'current-diagnostic', 'agents': [record.to_dict() for record in records]}
+    return _project_source(data, source, config['current_host_id'], native=True, private_binding=private_binding)
+
+
+def _private_binding(binding):
+    return {name: binding[name] for name in _PRIVATE_BINDING_FIELDS
+            if _text(binding.get(name)) and (name != 'surface' or binding[name] in SURFACES)}
+
+
+def _project_source(data, source, current_host, *, native, private_binding=False):
     if not isinstance(data, dict) or data.get('view') != 'current-diagnostic' or not isinstance(data.get('agents'), list):
         return None, 'source_invalid'
     agents = {}
@@ -135,14 +176,23 @@ def _project_source(data, source, current_host, *, private_binding=False):
             return None, 'source_invalid'
         if not _text(row.get('agent_name')) or not _text(row.get('brand')):
             return None, 'source_invalid'
-        if any(not _nullable_text(row.get(field)) for field in ('role', 'description', 'task_ref', 'task_title', 'last_observed_at')):
-            return None, 'source_invalid'
         binding = row.get('binding_diagnostics')
         if binding is None:
             binding = {}
-        if not isinstance(binding, dict) or not _worktree_absolute(binding.get('worktreePath')) or not _nullable_text(binding.get('executionHostId')):
+        if not isinstance(binding, dict):
             return None, 'source_invalid'
-        host_id = binding.get('executionHostId')
+        path = row.get('worktree_path', binding.get('worktreePath'))
+        host_id = row.get('execution_host_id', binding.get('executionHostId'))
+        metadata = {field: row.get(field) for field in _PUBLIC_METADATA}
+        raw_state = row.get('binding_state', binding.get('bindingState'))
+        if (not _worktree_absolute(path) or not _nullable_text(host_id)
+                or any(not _nullable_text(row.get(field)) for field in ('role', 'description', 'last_observed_at'))
+                or any(not _nullable_text(value) for value in metadata.values())
+                or not _nullable_text(raw_state)
+                or (native and raw_state not in (None, *STATES))
+                or metadata['effort'] not in (None, *EFFORTS)):
+            return None, 'source_invalid'
+        metadata['binding_state'] = raw_state if raw_state in STATES else None
         if host_id is None:
             host_status = 'local' if source['local_only'] else 'unknown'
         elif host_id not in source['host_map']:
@@ -156,20 +206,17 @@ def _project_source(data, source, current_host, *, private_binding=False):
         key = [source['authority_id'], source['profile_id'], row['agent_name']]
         agent = {'key': key, 'name': row['agent_name'], 'brand': row['brand'], 'role': row.get('role'),
                  'description': row.get('description'), 'observed_at': row.get('last_observed_at'),
-                 'worktree_path': binding.get('worktreePath'), 'host_status': host_status,
-                 'source_task': {'ref': row.get('task_ref'), 'title': row.get('task_title')}, 'memberships': []}
+                 'worktree_path': path, 'host_status': host_status, 'memberships': [], **metadata}
         if private_binding:
-            agent['orca_binding'] = {
-                name: binding[name] for name in ('runtimeId', 'terminalHandle', 'incarnationId', 'worktreeId')
-                if _text(binding.get(name))
-            }
+            agent['orca_binding'] = _private_binding(dict(
+                binding, worktreeId=row.get('worktree_id', binding.get('worktreeId')),
+                orcaSessionId=row.get('orca_session_id', binding.get('orcaSessionId'))))
         identity = tuple(key)
-        signature = (agent['brand'], agent['role'], agent['description'], agent['observed_at'],
-                     agent['worktree_path'], host_id, agent['source_task']['ref'], agent['source_task']['title'], agent.get('orca_binding'))
+        signature = (agent, host_id)
         if identity in agents and agents[identity][1] != signature:
             return None, 'source_conflict'
         agents[identity] = (agent, signature)
-    return [item[0] for item in agents.values()], None
+    return [agent for agent, _ in agents.values()], None
 
 
 def _identity(value):
@@ -280,12 +327,22 @@ def read_directory(config, previous=None, *, runner=None, private_binding=False)
     agents = []
     for source in config['sources']:
         scope = (source['authority_id'], source['profile_id'])
-        rows, error = _read_source(config, source, runner=runner, private_binding=private_binding)
+        if config['schema_version'] == 2:
+            rows, error = _read_native_source(config, source, private_binding=private_binding)
+        else:
+            rows, error = _read_source(config, source, runner=runner, private_binding=private_binding)
         old = old_sources.get(scope, {})
         last_success = checked_at if error is None else old.get('last_success_at')
         retained = []
         if error is not None and last_success and old.get('status') in ('ok', 'stale'):
-            retained = [dict(row, memberships=[]) for key, row in old_agents.items() if key[:2] == scope]
+            for key, row in old_agents.items():
+                if key[:2] != scope:
+                    continue
+                agent = {field: row.get(field) for field in _PUBLIC_AGENT_FIELDS}
+                agent['memberships'] = []
+                if private_binding:
+                    agent['orca_binding'] = _private_binding(row.get('orca_binding') or {})
+                retained.append(agent)
         status = 'ok' if error is None else 'stale' if retained or (last_success and old.get('status') in ('ok', 'stale')) else 'error'
         sources.append({'authority_id': scope[0], 'profile_id': scope[1], 'status': status,
                         'last_success_at': last_success, 'error_code': error})

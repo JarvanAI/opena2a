@@ -50,13 +50,13 @@ document.addEventListener('DOMContentLoaded', () => {
     return `${label} · ${JSON.stringify(task.key.slice(0, 3))}`;
   }
 
-  function uniqueLabels(memberships, key, label) {
+  function uniqueLabels(memberships, key, label, fallback = '未关联') {
     const values = new Map();
     for (const membership of memberships) {
       const item = membership[key];
       if (item) values.set(JSON.stringify(key === 'project' ? [item.id] : item.key), label(item));
     }
-    return values.size ? [...values.values()].join('；') : '未关联';
+    return values.size ? [...values.values()].join('；') : fallback;
   }
 
   function addField(parent, name, value) {
@@ -72,11 +72,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const summary = node('summary', 'agent-summary');
     const matches = visibleMemberships(agent, filters);
     const memberships = filters.project || filters.run ? matches : (agent.memberships || []);
+    const model = agent.model && (agent.effort ? `${agent.model} (${agent.effort})` : agent.model);
+    const project = uniqueLabels(memberships, 'project', (item) => `${item.name} · ${item.id}`, agent.project || '未关联');
     const columns = [
       ['Agent', agent.name],
-      ['品牌', agent.brand],
+      ['品牌 / 模型', model ? `${agent.brand} · ${model}` : agent.brand],
       ['角色', agent.role || '未提供'],
-      ['Project', uniqueLabels(memberships, 'project', (project) => `${project.name} · ${project.id}`)],
+      ['Project / 分支', agent.branch ? `${project} · ${agent.branch}` : project],
       ['Run', uniqueLabels(memberships, 'run', runLabel)],
       ['Task', uniqueLabels(memberships, 'task', (task) => taskLabel(task, !filters.run))],
       ['登记目录', agent.worktree_path || '未知'],
@@ -85,6 +87,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const cell = node('span', 'agent-cell');
       cell.append(node('small', '', label), node('span', '', value));
       if (label === 'Agent') cell.append(node('em', 'scope', `${agent.key[0]} / ${agent.key[1]}`));
+      if (label === '角色' && agent.binding_state) cell.append(node('em', 'scope', `绑定状态 · ${agent.binding_state}`));
       summary.append(cell);
     }
     details.append(summary);
@@ -94,13 +97,16 @@ document.addEventListener('DOMContentLoaded', () => {
     addField(identity, '完整 AO 身份', JSON.stringify(agent.key));
     addField(identity, '宿主归属', agent.host_status === 'local' ? '本机' : '主机未知');
     addField(identity, '品牌', agent.brand);
+    addField(identity, '模型', agent.model);
+    addField(identity, 'Effort', agent.effort);
+    addField(identity, 'Orca 项目', agent.project);
+    addField(identity, 'Workspace', agent.workspace);
+    addField(identity, '分支', agent.branch);
+    addField(identity, '绑定状态', agent.binding_state);
     addField(identity, '角色', agent.role);
     addField(identity, '描述', agent.description);
     addField(identity, '来源观测时间', time(agent.observed_at));
     addField(identity, '登记工作目录', agent.worktree_path || '未知');
-    const sourceTask = agent.source_task || {};
-    addField(identity, 'AO 来源任务引用', sourceTask.ref || '无来源任务引用');
-    addField(identity, 'AO 来源任务标题', sourceTask.title || '无来源任务标题');
     body.append(identity);
 
     body.append(node('h4', '', '全部已登记执行关联'));
@@ -185,7 +191,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const classificationText = {
       ok: '执行关联文件本次读取成功。',
       error: '执行关联文件读取失败；名册仍可显示，当前没有有效执行关联。',
-      'not-configured': '未配置执行关联文件；Project、Run、Task 可能显示未关联。',
+      'not-configured': '未配置执行关联文件。',
     }[classification.status] || '执行关联状态未知。';
     $('classification').textContent = classification.error_code
       ? `${classificationText} 错误码：${classification.error_code}` : classificationText;

@@ -35,10 +35,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/launchpad/worktrees/atlas-planner",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Launchpad",
+      "workspace": "Demo Atlas Planner",
+      "branch": "demo/atlas-planner",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -80,10 +82,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/launchpad/worktrees/nova-builder",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Launchpad",
+      "workspace": "Demo Nova Builder",
+      "branch": "demo/nova-builder",
+      "model": "sonnet",
+      "effort": "medium",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -125,10 +129,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/launchpad/worktrees/sage-reviewer",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Launchpad",
+      "workspace": "Demo Sage Reviewer",
+      "branch": "demo/sage-reviewer",
+      "model": "gemini-3-pro",
+      "effort": "low",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -170,10 +176,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/launchpad/worktrees/pulse-tester",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Launchpad",
+      "workspace": "Demo Pulse Tester",
+      "branch": "demo/pulse-tester",
+      "model": "composer-2",
+      "effort": "high",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -215,10 +223,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/docs-engine/worktrees/maple-writer",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Docs Engine",
+      "workspace": "Demo Maple Writer",
+      "branch": "demo/maple-writer",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "binding_state": "stale",
       "memberships": [
         {
           "project": {
@@ -260,10 +270,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/docs-engine/worktrees/cedar-editor",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Docs Engine",
+      "workspace": "Demo Cedar Editor",
+      "branch": "demo/cedar-editor",
+      "model": "sonnet",
+      "effort": "low",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -305,10 +317,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/docs-engine/worktrees/birch-checker",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Docs Engine",
+      "workspace": "Demo Birch Checker",
+      "branch": "demo/birch-checker",
+      "model": "gemini-3-pro",
+      "effort": "high",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -350,10 +364,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/docs-engine/worktrees/willow-reviewer",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Docs Engine",
+      "workspace": "Demo Willow Reviewer",
+      "branch": "demo/willow-reviewer",
+      "model": "composer-2",
+      "effort": "medium",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -395,10 +411,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/eval-lab/worktrees/orbit-planner",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Eval Lab",
+      "workspace": "Demo Orbit Planner",
+      "branch": "demo/orbit-planner",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -440,10 +458,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/eval-lab/worktrees/comet-runner",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Eval Lab",
+      "workspace": "Demo Comet Runner",
+      "branch": "demo/comet-runner",
+      "model": "sonnet",
+      "effort": "high",
+      "binding_state": "stale",
       "memberships": [
         {
           "project": {
@@ -485,10 +505,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/eval-lab/worktrees/lumen-critic",
       "host_status": "local",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Eval Lab",
+      "workspace": "Demo Lumen Critic",
+      "branch": "demo/lumen-critic",
+      "model": "gemini-3-pro",
+      "effort": "medium",
+      "binding_state": "live",
       "memberships": [
         {
           "project": {
@@ -530,10 +552,12 @@
       "observed_at": "2026-10-05T00:00:00Z",
       "worktree_path": "/synthetic/eval-lab/worktrees/echo-observer",
       "host_status": "unknown",
-      "source_task": {
-        "ref": null,
-        "title": null
-      },
+      "project": "Eval Lab",
+      "workspace": "Demo Echo Observer",
+      "branch": "demo/echo-observer",
+      "model": "composer-2",
+      "effort": "low",
+      "binding_state": "unavailable",
       "memberships": [
         {
           "project": {

@@ -52,7 +52,7 @@
     <section class="panel filter-panel" aria-labelledby="filter-heading">
       <div class="section-heading"><div><p class="eyebrow">EXPLORE</p><h2 id="filter-heading">筛选名册</h2></div></div>
       <div class="view-switch" role="group" aria-label="名册视图"><button type="button" data-view="list" aria-pressed="true">列表</button><button type="button" data-view="graph" aria-pressed="false">关系图</button></div>
-      <label class="search-label" for="agent-search">搜索名称、品牌、角色或注册域<input id="agent-search" type="search" placeholder="字面搜索，不区分大小写"></label>
+      <label class="search-label" for="agent-search">搜索名称、品牌、角色、模型、项目、分支或注册域<input id="agent-search" type="search" placeholder="字面搜索，不区分大小写"></label>
       <div class="filters">
         <label for="project-filter">Project<select id="project-filter"><option value="">全部 Project</option></select></label>
         <label for="run-filter">Run<select id="run-filter"><option value="">全部 Run</option></select></label>
@@ -67,12 +67,12 @@
       <div id="list-view">
       <section class="directory-section" aria-labelledby="local-heading">
         <div class="section-heading"><div><p class="eyebrow">LOCAL</p><h2 id="local-heading">本机 Agent <span id="local-count" class="count">0</span></h2></div></div>
-        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌</span><span>角色</span><span>Project</span><span>Run</span><span>Task</span><span>登记目录</span></div>
+        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌 / 模型</span><span>角色 / 绑定状态</span><span>Project / 分支</span><span>Run</span><span>Task</span><span>登记目录</span></div>
         <div id="local-list" class="agent-list"><p class="empty">正在读取…</p></div>
       </section>
       <section class="directory-section" aria-labelledby="unknown-heading">
         <div class="section-heading"><div><p class="eyebrow">UNKNOWN HOST</p><h2 id="unknown-heading">主机未知 <span id="unknown-count" class="count">0</span></h2></div></div>
-        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌</span><span>角色</span><span>Project</span><span>Run</span><span>Task</span><span>登记目录</span></div>
+        <div class="list-heading" aria-hidden="true"><span>Agent</span><span>品牌 / 模型</span><span>角色 / 绑定状态</span><span>Project / 分支</span><span>Run</span><span>Task</span><span>登记目录</span></div>
         <div id="unknown-list" class="agent-list"><p class="empty">正在读取…</p></div>
       </section>
       </div>
@@ -95,7 +95,7 @@
         <div class="graph-layout"><div id="graph-container"></div><aside id="graph-details" aria-label="关系图详情">选择 Agent 查看详情。登记信息不表示在线。</aside></div>
       </section>
     </main>
-    <footer>只读名册 · Task 关联仅来自显式分类文件；AO 来源任务引用不自动构成 Run 节点。</footer>
+    <footer>只读名册 · Project、Run、Task 归属来自显式分类文件。</footer>
   </div>
 </body>
 </html>
