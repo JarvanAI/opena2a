@@ -384,6 +384,31 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             PRIMARY KEY (kind, account)
         )""",
     ),
+    (
+        """CREATE TABLE usage_sessions (
+            session_id TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            model TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cache_write_tokens INTEGER NOT NULL,
+            duration_seconds REAL,
+            tokens_per_second REAL,
+            source TEXT NOT NULL,
+            synced_at TEXT NOT NULL,
+            revision_digest TEXT NOT NULL,
+            PRIMARY KEY (session_id, model)
+        )""",
+        'CREATE INDEX usage_sessions_activity ON usage_sessions(COALESCE(ended_at, started_at))',
+        """CREATE TABLE usage_cursor (
+            source TEXT PRIMARY KEY,
+            active_since TEXT NOT NULL,
+            synced_at TEXT NOT NULL
+        )""",
+    ),
 )
 
 

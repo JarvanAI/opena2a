@@ -91,6 +91,7 @@ def _await_output(process, timeout, stop, max_bytes):
 def run_command(
     argv: list[str], *, timeout: float = 30, stop=None, max_bytes: int | None = None,
     discard_stdout: bool = False, env=None, cwd=None, known_json_errors=(),
+    ok_exit_codes: tuple[int, ...] = (0,),
 ) -> str:
     """Run a CLI with DEVNULL stdin, bounded waiting, and fixed error codes."""
     if stop is not None and stop.is_set():
@@ -125,7 +126,7 @@ def run_command(
         raise CommandError('not_installed') from None
     except OSError:
         raise CommandError('os_error') from None
-    if process.returncode != 0:
+    if process.returncode not in ok_exit_codes:
         if known_json_errors:
             try:
                 code = json.loads(stdout).get('error', {}).get('code')
