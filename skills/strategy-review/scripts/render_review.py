@@ -27,6 +27,30 @@ def _ranked(choices):
     return ' / '.join(f'`{choice}`' for choice in choices) or '—'
 
 
+def _quota_lines(context):
+    lines = ['', '**额度预测与月度容量**', '']
+    for row in context['forecasts'][:5]:
+        reset = f" · 重置 {row['resets_at']}" if row['resets_at'] else ''
+        rate = f" · {row['rate_per_hour']:.1f} 点/小时" if row['rate_per_hour'] is not None else ''
+        exhausts = f" · 预计耗尽 {row['exhausts_at']}" if row['forecast_status'] == 'exhausts_before_reset' else ''
+        unused = f" · 重置时剩余 {row['unused_at_reset']:.1f}%" if row['unused_at_reset'] is not None else ''
+        lines.append(f"- `{row['agent']} @{row['account']} {row['pool']}/{row['period']}` "
+                     f"· 已用 {row['used_percent']:.1f}% · {row['forecast_status']}{reset}{rate}{exhausts}{unused}"
+                     f" · 可用重置信用 {row['valid_reset_credits']}")
+    for row in context['monthly_capacity'][:5]:
+        scope = f"@{row['account']} {row['pool']}/{row['period']}"
+        if row['estimated_tasks_per_window'] is None:
+            lines.append(f"- {row['month']} `{scope}` · 容量样本不足 · 最高已用 {row['max_used_percent']:.1f}%")
+            continue
+        effort = f"/{row['effort']}" if row['effort'] else ''
+        change = (f" · {row['capacity_change_percent']:+.1f}% ({row['drift']})"
+                  if row['capacity_change_percent'] is not None else '')
+        lines.append(f"- {row['month']} `{scope} {row['model']}{effort}` "
+                     f"· 约 {row['estimated_tasks_per_window']:.1f} 任务/窗口"
+                     f" · {row['sample_count']} 样本{change}")
+    return lines
+
+
 def render(snapshot, diff=None):
     current = {_route_key(row): row for row in snapshot['routes']}
     comparisons = {_route_key(row): row for row in diff['comparisons']} if diff else {}
@@ -79,6 +103,8 @@ def render(snapshot, diff=None):
             lines.append(f"- rootorc 的 `{row['agent']} {row['model']}` 缺少符合条件的备选账号配置。")
     if not coverage:
         lines.append('- 当前快照未记录 rootorc 接管覆盖。')
+    if context := snapshot.get('quota_context'):
+        lines.extend(_quota_lines(context))
     return '\n'.join(lines) + '\n'
 
 
