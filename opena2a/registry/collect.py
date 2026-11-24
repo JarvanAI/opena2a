@@ -474,7 +474,7 @@ class OrcaCollector:
         project = _text(repos[0].get('displayName')) if len(repos) == 1 else None
         project = project or _text(agent.get('repo'))
         if project is None and meta.get('worktree_path'):
-            project = Path(meta['worktree_path']).name
+            project = _text(Path(meta['worktree_path']).name)
         data = dict(
             meta, binding_diagnostics=diag, brand=brand, model=model, effort=effort, project=project,
             workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),

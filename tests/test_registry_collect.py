@@ -209,6 +209,11 @@ class CollectorTest(unittest.TestCase):
                     data = self.collector(topology).collect_terminal(terminal['handle'])
                     self.assertEqual(data['project'], expected)
 
+    def test_project_is_unknown_for_unlabeled_root_worktree(self):
+        terminal = live_terminal(worktreePath='/')
+        data = self.collector(Topology([terminal], repos=[])).collect_terminal(terminal['handle'])
+        self.assertIsNone(data['project'])
+
     def test_argv_for_five_brands_and_positional_boundaries(self):
         cases = (
             (('claude', '--model', 'claude-test', '--effort=high', '--', '--model', 'ignored'),

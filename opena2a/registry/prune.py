@@ -3,10 +3,10 @@
 from datetime import UTC, datetime
 import json
 
-from ..daemon.orca import _object
+from ..daemon.orca import _identifier, _object, _rows
 from ..runner import CommandError, run_command
 from .collect import OrcaCollector
-from .schema import RegistryError, required_text
+from .schema import UNSET, RegistryError, required_text
 from .store import AgentRegistry
 
 
@@ -81,14 +81,19 @@ def _paired_runtime_ids(collector):
     try:
         response = _object(json.loads(reader.run([reader.executable, 'environment', 'list', '--json'])))
         if response.get('ok') is not True:
-            return set()
-        environments = _object(response.get('result')).get('environments')
+            return None
+        environments = _rows(_object(response.get('result')).get('environments'))
     except (CommandError, ValueError, RecursionError):
-        return set()
-    if not isinstance(environments, list):
-        return set()
-    return {row['runtimeId'] for row in environments if isinstance(row, dict)
-            and row.get('id') != 'local' and isinstance(row.get('runtimeId'), str)}
+        return None
+    runtime_ids = set()
+    for row in environments:
+        if row.get('id') == 'local':
+            continue
+        runtime = row.get('runtimeId')
+        if not _identifier(runtime):
+            return None
+        runtime_ids.add(runtime)
+    return runtime_ids
 
 
 def prune_registry(database, scope, *, dead=False, stale_only=False, retired=False, prefixes=(),
@@ -113,7 +118,7 @@ def prune_registry(database, scope, *, dead=False, stale_only=False, retired=Fal
         live_handles, live_tabs = collector.terminal_census()
 
     check_old_runtimes = dead and include_old_runtimes
-    paired_runtime_ids = None
+    paired_runtime_ids = UNSET
     candidates, skipped, selected = [], [], {}
     for record, reason in matched:
         if not dead and reason is None:
@@ -134,9 +139,9 @@ def prune_registry(database, scope, *, dead=False, stale_only=False, retired=Fal
                 if not (check_old_runtimes and environment == 'local' and record.execution_host_id in ('local', None)):
                     skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
                     continue
-                if paired_runtime_ids is None:
+                if paired_runtime_ids is UNSET:
                     paired_runtime_ids = _paired_runtime_ids(collector)
-                if runtime in paired_runtime_ids:
+                if paired_runtime_ids is None or runtime in paired_runtime_ids:
                     skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
                     continue
                 reason = 'old_local_runtime'
