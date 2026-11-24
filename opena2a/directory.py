@@ -8,10 +8,6 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
-from .catalog.inventory import EFFORTS
-from .registry import AgentRegistry, AuthorityScope, RegistryError, default_database_path
-from .registry.schema import STATES, SURFACES
-
 SOURCE_TIMEOUT = 10
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 _PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort')
@@ -144,11 +140,15 @@ def _read_source(config, source, *, runner=None, private_binding=False):
 
 
 def native_registry_location(source):
+    from .registry import AuthorityScope, default_database_path
+
     scope = AuthorityScope(source['authority_id'], source['profile_id'])
     return scope, source['db'] if source['db'] is not None else default_database_path(scope)
 
 
 def _read_native_source(config, source, *, private_binding=False):
+    from .registry import AgentRegistry, RegistryError
+
     try:
         scope, db = native_registry_location(source)
         records = AgentRegistry(db, read_only=True).list_agents(scope)
@@ -163,11 +163,16 @@ def _read_native_source(config, source, *, private_binding=False):
 
 
 def _private_binding(binding):
+    from .registry.schema import SURFACES
+
     return {name: binding[name] for name in _PRIVATE_BINDING_FIELDS
             if _text(binding.get(name)) and (name != 'surface' or binding[name] in SURFACES)}
 
 
 def _project_source(data, source, current_host, *, native, private_binding=False):
+    from .catalog.inventory import EFFORTS
+    from .registry.schema import STATES
+
     if not isinstance(data, dict) or data.get('view') != 'current-diagnostic' or not isinstance(data.get('agents'), list):
         return None, 'source_invalid'
     agents = {}
