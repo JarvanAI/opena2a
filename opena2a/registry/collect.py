@@ -1,12 +1,15 @@
 """Collect private registry metadata from a fenced Orca runtime and local panes."""
 
+import json
 import os
 from pathlib import Path
+import re
 import sys
+import tomllib
 
 from ..catalog.inventory import EFFORTS, valid_model_id
 from ..daemon.orca import RegistryConfig, RuntimeReader
-from ..ops.agy_switch_host import _claims_pane, _parent_chain, process_chain, read_process, session_leaders
+from ..ops.agy_switch_host import _claims_pane, _parent_chain, default_home, process_chain, read_process, session_leaders
 from ..runner import CommandError, run_command
 from .schema import (
     BOOL_DIAGNOSTICS, LIFTED, TERMINAL_ID, RegistryError, binding_fields, complete_binding,
@@ -37,10 +40,38 @@ _EMPTY_PROCESS = (None, None, None)
 _PROC = Path('/proc')
 _ENV_LIMIT = 64 * 1024
 _PANE_MARKERS = (b'ORCA_TERMINAL_HANDLE', b'ORCA_PANE_KEY', b'ORCA_AGENT_PANE')
+_MODEL_HEADER = re.compile(r'^\[([^\[\]()\r\n]+) \(([A-Za-z]+)\)\]')
 
 
 def _text(value):
     return value if isinstance(value, str) and value.strip() and '\0' not in value else None
+
+
+def _title_metadata(*titles):
+    for title in titles:
+        match = _MODEL_HEADER.match(_text(title) or '')
+        if match:
+            model = '-'.join(match[1].lower().split())
+            effort = match[2].lower()
+            if valid_model_id(model) and effort in EFFORTS:
+                return model, effort
+    return None, None
+
+
+def _config_metadata(brand):
+    try:
+        if brand == 'codex':
+            with (default_home() / '.codex' / 'config.toml').open('rb') as handle:
+                config = tomllib.load(handle)
+        else:
+            config = json.loads((default_home() / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+    except (ImportError, KeyError, OSError, ValueError, RecursionError):
+        return None, None
+    if not isinstance(config, dict):
+        return None, None
+    model = config.get('model')
+    effort = config.get('model_reasoning_effort') if brand == 'codex' else None
+    return model if valid_model_id(model) else None, effort if effort in EFFORTS else None
 
 
 def parse_agent_argv(argv):
@@ -406,7 +437,8 @@ class OrcaCollector:
         title = _tab_titles(layouts).get(diag['tabId'])
         session = _text(agent.get('orcaSessionId'))
         model = effort = None
-        if self.environment == 'local' and meta['execution_host_id'] == 'local' and sys.platform.startswith('linux'):
+        local = self.environment == 'local' and meta['execution_host_id'] == 'local'
+        if local and sys.platform.startswith('linux'):
             pid = shown.get('ptyPid')
             leader = None
             if type(pid) is not int or pid <= 0 or pid != listed.get('ptyPid'):
@@ -423,9 +455,28 @@ class OrcaCollector:
                     raise RegistryError('orca_terminal_changed')
                 if process_brand and process_brand != brand:
                     brand, brand_source = process_brand, 'cmdline'
+        model_source = 'cmdline' if model is not None else 'none'
+        effort_source = 'cmdline' if effort is not None else 'none'
+        if brand == 'antigravity' and model is None:
+            model, title_effort = _title_metadata(agent.get('title'), shown.get('title'))
+            if model is not None:
+                model_source = 'orca_title'
+                if effort is None:
+                    effort, effort_source = title_effort, 'orca_title'
+        if local and (brand == 'codex' and (model is None or effort is None)
+                      or brand == 'claude' and model is None):
+            config_model, config_effort = _config_metadata(brand)
+            if model is None and config_model is not None:
+                model, model_source = config_model, 'config'
+            if effort is None and config_effort is not None:
+                effort, effort_source = config_effort, 'config'
+
+        project = _text(repos[0].get('displayName')) if len(repos) == 1 else None
+        project = project or _text(agent.get('repo'))
+        if project is None and meta.get('worktree_path'):
+            project = Path(meta['worktree_path']).name
         data = dict(
-            meta, binding_diagnostics=diag, brand=brand, model=model, effort=effort,
-            project=_text(repos[0].get('displayName')) if len(repos) == 1 else _text(agent.get('repo')),
+            meta, binding_diagnostics=diag, brand=brand, model=model, effort=effort, project=project,
             workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),
             branch=_text(shown.get('branch')) or _text(workspace.get('branch')),
             tab_title=title if title is not None else _text(shown.get('title')),
@@ -434,7 +485,6 @@ class OrcaCollector:
         if include_sources:
             diag['staleReason'] = None
             sources = {key: 'orca' if value is not None else 'none' for key, value in data.items()}
-            sources.update(brand=brand_source, model='cmdline' if model else 'none',
-                           effort='cmdline' if effort else 'none')
+            sources.update(brand=brand_source, model=model_source, effort=effort_source)
             data.update(communication_ready=bool(agents), collected_sources=sources)
         return data

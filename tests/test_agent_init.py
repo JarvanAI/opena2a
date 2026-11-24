@@ -40,6 +40,7 @@ class AgentInitTest(unittest.TestCase):
                                      OPENA2A_CONFIG_DIR=folder))
         self.enterContext(patch('opena2a.daemon.orca.resolve_orca', return_value='fixture-orca'))
         self.enterContext(patch('opena2a.daemon.orca.RuntimeReader.run', side_effect=self.topology))
+        self.enterContext(patch('opena2a.registry.collect.default_home', return_value=Path(folder)))
         self.metadata = self.enterContext(patch('opena2a.registry.collect.read_pane_metadata',
                                                return_value=('codex', 'codex-test', 'high')))
 

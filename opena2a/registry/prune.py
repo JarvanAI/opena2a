@@ -1,8 +1,10 @@
 """Preview and apply scoped deletion of native registry records."""
 
 from datetime import UTC, datetime
+import json
 
-from ..runner import run_command
+from ..daemon.orca import _object
+from ..runner import CommandError, run_command
 from .collect import OrcaCollector
 from .schema import RegistryError, required_text
 from .store import AgentRegistry
@@ -73,8 +75,25 @@ def _static_reason(record, *, stale_only, retired, prefix_only):
     return None
 
 
+def _paired_runtime_ids(collector):
+    # The saved environment inventory is local CLI configuration, outside the runtime fence.
+    reader = collector.reader
+    try:
+        response = _object(json.loads(reader.run([reader.executable, 'environment', 'list', '--json'])))
+        if response.get('ok') is not True:
+            return set()
+        environments = _object(response.get('result')).get('environments')
+    except (CommandError, ValueError, RecursionError):
+        return set()
+    if not isinstance(environments, list):
+        return set()
+    return {row['runtimeId'] for row in environments if isinstance(row, dict)
+            and row.get('id') != 'local' and isinstance(row.get('runtimeId'), str)}
+
+
 def prune_registry(database, scope, *, dead=False, stale_only=False, retired=False, prefixes=(),
-                   environment='local', apply=False, force=False, runner=run_command, runtime_id=None):
+                   include_old_runtimes=False, environment='local', apply=False, force=False,
+                   runner=run_command, runtime_id=None):
     prefixes = tuple(required_text(prefix, 'prefix') for prefix in prefixes)
     if not (dead or stale_only or retired or prefixes):
         raise RegistryError('prune_selector_required')
@@ -93,6 +112,8 @@ def prune_registry(database, scope, *, dead=False, stale_only=False, retired=Fal
         collector = OrcaCollector(environment, runner=runner, runtime_id=runtime_id)
         live_handles, live_tabs = collector.terminal_census()
 
+    check_old_runtimes = dead and include_old_runtimes
+    paired_runtime_ids = None
     candidates, skipped, selected = [], [], {}
     for record, reason in matched:
         if not dead and reason is None:
@@ -106,12 +127,21 @@ def prune_registry(database, scope, *, dead=False, stale_only=False, retired=Fal
         if dead and not terminal and reason is None:
             skipped.append({'agentName': name, 'reason': 'non_terminal_surface'})
             continue
-        if collector is not None and terminal and reason != 'retired':
-            if diag.get('runtimeId') not in (None, collector.runtime_id):
-                skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
-                continue
+        runtime = diag.get('runtimeId')
+        runtime_mismatch = collector is not None and runtime not in (None, collector.runtime_id)
+        if collector is not None and terminal and (reason != 'retired' or check_old_runtimes and runtime_mismatch):
+            if runtime_mismatch:
+                if not (check_old_runtimes and environment == 'local' and record.execution_host_id in ('local', None)):
+                    skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
+                    continue
+                if paired_runtime_ids is None:
+                    paired_runtime_ids = _paired_runtime_ids(collector)
+                if runtime in paired_runtime_ids:
+                    skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
+                    continue
+                reason = 'old_local_runtime'
             live = diag.get('terminalHandle') in live_handles or diag.get('tabId') in live_tabs
-            if live and not force:
+            if live and (runtime_mismatch or not force):
                 protection = 'live_rootorc_protected' if record.role == 'rootorc' else 'live_terminal_protected'
                 skipped.append({'agentName': name, 'reason': protection})
                 continue
