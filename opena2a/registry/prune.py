@@ -44,12 +44,15 @@ def remove_agent(database, scope, name, *, environment='local', apply=False, for
 
     if record.role == 'rootorc' and not force:
         diag = record.binding_diagnostics
+        if diag.get('surface') != 'terminal':
+            raise RegistryError('live_rootorc_remove_requires_force')
         try:
             collector = OrcaCollector(environment, runner=runner, runtime_id=runtime_id)
-            handles, _ = collector.terminal_census()
+            handles, tabs = collector.terminal_census()
         except RegistryError:
             raise RegistryError('live_rootorc_remove_requires_force') from None
-        if diag.get('runtimeId') not in (None, collector.runtime_id) or diag.get('terminalHandle') in handles:
+        if (diag.get('runtimeId') not in (None, collector.runtime_id)
+                or diag.get('terminalHandle') in handles or diag.get('tabId') in tabs):
             raise RegistryError('live_rootorc_remove_requires_force')
 
     if apply:
@@ -97,15 +100,18 @@ def prune_registry(database, scope, *, dead=False, stale_only=False, retired=Fal
         diag = record.binding_diagnostics
         name = record.agent_name
         terminal = diag['surface'] == 'terminal'
-        if dead and not terminal:
+        if not terminal and record.role == 'rootorc' and not force:
+            skipped.append({'agentName': name, 'reason': 'live_rootorc_protected'})
+            continue
+        if dead and not terminal and reason is None:
             skipped.append({'agentName': name, 'reason': 'non_terminal_surface'})
             continue
-        if collector is not None and terminal and (dead or reason != 'retired'):
+        if collector is not None and terminal and reason != 'retired':
             if diag.get('runtimeId') not in (None, collector.runtime_id):
                 skipped.append({'agentName': name, 'reason': 'recorded_runtime_mismatch'})
                 continue
             live = diag.get('terminalHandle') in live_handles or diag.get('tabId') in live_tabs
-            if live and not (force or reason == 'retired'):
+            if live and not force:
                 protection = 'live_rootorc_protected' if record.role == 'rootorc' else 'live_terminal_protected'
                 skipped.append({'agentName': name, 'reason': protection})
                 continue

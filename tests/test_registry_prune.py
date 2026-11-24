@@ -101,6 +101,29 @@ class RegistryPruneTest(unittest.TestCase):
         self.assertEqual(report['removed'], [root.agent_name])
         self.assertEqual(forced.calls, [])
 
+    def test_remove_protects_rootorc_when_a_new_handle_is_live_in_the_recorded_tab(self):
+        terminal = live_terminal()
+        root = self.record('root-agent', role='rootorc', terminal=terminal, state='stale')
+        replacement = dict(terminal, handle='term_replacement', incarnationId='inc-replacement')
+        topology = Topology([replacement])
+
+        with self.assertRaisesRegex(RegistryError, '^live_rootorc_remove_requires_force$'):
+            prune.remove_agent(self.db, self.scope, root.agent_name, apply=True, runner=topology)
+        self.assertEqual(self.store.get_agent(self.scope, root.agent_name), root)
+        self.assertEqual(self.backups(), [])
+
+    def test_remove_requires_force_for_chat_rootorc_without_querying_orca(self):
+        root = self.record('chat-root', role='rootorc', surface='chat', state='stale')
+        topology = Topology()
+        with self.assertRaisesRegex(RegistryError, '^live_rootorc_remove_requires_force$'):
+            prune.remove_agent(self.db, self.scope, root.agent_name, apply=True, runner=topology)
+        self.assertEqual(self.store.get_agent(self.scope, root.agent_name), root)
+        self.assertEqual(self.backups(), [])
+
+        forced = prune.remove_agent(self.db, self.scope, root.agent_name, apply=True, force=True, runner=topology)
+        self.assertEqual(forced['removed'], [root.agent_name])
+        self.assertEqual(topology.calls, [])
+
     def test_store_removes_sorted_existing_rows_in_one_transaction(self):
         self.record('agent-z')
         self.record('agent-a')
@@ -171,6 +194,30 @@ class RegistryPruneTest(unittest.TestCase):
                 self.assertEqual([row['agentName'] for row in report['candidates']], expected)
         with self.assertRaisesRegex(RegistryError, '^prune_selector_required$'):
             prune.prune_registry(self.db, self.scope)
+
+    def test_dead_preserves_retired_matches_from_chat_and_other_runtimes(self):
+        self.record('chat-retired', role='retired', surface='chat')
+        self.record('foreign-retired', role='retired', runtime_id='runtime-foreign')
+        self.record('foreign-worker', runtime_id='runtime-foreign')
+        self.record('dead-worker')
+
+        report = prune.prune_registry(self.db, self.scope, dead=True, retired=True, apply=True, runner=Topology())
+
+        self.assertEqual(report['removed'], ['chat-retired', 'dead-worker', 'foreign-retired'])
+        self.assertEqual(report['skipped'], [{'agentName': 'foreign-worker', 'reason': 'recorded_runtime_mismatch'}])
+        self.assertIsNotNone(self.store.get_agent(self.scope, 'foreign-worker'))
+
+    def test_dead_preserves_stale_chat_matches_and_protects_chat_rootorc(self):
+        self.record('chat-worker', surface='chat', state='stale')
+        root = self.record('chat-root', role='rootorc', surface='chat', state='stale')
+        for dead in (False, True):
+            with self.subTest(dead=dead):
+                report = prune.prune_registry(self.db, self.scope, dead=dead, stale_only=True, runner=Topology())
+                self.assertEqual([row['agentName'] for row in report['candidates']], ['chat-worker'])
+                self.assertEqual(report['skipped'], [{'agentName': root.agent_name, 'reason': 'live_rootorc_protected'}])
+
+        forced = prune.prune_registry(self.db, self.scope, dead=True, stale_only=True, force=True, runner=Topology())
+        self.assertEqual([row['agentName'] for row in forced['candidates']], ['chat-root', 'chat-worker'])
 
     def test_live_protection_force_and_explicit_retired_exception(self):
         handles = [live_terminal(f'term_{name}', tabId=f'tab-{name}', writable=False)
