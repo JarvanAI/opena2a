@@ -12,6 +12,7 @@ from .registry import (
     SCHEMA_VERSION, AgentRegistry, AuthorityScope, RegistryError, default_database_path,
     migrate_from_v1, observation_from_mapping,
 )
+from .registry.rebind import rebind_registry
 from .registry.recovery import audit_registry, recover_registry, refresh_registry
 from .registry.schema import STATES, normalize_brand, required_text
 
@@ -51,6 +52,7 @@ def _parser():
         ('refresh', 'update metadata on matching live terminals'),
         ('audit', 'compare bindings with live Orca topology'),
         ('recover', 'preview or apply binding repairs'),
+        ('rebind', 'refresh same-tab handles after an Orca restart'),
     ):
         topology = commands.add_parser(name, parents=[scoped], help=help_text)
         topology.add_argument('--environment', help='Orca runtime selector')
@@ -105,7 +107,7 @@ def _configured_sources():
 def _settings(args):
     authority, profile = getattr(args, 'authority', None), getattr(args, 'profile', None)
     override = (args.to if args.command == 'migrate' else None) or getattr(args, 'db', None)
-    topology = args.command in ('refresh', 'audit', 'recover', 'init', 'send')
+    topology = args.command in ('refresh', 'audit', 'recover', 'rebind', 'init', 'send')
     if authority is not None and profile is not None and override and not topology:
         return AuthorityScope(authority, profile), override, None, None
     daemon, sources = _configured_sources()
@@ -183,6 +185,9 @@ def _dispatch(args):
     store = AgentRegistry(database, read_only=True)
     if command == 'audit':
         return audit_registry(store, scope, environment, agent_name=args.agent_name, runtime_id=runtime_id)
+    if command == 'rebind':
+        # Rebinding discovers the replacement runtime for the configured environment.
+        return rebind_registry(store, scope, environment, apply=args.apply, agent_name=args.agent_name)
     if command == 'doctor':
         return store.doctor(scope)
     if command == 'resolve':
