@@ -194,6 +194,7 @@ class RuntimeReader:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
             errors = {
                 ('orchestration', 'send'): ORCA_MAIL_REJECTIONS,
+                ('agent', 'show'): ('agent_unknown',),
                 ('terminal', 'show'): ORCA_MAIL_TARGET_REJECTIONS,
                 ('terminal', 'send'): ('agent_prompt_blocked',),
             }.get(tuple(argv[1:3]), ())

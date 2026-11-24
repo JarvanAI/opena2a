@@ -110,6 +110,10 @@ class AgentInitTest(unittest.TestCase):
         self.invoke('example-agent', '--effort', 'maybe', code='invalid_effort')
         with patch.dict('os.environ', ORCA_TERMINAL_HANDLE=''):
             self.invoke(code='current_terminal_missing')
+        for terminal in ('  ', 'term_old\0'):
+            with self.subTest(terminal=terminal):
+                self.invoke('example-agent', '--terminal', terminal, code='invalid_terminal')
+        self.assertFalse(self.topology.calls)
         self.assertFalse(self.db.exists())
 
     def test_rebind_requires_flag_and_advances_generation(self):

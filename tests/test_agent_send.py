@@ -1,8 +1,9 @@
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,7 @@ class MailTopology:
     def __init__(self):
         self.terminal = live_terminal(TARGET, 'inc-target')
         self.terminal_error = None
+        self.chat_error = None
         self.agents = [dict(kind='terminal', worktreeId='tree-a', paneKey='tab-a:leaf-term_target')]
         self.runs = {}
         self.pages = [[]]
@@ -55,6 +57,8 @@ class MailTopology:
         elif op == ('agent', 'list'):
             result = {'agents': self.agents, 'truncated': False}
         elif op == ('agent', 'show'):
+            if self.chat_error:
+                raise self.chat_error
             result = {'orcaSessionId': args[2], 'kind': 'chat',
                       'places': [{'orcaSessionId': args[2], 'kind': 'chat'}]}
         elif op == ('orchestration', 'run-current'):
@@ -119,10 +123,11 @@ class AgentSendTest(unittest.TestCase):
         self.assertEqual(result.get('code'), code)
         return result
 
-    def worker(self, state='ready', *, status='dispatched', outcome=None, run='run_worker'):
-        return dict(dispatchId='ctx_fixture', runId=run, workerState=state, dispatchStatus=status,
+    def worker(self, state='ready', *, status='dispatched', outcome=None, run='run_worker',
+               dispatch='ctx_fixture'):
+        return dict(dispatchId=dispatch, runId=run, workerState=state, dispatchStatus=status,
                     agentTerminalHandle=TARGET, terminalState='retained',
-                    resource={'ownerDispatchId': 'ctx_fixture',
+                    resource={'ownerDispatchId': dispatch,
                               'endpointIncarnation': 'tree-a@@pty-test:inc-target'},
                     projection={'outcome': outcome})
 
@@ -163,6 +168,20 @@ class AgentSendTest(unittest.TestCase):
                              ('second-agent', 'registry_binding_stale')):
             self.invoke(target=target, code=code)
         self.assertFalse(self.topology.sends)
+
+    def test_sender_lookup_ignores_stale_record_without_runtime_id(self):
+        self.observe()
+        stale = self.observe('stale-sender', handle=SENDER, state='stale')
+        legacy_diagnostics = dict(stale.binding_diagnostics)
+        del legacy_diagnostics['runtimeId']
+        # Migrated stale records can retain a terminal handle without a runtime ID.
+        with closing(sqlite3.connect(self.db)) as connection, connection:
+            connection.execute('UPDATE agent_registry_records SET binding_diagnostics_json = ? WHERE agent_name = ?',
+                               (json.dumps(legacy_diagnostics), stale.agent_name))
+        self.observe('current-sender', handle=SENDER)
+        self.invoke()
+        send = self.topology.sends[-1]
+        self.assertEqual(json.loads(send[send.index('--payload') + 1])['from_agent'], 'current-sender')
 
     def test_missing_sender_self_send_and_terminal_drift_fail_closed(self):
         self.observe()
@@ -211,10 +230,31 @@ class AgentSendTest(unittest.TestCase):
         send = self.topology.sends[-1]
         self.assertEqual(send[send.index('--to') + 1], 'dispatch:ctx_fixture')
 
+    def test_reused_terminal_prefers_active_custody_over_earlier_settled_row(self):
+        self.observe()
+        self.topology.runs[SENDER] = {'id': 'run_a', 'coordinator_handle': SENDER}
+        self.topology.pages = [[self.worker('succeeded', status='completed', run='run_a', dispatch='ctx_a')],
+                               [self.worker(run='run_b', dispatch='ctx_b')]]
+        for flags in ((), ('--follow-up',)):
+            with self.subTest(flags=flags):
+                receipt = self.invoke(*flags)
+                self.assertEqual((receipt['mailbox'], receipt['target_run_id']), (TARGET, 'run_b'))
+
+    def test_multiple_dispatches_prefer_callers_run_within_the_selected_state(self):
+        self.observe()
+        self.topology.runs[SENDER] = {'id': 'run_b', 'coordinator_handle': SENDER}
+        for state, flags in (('ready', ()), ('succeeded', ('--follow-up',))):
+            with self.subTest(state=state):
+                self.topology.pages = [[self.worker(state, run='run_a', dispatch='ctx_a'),
+                                        self.worker(state, run='run_b', dispatch='ctx_b')]]
+                receipt = self.invoke(*flags)
+                self.assertEqual((receipt['mailbox'], receipt['target_run_id']), ('dispatch:ctx_b', 'run_b'))
+
     def test_settled_worker_requires_explicit_follow_up(self):
         self.observe()
         for state, status, outcome in (('succeeded', 'completed', None), ('failed', 'failed', None),
-                                        ('stopped', 'failed', None), ('ready', 'dispatched', 'succeeded'),
+                                        ('stopped', 'failed', None), ('abandoned', 'dispatched', None),
+                                        ('ready', 'dispatched', 'succeeded'),
                                         ('ready', 'dispatched', 'failed')):
             with self.subTest(state=state, outcome=outcome):
                 self.topology.pages = [[self.worker(state, status=status, outcome=outcome)]]
@@ -245,6 +285,12 @@ class AgentSendTest(unittest.TestCase):
         self.assertIn(['agent', 'show', 'chat_fixture', '--environment', 'local', '--json'], self.topology.calls)
         self.assertEqual(receipt['mailbox_kind'], 'chat')
         self.assertEqual(receipt['wake_mode'], 'orca_auto_wake')
+
+    def test_missing_chat_is_binding_drift(self):
+        self.observe(chat='chat_fixture')
+        self.topology.chat_error = CommandError('agent_unknown')
+        self.invoke(code='chat_binding_drift')
+        self.assertFalse(self.topology.sends)
 
     def test_paired_mail_uses_on_and_omits_payload(self):
         self.observe(runtime='runtime-remote')

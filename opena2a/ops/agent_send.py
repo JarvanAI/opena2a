@@ -13,7 +13,7 @@ from ..runner import ORCA_MAIL_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandE
 
 MESSAGE_TYPES = ('status', 'question', 'handoff', 'merge_ready', 'dispatch', 'escalation', 'decision_gate')
 PRIORITIES = ('normal', 'high', 'urgent')
-_SETTLED = {'succeeded', 'failed', 'stopped'}
+_SETTLED = {'succeeded', 'failed', 'stopped', 'abandoned'}
 
 
 class SendError(RegistryError):
@@ -117,6 +117,7 @@ def _terminal_mailbox(reader, handle, sender, follow_up):
     workers = _paged_workers(reader, None, codes)
     if 'orca_worker_incomplete' in codes:
         raise CommandError('orca_worker_incomplete')
+    active, settled_rows = [], []
     for worker in workers:
         if worker.get('agentTerminalHandle') != handle:
             continue
@@ -130,18 +131,29 @@ def _terminal_mailbox(reader, handle, sender, follow_up):
         settled = (worker.get('workerState') in _SETTLED
                    or worker.get('dispatchStatus') in ('completed', 'failed', 'stopped')
                    or (worker.get('projection') or {}).get('outcome') in _SETTLED)
-        if settled and not follow_up:
-            raise RegistryError('target_worker_settled')
-        if settled or _run(reader, sender) == run_id:
-            return f'dispatch:{dispatch_id}', 'dispatch', run_id
-        return handle, 'terminal', run_id
-    return handle, 'terminal', None
+        (settled_rows if settled else active).append((dispatch_id, run_id))
+
+    candidates = active or settled_rows
+    if not candidates:
+        return handle, 'terminal', None
+    if not active and not follow_up:
+        raise RegistryError('target_worker_settled')
+    sender_run = _run(reader, sender) if active or len(candidates) > 1 else None
+    dispatch_id, run_id = next((row for row in candidates if row[1] == sender_run), candidates[0])
+    if not active or sender_run == run_id:
+        return f'dispatch:{dispatch_id}', 'dispatch', run_id
+    return handle, 'terminal', run_id
 
 
 def _mailbox(reader, record, sender, *, server, follow_up):
     if record.binding_diagnostics['surface'] == 'chat':
         session = record.orca_session_id.removeprefix('orca_session_id:')
-        shown = reader.query('agent', 'show', session)
+        try:
+            shown = reader.query('agent', 'show', session)
+        except CommandError as error:
+            if error.code == 'agent_unknown':
+                raise RegistryError('chat_binding_drift') from None
+            raise
         if (shown.get('orcaSessionId') != session or shown.get('kind') != 'chat'
                 or not _rows(shown.get('places'))):
             raise RegistryError('chat_binding_drift')
@@ -156,8 +168,8 @@ def _mailbox(reader, record, sender, *, server, follow_up):
 
 def _sender_name(store, scope, sender, runtime_id):
     names = [row.agent_name for row in store.find_by_terminal(scope, sender)
-             if row.binding_diagnostics['runtimeId'] == runtime_id
-             and row.binding_diagnostics['bindingState'] == 'live']
+             if row.binding_diagnostics.get('bindingState') == 'live'
+             and row.binding_diagnostics.get('runtimeId') == runtime_id]
     return names[0] if len(names) == 1 else None
 
 

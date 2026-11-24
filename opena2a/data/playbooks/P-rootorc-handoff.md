@@ -251,7 +251,7 @@ For `registry_unverified`, use the JSON `reason` to identify the failed check.
 | `directory_source_error` | Check that each configured Registry scope can be read. |
 | `bindings_error` | Check the configured bindings path and its version 1 schema. |
 | `record_missing` | Register the live rootorc terminal in its configured scope. |
-| `multiple_records` | Resolve competing non-retired bindings through `orca-a2a-comm` recovery. |
+| `multiple_records` | Resolve competing non-retired bindings with `opena2a registry recover`. |
 | `binding_mismatch` | Compare the Registry incarnation and worktree with the current terminal. |
 | `host_not_local` | Verify the source's host mapping or local-only configuration. |
 | `unresolved_assignments` | Resolve assignments whose canonical agent is absent from the directory. |

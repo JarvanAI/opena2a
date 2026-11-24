@@ -6,7 +6,7 @@ import os
 from ..catalog.inventory import EFFORTS
 from ..registry import AgentObservation, AgentRegistry, AliasObservation, RegistryError
 from ..registry.collect import OrcaCollector
-from ..registry.schema import agent_name, normalize_brand
+from ..registry.schema import agent_name, normalize_brand, required_text
 from ..router.launch import valid_model_id
 from ..runner import CommandError
 
@@ -17,6 +17,7 @@ def init_agent(database, scope, name, *, terminal=None, role=None, description=N
     terminal = terminal if terminal is not None else os.environ.get('ORCA_TERMINAL_HANDLE')
     if not terminal:
         raise RegistryError('current_terminal_missing')
+    required_text(terminal, 'terminal')
     agent_name(name)
     if brand is not None:
         brand = normalize_brand(brand)
