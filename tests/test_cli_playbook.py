@@ -11,6 +11,20 @@ from opena2a.ops.playbooks import load_playbooks
 
 
 class PackagedPlaybookTests(unittest.TestCase):
+    def test_strategy_checklist_is_listed_and_readable(self):
+        def cli(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(['playbook', *args, '--json']), 0)
+            return json.loads(out.getvalue())
+
+        book_id = 'P-strategy-rule-checklist'
+        self.assertIn(book_id, {row['id'] for row in cli('list')['playbooks']})
+        body = cli('show', book_id)['body']
+        for evidence in ('confirm_with_human', 'tier', 'plan exclusions', 'strategy check',
+                         'dispatch_recorded', 'strategy diff', '--mark-reviewed'):
+            self.assertIn(evidence, body)
+
     def test_agyw_launch_supports_agy_through_1_5_14(self):
         playbook = load_playbooks()['P-agyw-launch']
         installed = {'agyw': '0.3.0', 'agy': '1.5.14', 'orca': '1.4.263'}

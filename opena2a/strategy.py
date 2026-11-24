@@ -195,6 +195,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
     return {
         'version': _SNAPSHOT_VERSION, 'captured_at': now, 'rules_version': rules.version, 'routes': routes,
         'rules_digest': rules_digest, 'expectations_digest': expectations_digest,
+        'a2aops_model': '/'.join(rules.a2aops_model[:2]) if rules.a2aops_model is not None else None,
         'preview': preview,
         'expectations': _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, effective=not preview),
         'rule_metadata': {
@@ -268,6 +269,38 @@ def _parse_snapshot(content: bytes) -> dict:
 
 def read_snapshot(path: Path) -> dict:
     return _parse_snapshot(path.read_bytes())
+
+
+def _manual_review_path(root: Path, before: Path, after: Path) -> Path:
+    key = sha256(f'{before.name}:{after.name}'.encode()).hexdigest()
+    return root / f'reviewed-{key}.json'
+
+
+def mark_reviewed(root: Path, before: Path, after: Path) -> dict:
+    digests = []
+    for path in (before, after):
+        if (not _SNAPSHOT_ID.fullmatch(path.name) or path.is_symlink()
+                or path.resolve() != root.resolve() / path.name):
+            raise RouteRulesError('strategy_snapshot_id')
+        raw = path.read_bytes()
+        _parse_snapshot(raw)
+        digests.append(sha256(raw).hexdigest())
+    receipt = {
+        'status': 'marked_reviewed', 'from_snapshot': before.name, 'to_snapshot': after.name,
+        'snapshot_digests': digests, 'reviewed_at': format_utc(),
+    }
+    atomic_private_text(_manual_review_path(root, before, after), json.dumps(receipt) + '\n')
+    return receipt
+
+
+def manually_reviewed(root: Path, before: Path | None, after: Path) -> bool:
+    if before is None:
+        return False
+    try:
+        receipt = json.loads(_manual_review_path(root, before, after).read_bytes())
+    except FileNotFoundError:
+        return False
+    return receipt['snapshot_digests'] == [sha256(path.read_bytes()).hexdigest() for path in (before, after)]
 
 
 def confirm(root: Path, name: str) -> dict:

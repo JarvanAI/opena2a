@@ -20,6 +20,7 @@ _DATA_PATH = Path(__file__).resolve().parents[1] / 'data'
 RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
 ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
+A2AOPS_RULE = 'R-a2aops-route'
 _RULE_IDS = frozenset({
     'R-daily-medium', 'R-super-pool', 'R-specialty',
     'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-subscription-expiry',
@@ -116,6 +117,7 @@ class RouteRules:
     daily_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     daily_task_defaults: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     super_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
+    a2aops_model: ModelSelector | None = None
 
     @property
     def task_kinds(self) -> frozenset[str]:
@@ -324,8 +326,10 @@ def _plan_exclusions(value: object, combos: set, all_tasks: frozenset[str]) -> d
     return result
 
 
-def _metadata(value: object, version: int) -> dict[str, RuleMetadata]:
+def _metadata(value: object, version: int, *, has_a2aops: bool) -> dict[str, RuleMetadata]:
     required = {'R-rootorc-claude'} if version <= 5 else {'R-rootorc-chain', 'R-plan-exclusions'}
+    if has_a2aops:
+        required.add(A2AOPS_RULE)
     if not isinstance(value, dict) or set(value) != _RULE_IDS | required:
         raise RouteRulesError('rule_reference')
     result = {}
@@ -371,10 +375,10 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     required = {
         'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
     }
-    if required - data.keys() or data.keys() - (required | {'tasks', 'plans'}):
+    if required - data.keys() or data.keys() - (required | {'tasks', 'plans', 'a2aops'}):
         raise RouteRulesError('field')
     version = _positive(data['version'])
-    metadata = _metadata(data['rules'], version)
+    metadata = _metadata(data['rules'], version, has_a2aops='a2aops' in data)
     legacy_rootorc = version <= 5
     if legacy_rootorc:
         rootorc = _section(data, 'rootorc', 'agents', 'models defaults exclude_models')
@@ -403,6 +407,10 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     super_combos = _matching_combos(combos, super_models)
     blocked_models = _selectors(blocked['models'], combos)
     globally_blocked = _matching_combos(combos, blocked_models)
+    a2aops_model = None
+    if 'a2aops' in data:
+        ops_models = {combo for combo in combos - globally_blocked if combo[0] == 'dsh' and combo[2] is None}
+        a2aops_model, = _selectors([_section(data, 'a2aops', 'model')['model']], ops_models)
     daily_blocked = _selectors(daily['exclude_models'], combos)
     daily_allowed = daily_combos - globally_blocked - _matching_combos(combos, daily_blocked)
     specialty_models = _selectors(frontier['specialty_models'], super_combos)
@@ -499,7 +507,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         rootorc_chain=rootorc_chain,
         daily_task_models=daily_task_models,
         daily_task_defaults=daily_task_defaults,
-        super_task_models=super_task_models,
+        super_task_models=super_task_models, a2aops_model=a2aops_model,
     )
 
 

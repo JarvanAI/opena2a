@@ -3,6 +3,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import unittest
@@ -16,6 +17,7 @@ from opena2a.quota.model import ParseResult
 from opena2a.router.rules import RULES_PATH, load_route_rules
 from opena2a.store import open_db
 from opena2a.strategy import audit, compare, confirm, save_snapshot, snapshot
+from opena2a.strategy_config import load_expectations
 from opena2a.strategy_view import strategy_view
 
 DATA = Path(__file__).resolve().parents[1] / 'opena2a' / 'data'
@@ -82,7 +84,7 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-23', 'confirm_with_human': True},
                       route['rules'])
         self.assertEqual(data['expectations']['violations'], 0)
-        self.assertIn({'role': 'a2aops', 'reason': 'no_route_rule'}, data['gaps'])
+        self.assertEqual(data['gaps'], [])
         self.assertEqual(len(data['backup_coverage']), 4)
         self.assertNotIn('Fixture Private Display', body.decode())
         self.assertNotIn('示例要求', body.decode())
@@ -98,6 +100,28 @@ class StrategyDashboardTests(unittest.TestCase):
             self.assertEqual((status, headers['Allow']), (405, 'GET'))
         for path in ('/', '/quota', '/strategy'):
             self.assertIn(b'href="/strategy"', request(path)[2])
+
+    def test_legacy_rules_and_snapshots_report_missing_a2aops_route(self):
+        legacy = self.config / 'legacy-rules.toml'
+        legacy.write_text(re.sub(
+            r'(?ms)^\[(?:a2aops|rules\.R-a2aops-route)\]\n.*?(?=^\[|\Z)', '',
+            RULES_PATH.read_text().replace('version = 9', 'version = 8', 1),
+        ), encoding='utf-8')
+        self.assertIsNone(load_route_rules(legacy).a2aops_model)
+        with patch('opena2a.strategy.RULES_PATH', legacy):
+            data = audit()
+        self.assertNotIn('R-a2aops-route', data['rule_metadata'])
+        data.pop('a2aops_model', None)
+        save_snapshot(self.folder, 'legacy', data)
+        self.assertEqual(strategy_view(self.folder)['gaps'], [{'role': 'a2aops', 'reason': 'no_route_rule'}])
+
+    def test_example_expectations_match_design_and_review_rules(self):
+        rules = load_route_rules()
+        expectations, _ = load_expectations(rules, self.expectations)
+        allowed = {item.task: set(item.models) for item in expectations
+                   if item.role == 'suborc' and item.kind == 'allow_only'}
+        for task in ('design', 'review'):
+            self.assertEqual(allowed[task], set(rules.daily_task_models[task]))
 
     def test_demo_strategy_is_offline_and_live_empty_state_is_read_only(self):
         request = self.app(demo=True)

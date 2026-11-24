@@ -22,6 +22,10 @@
   disabled: true
 - id: tool-plugin-manager
   disabled: true
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: __A2AOPS_MODEL__
 - id: system-prompt
   config:
     personaPrefix: >

@@ -26,14 +26,14 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 8)
+        self.assertEqual(rules.version, 9)
         self.assertEqual(rules.rootorc_agents, ('claude', 'antigravity', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
         self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
             'R-rootorc-chain', 'R-worker-order', 'R-daily-medium', 'R-super-pool', 'R-plan-exclusions',
         })
         self.assertEqual(rules.daily_tiers, ('medium', 'high'))
-        self.assertEqual([item.model for item in rules.daily_models], ['gpt-6.2-sol', 'gemini-4-neon'])
+        self.assertEqual([item.model for item in rules.daily_models], ['gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon'])
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
         self.assertEqual(rules.super_tasks, {'research', 'frontier', '3d'})
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
@@ -45,9 +45,12 @@ class RouteRulesTests(unittest.TestCase):
             key for key, meta in rules.metadata.items()
             if meta.basis == 'Human 2026-11-23' and meta.premise.startswith('Human 2026-11-23.')
         }, {
-            'R-rootorc-chain', 'R-plan-exclusions', 'R-daily-medium',
+            'R-rootorc-chain', 'R-plan-exclusions',
             'R-super-pool', 'R-specialty', 'R-worker-order',
         })
+        self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Human 2026-11-24')
+        self.assertEqual(rules.metadata['R-a2aops-route'].basis, 'Human 2026-11-24')
+        self.assertEqual(rules.a2aops_model, ('dsh', 'deepseek-flash', None))
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
         self.assertEqual(rules.max_open_outcome_hours, 24)
 
@@ -93,10 +96,14 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text()
         changes = (
-            ('version = 8', 'version = "fixture@example.com"', 'field'),
+            ('version = 9', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
+            ('[rules.R-a2aops-route]', '[rules.R-fixture]', 'rule_reference'),
+            ('[a2aops]', '[a2aops]\nunknown = true', 'field'),
+            ('model = "dsh/deepseek-flash"', 'model = "dsh/unknown"', 'combination'),
+            ('model = "dsh/deepseek-flash"', 'model = "codex/gpt-6.2-sol/high"', 'combination'),
             ('max_open_outcome_hours = 24', 'max_open_outcome_hours = 0', 'field'),
         )
         for before, after, code in changes:
@@ -141,8 +148,8 @@ text = "unnumbered record"
     def test_daily_task_selectors_are_validated_against_the_allowed_pool(self):
         contents = self.rules_without_task_models_or_defaults().replace(
             '[daily]', '[daily]\ntask_efforts = { review = "xhigh" }',
-        ).replace('exclude_models = ["codex/gpt-6.2-astra"',
-                  'exclude_models = ["codex/gpt-6.2-sol/low", "codex/gpt-6.2-astra"')
+        ).replace('exclude_models = ["codex/gpt-6-astra"',
+                  'exclude_models = ["codex/gpt-6.2-sol/low", "codex/gpt-6-astra"')
         changes = (
             ('task_models = []', 'field'),
             ('task_models = { research = ["codex/gpt-6.2-sol"] }', 'field'),
@@ -154,7 +161,7 @@ text = "unnumbered record"
             ('task_defaults = { implement = ["codex/gpt-6.2-sol/xhigh"] }', 'field'),
             ('task_defaults = { design = [] }', 'combination'),
             ('task_defaults = { design = ["codex/gpt-6.2-sol"] }', 'combination'),
-            ('task_defaults = { design = ["codex/gpt-6.2-astra/high"] }', 'combination'),
+            ('task_defaults = { design = ["codex/gpt-6-astra/high"] }', 'combination'),
             ('task_models = { design = ["codex/gpt-6.2-sol/xhigh"] }\n'
              'task_defaults = { design = ["codex/gpt-6.2-sol/high"] }', 'combination'),
             ('task_models = { design = ["codex/gpt-6.2-sol"] }', 'combination'),

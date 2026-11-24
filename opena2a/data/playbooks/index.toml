@@ -63,3 +63,10 @@ operation = "rootorc_handoff"
 file = "P-rootorc-handoff.md"
 [playbooks.versions]
 orca = { min = "1.4.263", max = "1.4.263" }
+
+[[playbooks]]
+id = "P-strategy-rule-checklist"
+title = "Review a strategy rule change"
+operation = "strategy_rule_checklist"
+file = "P-strategy-rule-checklist.md"
+versions = {}

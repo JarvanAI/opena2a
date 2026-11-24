@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from ..daemon.delivery import atomic_private_text
 from ..daemon.events import DISPOSITION_CODES, event_view, write_disposition
+from ..router.rules import RouteRulesError, load_route_rules
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc
 from .agy_switch_receipts import event_receipt
@@ -169,6 +170,9 @@ class NativeDsh:
         if not probe and 'DEEPSEEK_API_KEY' in os.environ:
             env['DEEPSEEK_API_KEY'] = os.environ['DEEPSEEK_API_KEY']
         require_version(self.runner, env, stop=self.stop)
+        route = load_route_rules().a2aops_model
+        if route is None:
+            raise RouteRulesError('rule_reference')
         resources = files('opena2a').joinpath('data', 'a2aops')
         with tempfile.TemporaryDirectory(prefix='turn-', dir=home) as name:
             turn = Path(name)
@@ -184,8 +188,9 @@ class NativeDsh:
                 record['agy_switch'] = receipt
             atomic_private_text(turn / 'input.json', json.dumps(record))
             # Keep the adjacent plugin and patch together even in a non-filesystem install.
-            for resource in ('patch.yml', 'harness.mjs'):
-                atomic_private_text(turn / resource, resources.joinpath(resource).read_text(encoding='utf-8'))
+            patch = resources.joinpath('patch.yml').read_text(encoding='utf-8')
+            atomic_private_text(turn / 'patch.yml', patch.replace('__A2AOPS_MODEL__', route.model))
+            atomic_private_text(turn / 'harness.mjs', resources.joinpath('harness.mjs').read_text(encoding='utf-8'))
             argv = ['dsh', '--profile', 'headless', '--patch', str(turn / 'patch.yml')]
             if session is not None:
                 argv.extend(['--session-id', session])

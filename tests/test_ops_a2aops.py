@@ -170,6 +170,7 @@ class A2AOpsTests(unittest.TestCase):
                 return '0.2.2-rc.3\n'
             events.append(argv)
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
+            self.assertIn('model: deepseek-flash', (turn / 'patch.yml').read_text())
             event = json.loads((turn / 'input.json').read_text())['event']
             (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}))
             (turn / 'intent.json').write_text(json.dumps(['events', 'resolve', event['id'], '--code', 'verified']))

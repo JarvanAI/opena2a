@@ -7,7 +7,7 @@ from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
 from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
-from .router.rules import RouteRulesError
+from .router.rules import A2AOPS_RULE, RouteRulesError
 from .store import open_db_readonly
 from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_settings
@@ -70,6 +70,8 @@ def strategy_view(root: Path) -> dict:
     current = read_snapshot(latest)
     baseline = confirmed_snapshot(root)
     metadata = current.get('rule_metadata', {})
+    if current.get('a2aops_model') and A2AOPS_RULE in metadata:
+        view['gaps'] = []
     settings = load_settings()
     protected = set(settings.confirm_rules)
     view.update(snapshot=latest.name, captured_at=current['captured_at'],

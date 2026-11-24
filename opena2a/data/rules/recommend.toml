@@ -1,4 +1,4 @@
-version = 8
+version = 9
 
 [rootorc]
 chain = [
@@ -11,10 +11,10 @@ chain = [
 [daily]
 tasks = ["design", "review", "investigation"]
 tiers = ["medium", "high"]
-models = ["codex/gpt-6.2-sol", "antigravity/gemini-4-neon"]
+models = ["codex/gpt-6.2-sol", "codex/gpt-6.2-astra", "antigravity/gemini-4-neon"]
 defaults = ["antigravity/gemini-4-neon/high"]
-exclude_models = ["codex/gpt-6.2-astra", "codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
-task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"], review = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
+exclude_models = ["codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
+task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high"], review = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-sol/xhigh"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
 task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
 
 [super]
@@ -47,6 +47,9 @@ exclude_models = [
   "cursor/grok-4.7-low", "cursor/grok-4.7-xhigh",
 ]
 cursor_models = ["cursor/grok-4.7-high", "cursor/composer-2.5"]
+
+[a2aops]
+model = "dsh/deepseek-flash"
 
 [tasks]
 implement = "实现与编码，按已批准的方案改代码和测试"
@@ -129,9 +132,13 @@ premise = "Human 2026-11-23. Claude Pro excludes Fable. Antigravity Opus 5.5 req
 confirm_with_human = true
 
 [rules.R-daily-medium]
-basis = "Human 2026-11-23"
-premise = "Human 2026-11-23. Design and review use Neon high (downgraded from xhigh for 2x quota cost) and Sol xhigh. Investigation downgrades Neon to medium while retaining Codex Sol tiers."
+basis = "Human 2026-11-24"
+premise = "Human 2026-11-24. Design upgrades its Codex candidate from Sol xhigh to Astra high because Sol is overly defensive/cautious in design; Neon high remains primary. Review retains Neon high and Sol xhigh (caution is useful in cross-vendor review). Investigation retains Neon medium and Codex Sol tiers."
 confirm_with_human = true
+
+[rules.R-a2aops-route]
+basis = "Human 2026-11-24"
+premise = "Human 2026-11-24. a2aops uses DeepSeek Flash in the dedicated DSH headless operations harness to assess runtime events and request a verified resolution or escalation."
 
 [rules.R-super-pool]
 basis = "Human 2026-11-23"

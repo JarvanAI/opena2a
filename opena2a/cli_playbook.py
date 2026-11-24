@@ -37,7 +37,7 @@ def main(argv=None):
                 ranges = ', '.join(
                     f'{tool} {span["min"]}–{span["max"]}' for tool, span in book.versions.items()
                 )
-                print(f'{book.id}  {book.title}  {ranges}')
+                print('  '.join(filter(None, (book.id, book.title, ranges))))
     except PlaybookError as error:
         print(error, file=sys.stderr)
         return 2
