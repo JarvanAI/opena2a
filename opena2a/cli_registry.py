@@ -12,6 +12,7 @@ from .registry import (
     SCHEMA_VERSION, AgentRegistry, AuthorityScope, RegistryError, default_database_path,
     migrate_from_v1, observation_from_mapping,
 )
+from .registry.prune import prune_registry, remove_agent
 from .registry.rebind import rebind_registry
 from .registry.recovery import audit_registry, recover_registry, refresh_registry
 from .registry.schema import STATES, normalize_brand, required_text
@@ -53,13 +54,25 @@ def _parser():
         ('audit', 'compare bindings with live Orca topology'),
         ('recover', 'preview or apply binding repairs'),
         ('rebind', 'refresh same-tab handles after an Orca restart'),
+        ('remove', 'preview or delete a scoped agent'),
+        ('prune', 'preview or delete scoped agents matching selectors'),
     ):
         topology = commands.add_parser(name, parents=[scoped], help=help_text)
         topology.add_argument('--environment', help='Orca runtime selector')
-        selected = topology.add_mutually_exclusive_group()
-        selected.add_argument('--agent-name')
-        if name == 'refresh':
-            selected.add_argument('--all', action='store_true', help='select all scoped agents (default)')
+        if name == 'remove':
+            topology.add_argument('name', help='canonical agent name')
+            topology.add_argument('--force', action='store_true', help='allow removal of a protected rootorc')
+        elif name == 'prune':
+            topology.add_argument('--dead', action='store_true', help='select terminals absent from the Orca runtime')
+            topology.add_argument('--stale-only', action='store_true', help='select stale or unavailable bindings')
+            topology.add_argument('--retired', action='store_true', help='select agents with the retired role')
+            topology.add_argument('--prefix', action='append', default=[], help='match any supplied name prefix')
+            topology.add_argument('--force', action='store_true', help='allow pruning selected live terminals')
+        else:
+            selected = topology.add_mutually_exclusive_group()
+            selected.add_argument('--agent-name')
+            if name == 'refresh':
+                selected.add_argument('--all', action='store_true', help='select all scoped agents (default)')
         if name != 'audit':
             mode = topology.add_mutually_exclusive_group()
             mode.add_argument('--apply', action='store_true', help='write the changes')
@@ -107,7 +120,7 @@ def _configured_sources():
 def _settings(args):
     authority, profile = getattr(args, 'authority', None), getattr(args, 'profile', None)
     override = (args.to if args.command == 'migrate' else None) or getattr(args, 'db', None)
-    topology = args.command in ('refresh', 'audit', 'recover', 'rebind', 'init', 'send')
+    topology = args.command in ('refresh', 'audit', 'recover', 'rebind', 'remove', 'prune', 'init', 'send')
     if authority is not None and profile is not None and override and not topology:
         return AuthorityScope(authority, profile), override, None, None
     daemon, sources = _configured_sources()
@@ -181,6 +194,13 @@ def _dispatch(args):
     if command in ('recover', 'refresh'):
         operation = recover_registry if command == 'recover' else refresh_registry
         return operation(database, scope, environment, apply=args.apply, agent_name=args.agent_name, runtime_id=runtime_id)
+    if command == 'remove':
+        return remove_agent(database, scope, args.name, environment=environment, runtime_id=runtime_id,
+                            apply=args.apply, force=args.force)
+    if command == 'prune':
+        return prune_registry(database, scope, dead=args.dead, stale_only=args.stale_only, retired=args.retired,
+                              prefixes=args.prefix, environment=environment, runtime_id=runtime_id,
+                              apply=args.apply, force=args.force)
 
     store = AgentRegistry(database, read_only=True)
     if command == 'audit':

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from opena2a.__main__ import main
 from opena2a.registry import AuthorityScope, default_database_path
 
+from test_registry_collect import Topology
 from test_registry_store import DIAGNOSTICS, FIRST, make_v1
 
 
@@ -44,8 +45,46 @@ class RegistryCliTest(unittest.TestCase):
         status, help_text = self.invoke('--help')
         self.assertEqual(status, 0)
         for command in ('observe', 'list', 'show', 'binding', 'resolve', 'refresh', 'doctor', 'audit',
-                        'recover', 'rebind', 'migrate'):
+                        'recover', 'rebind', 'remove', 'prune', 'migrate'):
             self.assertIn(command, help_text)
+
+    def test_remove_and_prune_use_scoped_cli_and_default_to_preview(self):
+        status, _ = self.invoke('observe', *self.scope_args, '--input', '-', stdin=json.dumps(self.obs))
+        self.assertEqual(status, 0)
+        status, output = self.invoke('remove', 'test-agent', *self.scope_args)
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(output)['mode'], 'dry-run')
+        status, output = self.invoke('prune', '--prefix', 'missing-', '--prefix', 'test-', '--force',
+                                     *self.scope_args)
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(output)['mode'], 'dry-run')
+        self.assertEqual(json.loads(output)['candidateCount'], 1)
+        status, output = self.invoke('remove', 'test-agent', '--dry-run', '--apply', *self.scope_args)
+        self.assertEqual(status, 2)
+        self.assertEqual(json.loads(output), {'error': 'invalid_arguments'})
+
+    def test_prune_applies_with_configured_environment_and_pinned_runtime(self):
+        source = {'authority_id': 'local', 'profile_id': 'test', 'db': str(self.db)}
+        (self.config / 'ao-directory.json').write_text(json.dumps({'schema_version': 2, 'sources': [source]}))
+        (self.config / 'daemon.toml').write_text(
+            'orca_environment = "fixture-environment"\nruntime_id = "wrong-runtime"\n')
+        status, _ = self.invoke('observe', '--input', '-', stdin=json.dumps(self.obs))
+        self.assertEqual(status, 0)
+        topology = Topology(listed=[])
+        with patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'), \
+                patch('opena2a.daemon.orca.RuntimeReader.run', side_effect=topology):
+            status, output = self.invoke('prune', '--dead', '--apply')
+            self.assertEqual(status, 2)
+            self.assertEqual(json.loads(output), {'error': 'orca_runtime_changed'})
+            status, output = self.invoke('prune', '--stale-only', '--retired', '--dead',
+                                         '--prefix', 'test-', '--environment', 'other-fixture', '--apply')
+        self.assertEqual(status, 0)
+        self.assertEqual(topology.calls[0][-3:], ('--environment', 'fixture-environment', '--json'))
+        self.assertEqual(topology.calls[-1][-3:], ('--environment', 'other-fixture', '--json'))
+        self.assertEqual(json.loads(output)['removed'], ['test-agent'])
+        status, output = self.invoke('remove', 'test-agent')
+        self.assertEqual(status, 2)
+        self.assertEqual(json.loads(output), {'error': 'agent_not_found'})
 
     def test_input_readback_listing_lookup_and_doctor(self):
         status, output = self.invoke(*self.scope_args, 'observe', '--input', '-', stdin=json.dumps(self.obs))
