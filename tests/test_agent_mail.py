@@ -39,7 +39,9 @@ class AgentMailTest(unittest.TestCase):
         elif argv[1:3] == ['orchestration', 'check']:
             result = {'messages': [MESSAGE], 'deliveryId': 'delivery_fixture'}
         elif argv[1:3] == ['orchestration', 'reply']:
-            result = {'messageId': 'msg_answer'}
+            if '--full' not in argv:
+                return json.dumps({'ok': True, 'result': {'messageId': 'msg_answer'}})
+            result = {'message': {'id': 'msg_answer'}}
         else:
             raise AssertionError(argv)
         return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': RUNTIME}})
@@ -83,7 +85,7 @@ class AgentMailTest(unittest.TestCase):
                          {'result': 'SUCCESS', 'message_id': 'msg_answer', 'in_reply_to': 'msg_question',
                           'terminal': TERMINAL, 'run_id': None})
         self.assertEqual(self.calls[-1], ['orchestration', 'reply', '--from', TERMINAL, '--id', 'msg_question',
-                                         '--body', '收到', '--environment', 'local', '--json'])
+                                         '--body', '收到', '--full', '--environment', 'local', '--json'])
         self.current_run = {'id': 'run_fixture', 'coordinator_handle': TERMINAL}
         self.assertEqual(self.invoke('reply', '--id', 'msg_question', '--body=--quoted')['run_id'], 'run_fixture')
         self.assertEqual(self.calls[-1][6:9], ['--body=--quoted', '--run', 'run_fixture'])

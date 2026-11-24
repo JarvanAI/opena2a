@@ -143,8 +143,9 @@ def reply_agent(*, terminal, msg_id, body, run_id=None, allow_long=False, enviro
     args = [f'--body={body}'] if body.startswith('--') else ['--body', body]
     if run_id is not None:
         args.extend(('--run', run_id))
-    result = reader.query('orchestration', 'reply', '--from', terminal, '--id', msg_id, *args)
-    message_id = result.get('messageId')
+    result = reader.query('orchestration', 'reply', '--from', terminal, '--id', msg_id, *args, '--full')
+    message = _object(result.get('message') or {})
+    message_id = message.get('id') or result.get('messageId')
     if not _identifier(message_id):
         raise CommandError('orca_schema')
     return dict(result='SUCCESS', message_id=message_id, in_reply_to=msg_id, terminal=terminal, run_id=run_id)
