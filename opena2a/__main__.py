@@ -15,6 +15,7 @@ commands:
   dispatch    Launch or audit a quota-aware Orca dispatch.
   events      Inspect, resolve, or escalate daemon events.
   handoff     Compatibility alias for opena2a session handoff/continue/distill/search.
+  mcp         Serve local OpenA2A tools over MCP stdio.
   models      Inventory and list available models.
   playbook    List or read operations playbooks.
   quota       Refresh and inspect quota observations.
@@ -63,6 +64,9 @@ def main(argv=None):
     if args_list and args_list[0] == 'daemon':
         from . import cli_daemon
         return cli_daemon.main(args_list[1:])
+    if args_list and args_list[0] == 'mcp':
+        from . import cli_mcp
+        return cli_mcp.main(args_list[1:])
     if args_list and args_list[0] == 'models':
         from . import cli_models
         return cli_models.main(args_list[1:])
