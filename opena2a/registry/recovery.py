@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from ..runner import run_command
-from .collect import OrcaCollector
+from .collect import OrcaCollector, _tab_titles
 from .schema import (
     RegistryError, binding_fields, endpoint, normalize_brand, observation_from_mapping, parse_time,
 )
@@ -23,17 +23,16 @@ def _terminal_key(row):
     return row.get('handle'), row.get('incarnationId'), row.get('worktreeId')
 
 
-def _candidate(record, row):
+def _candidate(record, row, visual_title):
     diag = record.binding_diagnostics
     brand = row.get('agentIdentity')
     matches_brand = (isinstance(brand, str) and brand and brand == brand.strip() and '\0' not in brand
                      and normalize_brand(brand) == record.brand)
     if brand and not matches_brand:
         return False
-    title = row.get('title')
-    named = isinstance(title, str) and title.strip().casefold() in (
-        record.agent_name, f'{record.brand} {record.agent_name}',
-    )
+    names = (record.agent_name, f'{record.brand} {record.agent_name}')
+    named = any(isinstance(title, str) and title.strip().casefold() in names
+                for title in (visual_title, row.get('title')))
     same_pane = matches_brand and bool(diag.get('tabId') and diag.get('leafId')) and (
         diag['tabId'], diag['leafId']) == (row.get('tabId'), row.get('leafId'))
     return named or same_pane
@@ -60,7 +59,8 @@ def _plan(record, collector, topology, omitted_hosts, owners, *, refresh):
     elif record.role == 'rootorc':
         return 'skip', 'rootorc_takeover_required', None
     else:
-        candidates = [row for row in terminals if _candidate(record, row)
+        titles = _tab_titles(worktree[1]) if worktree else {}
+        candidates = [row for row in terminals if _candidate(record, row, titles.get(row.get('tabId')))
                       and not owners.get(_terminal_key(row), set()) - {record.agent_name}]
         if len(candidates) != 1:
             reason = 'multiple_replacement_candidates' if candidates else 'no_live_replacement'
@@ -133,7 +133,9 @@ def _reconcile(registry, scope, environment, *, action, apply, agent_name, runne
             fields = {'binding_diagnostics': dict(record.binding_diagnostics, bindingState='stale',
                                                   staleReason=plan['reason'])}
         elif operation == 'refresh':
-            fields = {key: data[key] for key in (*_REFRESH, 'brand')}
+            fields = {key: data[key] for key in (*_REFRESH, 'brand') if data[key] is not None}
+        elif operation == 'reconfirm':
+            fields = {key: value for key, value in data.items() if value is not None}
         else:
             fields = dict(data)
         fields.update(

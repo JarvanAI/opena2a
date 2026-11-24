@@ -1,11 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from opena2a.registry import RegistryError
-from opena2a.registry.collect import OrcaCollector, parse_agent_argv, read_pane_metadata
+from opena2a.registry.collect import OrcaCollector, _caller_pane_pid, parse_agent_argv, read_pane_metadata
 
 
 RUNTIME = 'runtime-test'
@@ -21,7 +22,7 @@ def live_terminal(handle='term_old', incarnation='inc-old', **extra):
 
 
 class Topology:
-    def __init__(self, terminals=(), agents=(), *, listed=None, worktrees=None):
+    def __init__(self, terminals=(), agents=(), *, listed=None, worktrees=None, tab_title='Visual title'):
         self.terminals = list(terminals)
         self.agents = list(agents)
         self.worktrees = [WORKTREE] if worktrees is None else worktrees
@@ -29,6 +30,7 @@ class Topology:
         self.calls = []
         self.changed_runtime_at = None
         self.truncated = None
+        self.tab_title = tab_title
 
     def __call__(self, argv, *, timeout):
         command, action, *args = argv[1:]
@@ -41,7 +43,7 @@ class Topology:
         elif (command, action) == ('terminal', 'list'):
             result = {'terminals': self.listed, 'visualLayouts': [
                 {'worktreeId': WORKTREE['id'], 'root': {'type': 'group', 'tabs': [
-                    {'tabId': 'tab-a', 'title': 'Visual title', 'panes': {'type': 'leaf'}}
+                    {'tabId': 'tab-a', 'title': self.tab_title, 'panes': {'type': 'leaf'}}
                 ]}}
             ]}
         elif (command, action) == ('worktree', 'show'):
@@ -60,7 +62,19 @@ class Topology:
         return json.dumps({'ok': True, 'result': result, '_meta': {'runtimeId': runtime}})
 
 
+def proc_process(proc, pid, parent, group, fg, cmd, *, start=10, tty=7, session=100):
+    path = proc / str(pid)
+    path.mkdir(exist_ok=True)
+    fields = ['S', parent, group, session, tty, fg, *([0] * 13), start]
+    (path / 'stat').write_text(f"{pid} ({cmd[0]}) " + ' '.join(map(str, fields)))
+    (path / 'cmdline').write_bytes(b'\0'.join(value.encode() for value in cmd) + b'\0')
+    return path
+
+
 class CollectorTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('opena2a.registry.collect._PROC', Path('/synthetic/proc')))
+
     def collector(self, topology, **kwargs):
         # The injected runner supplies the exact Orca JSON envelope.
         with patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'):
@@ -117,6 +131,10 @@ class CollectorTest(unittest.TestCase):
             (('agy', '-m', 'gemini-4-neon-high', '--effort=20'), ('antigravity', 'gemini-4-neon-high', None)),
             (('grok', '--model=grok-test', '--effort', 'medium'), ('grok', 'grok-test', 'medium')),
             (('cursor-agent', '--model', 'cursor-test'), ('cursor', 'cursor-test', None)),
+            (('claude', '--plugin-dir', '/synthetic/plugin', '--resume', 'session-fixture',
+              '--model', 'claude-test', '--effort', 'high'), ('claude', 'claude-test', 'high')),
+            (('codex', '-a', 'never', '-s', 'workspace-write', '-C', '/synthetic/tree',
+              '-m', 'codex-test', '--effort=medium'), ('codex', 'codex-test', 'medium')),
             (('codex', '-m', 'codex-test', '--', '--managed-daemon'), ('codex', 'codex-test', None)),
             (('agy', '-m', 'gemini-4-neon-high', '--effort'), ('antigravity', 'gemini-4-neon-high', None)),
             (('codex', '-c', 'model_reasoning_effort=40', '--model', 'some prompt text'),
@@ -132,17 +150,9 @@ class CollectorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
 
-            def process(pid, parent, group, fg, cmd, *, start=10, tty=7):
-                path = proc / str(pid)
-                path.mkdir(exist_ok=True)
-                fields = ['S', parent, group, 100, tty, fg, *([0] * 13), start]
-                (path / 'stat').write_text(f"{pid} ({cmd[0]}) " + ' '.join(map(str, fields)))
-                (path / 'cmdline').write_bytes(b'\0'.join(value.encode() for value in cmd) + b'\0')
-                return path
-
-            process(100, 1, 100, 101, ['shell'])
-            agent = process(101, 100, 101, 101, ['codex', '-m', 'fixture-model'], start=11)
-            process(102, 100, 102, 101, ['claude', '--model', 'background'], start=11)
+            proc_process(proc, 100, 1, 100, 101, ['shell'])
+            agent = proc_process(proc, 101, 100, 101, 101, ['codex', '-m', 'fixture-model'], start=11)
+            proc_process(proc, 102, 100, 102, 101, ['claude', '--model', 'background'], start=11)
             self.assertEqual(read_pane_metadata(100, 'codex', proc=proc), ('codex', 'fixture-model', None))
             self.assertEqual(read_pane_metadata(100, 'claude', proc=proc), (None, None, None))
             with patch('opena2a.registry.collect.os.getuid', return_value=agent.stat().st_uid + 1):
@@ -151,12 +161,53 @@ class CollectorTest(unittest.TestCase):
                 self.assertEqual(read_pane_metadata(100, 'codex', proc=proc), (None, None, None))
             def replace_pid(path):
                 if path == agent:
-                    process(101, 100, 101, 101, ['codex', '-m', 'replacement'], start=99)
+                    proc_process(proc, 101, 100, 101, 101, ['codex', '-m', 'replacement'], start=99)
                 return ('codex', '-m', 'fixture-model')
             with patch('opena2a.registry.collect._read_argv', side_effect=replace_pid):
                 self.assertEqual(read_pane_metadata(100, 'codex', proc=proc), (None, None, None))
             (agent / 'stat').unlink()
             self.assertEqual(read_pane_metadata(100, 'codex', proc=proc), (None, None, None))
+
+    def test_caller_in_nested_pty_uses_outer_orca_session(self):
+        terminal = live_terminal()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            'ORCA_TERMINAL_HANDLE': terminal['handle'], 'ORCA_PANE_KEY': 'tab-a:leaf-term_old',
+            'ORCA_WORKTREE_ID': WORKTREE['id'],
+        }), patch('opena2a.registry.collect.os.getpid', return_value=201):
+            proc = Path(tmp)
+            proc_process(proc, 100, 1, 100, 101, ['shell'])
+            proc_process(proc, 101, 100, 101, 101, ['codex', '-m', 'fixture-model'], start=11)
+            proc_process(proc, 200, 101, 200, 200, ['tool-shell'], start=12, session=200, tty=8)
+            proc_process(proc, 201, 200, 200, 200, ['python'], start=13, session=200, tty=8)
+            self.assertEqual(_caller_pane_pid(terminal, proc=proc), 100)
+
+    def test_absent_orca_pid_uses_unique_same_uid_session_markers(self):
+        terminal = live_terminal()
+        topology = Topology([terminal])
+        matching = b'ORCA_TERMINAL_HANDLE=term_old\0ORCA_AGENT_PANE=tab-a:leaf-term_old\0'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_caller'}):
+            proc = Path(tmp)
+            outside = proc_process(proc, 300, 1, 300, 300, ['shell'], session=300, tty=9)
+            (outside / 'environ').write_bytes(b'OTHER_MARKER=ORCA_TERMINAL_HANDLE=term_old\0'
+                                             b'ORCA_AGENT_PANE=tab-a:leaf-term_old\0')
+            root = proc_process(proc, 100, 1, 100, 101, ['shell'])
+            proc_process(proc, 101, 100, 101, 101, ['codex', '-m', 'fixture-model', '--effort=high'], start=11)
+            nested = proc_process(proc, 200, 101, 200, 200, ['tool-shell'], start=12, session=200, tty=8)
+            (nested / 'environ').write_bytes(matching)
+            (root / 'environ').write_bytes(b'UNRELATED=fixture-private-value\0' + matching)
+            with patch('opena2a.registry.collect._PROC', proc):
+                collector = self.collector(topology)
+                data = collector.collect_terminal(terminal['handle'])
+                self.assertEqual((data['model'], data['effort']), ('fixture-model', 'high'))
+                self.assertNotIn('fixture-private-value', json.dumps(data))
+                (outside / 'environ').write_bytes(matching)
+                self.assertIsNone(collector.collect_terminal(terminal['handle'])['model'])
+                (outside / 'environ').unlink()
+                (nested / 'environ').unlink()
+                with patch('opena2a.registry.collect.os.getuid', return_value=root.stat().st_uid + 1):
+                    self.assertIsNone(collector.collect_terminal(terminal['handle'])['model'])
+                (root / 'environ').write_bytes(matching + b'UNRELATED=' + b'x' * 65537)
+                self.assertIsNone(collector.collect_terminal(terminal['handle'])['model'])
 
     def test_nonlocal_nonlinux_and_missing_process_evidence_skip_proc(self):
         for platform, host, has_pid in [('linux', 'ssh-test', True), ('darwin', 'local', True),
@@ -184,7 +235,7 @@ class CollectorTest(unittest.TestCase):
         row = live_terminal(ptyPid=120)
         topology = Topology([row])
 
-        def race(pid, brand):
+        def race(pid, brand, **kwargs):
             topology.terminals = [dict(row, incarnationId='inc-replaced')]
             return 'codex', 'fixture-model', 'high'
 

@@ -19,6 +19,7 @@ class RecoveryTest(unittest.TestCase):
         executable = patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca')
         executable.start()
         self.addCleanup(executable.stop)
+        self.enterContext(patch('opena2a.registry.collect._PROC', self.db.parent / 'missing-proc'))
 
     def record(self, terminal, name='agent-one', role=None, state='live', **extras):
         diag = {k: terminal[k] for k in ('incarnationId', 'tabId', 'leafId', 'worktreeId', 'worktreePath',
@@ -48,6 +49,41 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual((updated.binding_ref, updated.binding_generation), (old.binding_ref, old.binding_generation))
         self.assertEqual(self.store.get_agent(self.scope, offline.agent_name), offline)
         self.assertEqual(self.store.get_agent(self.scope, reused.agent_name), reused)
+
+    def test_same_endpoint_refresh_and_reconfirm_preserve_unobserved_metadata(self):
+        endpoint = live_terminal(branch=None)
+        metadata = {'model': 'fixture-model', 'effort': 'high', 'orca_session_id': 'session-before'}
+        record = self.record(endpoint, state='stale', **metadata)
+        for operation in (refresh_registry, recover_registry):
+            with self.subTest(operation=operation.__name__):
+                report = operation(self.db, self.scope, apply=True, runner=Topology([endpoint]))
+                self.assertTrue(report['readBackVerified'])
+                refreshed = self.store.get_agent(self.scope, record.agent_name)
+                self.assertEqual({key: getattr(refreshed, key) for key in metadata}, metadata)
+                self.assertEqual(refreshed.binding_generation, record.binding_generation)
+
+    def test_replacement_uses_visual_tab_title_and_clears_old_metadata(self):
+        old = self.record(live_terminal('term_lost'), name='lost-agent', model='fixture-old', effort='high',
+                          orca_session_id='session-old')
+        replacement = live_terminal('term_new', 'inc-new', title='Generic PTY title')
+        topology = Topology([replacement], tab_title='Codex lost-agent')
+        result = recover_registry(self.db, self.scope, apply=True, runner=topology)
+        self.assertEqual(result['counts']['switch'], 1)
+        record = self.store.get_agent(self.scope, old.agent_name)
+        self.assertEqual(record.binding_generation, old.binding_generation + 1)
+        self.assertEqual((record.model, record.effort, record.orca_session_id), (None, None, None))
+
+    def test_bulk_collection_reuses_listed_worktree_metadata(self):
+        terminal = live_terminal(branch=None)
+        old = self.record(terminal)
+        topology = Topology([terminal], worktrees=[{'id': old.worktree_id, 'repoId': 'repo-a',
+                                                  'displayName': 'Listed workspace', 'branch': 'listed-branch'}])
+        report = refresh_registry(self.db, self.scope, apply=True, runner=topology)
+        self.assertEqual(report['counts']['refresh'], 1)
+        self.assertFalse(any(call[:2] == ('worktree', 'show') for call in topology.calls))
+        record = self.store.get_agent(self.scope, old.agent_name)
+        self.assertEqual((record.project, record.workspace, record.branch),
+                         ('Project A', 'Listed workspace', 'listed-branch'))
 
     def test_audit_and_recover_apply_use_same_plans(self):
         exact = live_terminal()

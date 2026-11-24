@@ -370,7 +370,7 @@ def _legacy_row(row, stats, lifted, removed):
     if state in ('stale-export', 'unresolved-fresh-observation'):
         state = 'stale'
     elif state not in ('live', 'stale', 'unavailable'):
-        state = 'live' if raw.get('liveBindingVerified') is True and complete else 'unavailable'
+        state = 'live' if state in (None, 'ready') and raw.get('liveBindingVerified') is True else 'unavailable'
     if raw.get('environment') is not None and raw['environment'] != row['authority_id']:
         state, diag['staleReason'] = 'stale', 'legacy_environment_mismatch'
     elif state == 'live' and not complete:

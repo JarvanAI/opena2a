@@ -50,6 +50,10 @@ def make_v1(path):
                 diag['bindingState'] = ('stale-export', 'unresolved-fresh-observation', 'unknown')[i - 7]
                 if i == 9:
                     diag.pop('leafId')
+            elif i in (10, 11, 12):
+                diag['bindingState'] = (None, 'ready', 'archived')[i - 10]
+                if i == 10:
+                    diag.pop('worktreePath')
             aliases = json.dumps([{'alias': name, 'source': 'canonical-agent-name'}], indent=2)
             conn.execute('INSERT INTO agent_registry_records VALUES (' + ','.join('?' * 16) + ')',
                          ('local', 'other' if i == 97 else 'test', name, 'agy' if i == 0 else 'codex',
@@ -237,6 +241,10 @@ class RegistryStoreTest(unittest.TestCase):
                          ['unavailable', 'unavailable', 'unavailable', 'stale', 'stale', 'stale', 'unavailable'])
         self.assertEqual(records[6].binding_diagnostics['staleReason'], 'legacy_environment_mismatch')
         self.assertEqual(records[3].binding_diagnostics['staleReason'], 'legacy_incomplete_binding')
+        self.assertEqual(records[10].binding_diagnostics['bindingState'], 'unavailable')
+        self.assertEqual(records[10].binding_diagnostics['staleReason'], 'legacy_incomplete_binding')
+        self.assertEqual(records[11].binding_diagnostics['bindingState'], 'live')
+        self.assertEqual(records[12].binding_diagnostics['bindingState'], 'unavailable')
         for i, ref in enumerate(REFS):
             current = records[i]
             self.assertEqual((current.binding_ref, current.binding_generation, current.first_observed_at,

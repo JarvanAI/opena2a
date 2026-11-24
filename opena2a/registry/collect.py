@@ -6,7 +6,7 @@ import sys
 
 from ..catalog.inventory import EFFORTS
 from ..daemon.orca import RegistryConfig, RuntimeReader
-from ..ops.agy_switch_host import _parent_chain, process_chain, read_process
+from ..ops.agy_switch_host import _claims_pane, _parent_chain, process_chain, read_process, session_leaders
 from ..router.launch import valid_model_id
 from ..runner import CommandError, run_command
 from .schema import (
@@ -19,11 +19,13 @@ _PROVIDERS = {
     'agy': 'antigravity', 'antigravity': 'antigravity', 'claude': 'claude', 'codex': 'codex',
     'grok': 'grok', 'cursor-agent': 'cursor', 'agent': 'cursor',
 }
-_SHORT_FLAGS = {'-m': '--model', '-c': '--config'}
+_SHORT_FLAGS = {
+    '-m': '--model', '-c': '--config', '-a': '--ask-for-approval', '-s': '--sandbox', '-C': '--cd',
+}
 _VALUE_FLAGS = frozenset({
     '--model', '--effort', '--config', '--permission-mode', '--sandbox', '--ask-for-approval',
     '--output-format', '--input-format', '--conversation', '--cwd', '--cd', '--profile', '--settings',
-    '--agent', '--session-id', '--add-dir',
+    '--agent', '--session-id', '--add-dir', '--plugin-dir', '--resume',
 })
 _SWITCHES = frozenset({
     '--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--full-auto',
@@ -33,6 +35,9 @@ _SWITCHES = frozenset({
 _IDENTIFIERS = (*TERMINAL_ID[:5], 'ptyId')
 _OBSERVATION_LIMIT = '1000'
 _EMPTY_PROCESS = (None, None, None)
+_PROC = Path('/proc')
+_ENV_LIMIT = 64 * 1024
+_PANE_MARKERS = (b'ORCA_TERMINAL_HANDLE', b'ORCA_PANE_KEY', b'ORCA_AGENT_PANE')
 
 
 def _text(value):
@@ -111,23 +116,73 @@ def _owned_process(path):
     return read_process(path)
 
 
-def read_pane_metadata(root_pid, brand, *, proc=Path('/proc')):
+def _process_snapshot(proc):
+    processes = {}
+    for path in proc.iterdir():
+        if path.name.isdecimal():
+            try:
+                process = _owned_process(path)
+            except (OSError, ValueError, IndexError):
+                continue
+            processes[process.pid] = process
+    return processes
+
+
+def _pane_markers(process, proc):
+    path = proc / str(process.pid)
+    try:
+        if _owned_process(path) != process:
+            return {}
+        with (path / 'environ').open('rb') as handle:
+            data = handle.read(_ENV_LIMIT + 1)
+        if len(data) > _ENV_LIMIT or not data.endswith(b'\0') or _owned_process(path) != process:
+            return {}
+    except (OSError, ValueError, IndexError):
+        return {}
+
+    # Decode only the three pane markers. Other entries stay in this bounded buffer.
+    markers = {}
+    start = 0
+    while start < len(data):
+        end = data.index(b'\0', start)
+        for key in _PANE_MARKERS:
+            prefix = key + b'='
+            if data.startswith(prefix, start, end):
+                name = key.decode('ascii')
+                if name in markers:
+                    return {}
+                markers[name] = os.fsdecode(data[start + len(prefix):end])
+                break
+        start = end + 1
+    return markers
+
+
+def _pane_leader(terminal, proc):
+    try:
+        processes = _process_snapshot(proc)
+    except OSError:
+        return None
+    matches = {process.pid: process for process, markers in
+               session_leaders(processes, lambda process: _pane_markers(process, proc))
+               if _claims_pane(markers, terminal)}
+    # A nested tool PTY can inherit the same markers as the outer pane shell.
+    roots = [process for process in matches.values()
+             if (chain := _parent_chain(process, processes))
+             and not any(parent.pid in matches for parent in chain[1:])]
+    return roots[0] if len(roots) == 1 else None
+
+
+def read_pane_metadata(root_pid, brand, *, proc=_PROC, expected_start=None):
     """Read a same-UID foreground process in the supplied pane's tty session."""
     if type(root_pid) is not int or root_pid <= 0:
         return _EMPTY_PROCESS
     try:
         root_path = proc / str(root_pid)
         root = _owned_process(root_path)
-        if root.pid != root.session or not root.tty or root.foreground <= 0:
+        if (root.pid != root.session or not root.tty or root.foreground <= 0
+                or expected_start is not None and root.start != expected_start):
             return _EMPTY_PROCESS
-        processes = {}
-        for path in proc.iterdir():
-            if path.name.isdecimal():
-                try:
-                    process = _owned_process(path)
-                except (OSError, ValueError, IndexError):
-                    continue
-                processes[process.pid] = process
+        processes = _process_snapshot(proc)
 
         matches = []
         for process in processes.values():
@@ -156,31 +211,24 @@ def read_pane_metadata(root_pid, brand, *, proc=Path('/proc')):
     return _EMPTY_PROCESS
 
 
-def _caller_pane_pid(terminal, *, proc=Path('/proc')):
-    """Use only the invoking pane's inherited Orca identity and actual tty ancestry."""
-    pane = f"{terminal['tabId']}:{terminal['leafId']}"
-    if (os.environ.get('ORCA_TERMINAL_HANDLE') != terminal['handle']
-            or os.environ.get('ORCA_PANE_KEY') != pane
+def _caller_pane_pid(terminal, *, proc=_PROC):
+    """Resolve the outer pane even when the caller is in a nested tool PTY."""
+    if (not _claims_pane(os.environ, terminal)
             or os.environ.get('ORCA_WORKTREE_ID') != terminal['worktreeId']):
         return None
     processes = {}
-    pid = os.getpid()
-    try:
-        while pid > 1 and pid not in processes and len(processes) < 64:
+    caller = pid = os.getpid()
+    while pid > 1 and pid not in processes and len(processes) < 64:
+        try:
             process = _owned_process(proc / str(pid))
-            if process.pid != pid:
-                return None
-            processes[pid] = process
-            pid = process.parent
-        for process in _parent_chain(processes.get(os.getpid()), processes):
-            if process.tty:
-                chain = process_chain(process, processes)
-                if chain and process.group == process.foreground:
-                    return chain[-1].pid
-                break
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
+        except (OSError, ValueError, IndexError):
+            break
+        if process.pid != pid:
+            return None
+        processes[pid] = process
+        pid = process.parent
+    return next((process.pid for process in reversed(_parent_chain(processes.get(caller), processes))
+                 if process.pid == process.session and process.tty), None)
 
 
 def _terminal_binding(runtime, row):
@@ -206,6 +254,14 @@ def _tabs(layout):
             yield from _tabs(child)
 
 
+def _tab_titles(layouts):
+    titles = {}
+    for tab in _tabs(layouts):
+        tab_id, title = tab['tabId'], tab['title']
+        titles[tab_id] = title if titles.get(tab_id, title) == title else None
+    return titles
+
+
 class OrcaCollector:
     """Reuse the daemon's pinned JSON runtime reader for one topology observation."""
 
@@ -219,6 +275,7 @@ class OrcaCollector:
         except CommandError as error:
             raise RegistryError(error.code) from None
         self.runtime_id = self.reader.runtime_id
+        self._worktrees = {}
         self._repos = None
         self._agents = None
 
@@ -243,7 +300,9 @@ class OrcaCollector:
         scope = result.get('hostScope', {})
         if not isinstance(scope, dict):
             raise RegistryError('orca_topology_invalid')
-        return self._rows(result, 'worktrees'), scope.get('omittedHostIds', [])
+        rows = self._rows(result, 'worktrees')
+        self._worktrees = {row['id']: row for row in rows if isinstance(row.get('id'), str)}
+        return rows, scope.get('omittedHostIds', [])
 
     def terminals(self, worktree_id):
         result = self._query('terminal', 'list', '--worktree', worktree_id, '--limit',
@@ -282,7 +341,7 @@ class OrcaCollector:
         listed = matches[0]
         self._check_terminal(diag, meta, listed)
 
-        workspace = self._show('worktree', worktree_id)
+        workspace = self._worktrees.get(worktree_id) or self._show('worktree', worktree_id)
         if workspace.get('id') != worktree_id:
             raise RegistryError('orca_worktree_changed')
         if self._repos is None:
@@ -297,15 +356,20 @@ class OrcaCollector:
         agent = agents[0] if len(agents) == 1 else {}
         brand = _text(shown.get('agentIdentity')) or _text(agent.get('agent'))
         brand = normalize_brand(brand) if brand and brand == brand.strip() else None
-        titles = {tab['title'] for tab in _tabs(layouts) if tab['tabId'] == diag['tabId']}
+        title = _tab_titles(layouts).get(diag['tabId'])
         session = _text(agent.get('orcaSessionId'))
         model = effort = None
         if self.environment == 'local' and meta['execution_host_id'] == 'local' and sys.platform.startswith('linux'):
             pid = shown.get('ptyPid')
+            leader = None
             if type(pid) is not int or pid <= 0 or pid != listed.get('ptyPid'):
-                pid = _caller_pane_pid(shown)
+                pid = _caller_pane_pid(shown, proc=_PROC)
+                if pid is None and shown.get('ptyPid') is None and listed.get('ptyPid') is None:
+                    leader = _pane_leader(shown, _PROC)
+                    pid = leader.pid if leader else None
             if pid:
-                process_brand, model, effort = read_pane_metadata(pid, brand)
+                process_brand, model, effort = read_pane_metadata(
+                    pid, brand, proc=_PROC, expected_start=leader.start if leader else None)
                 after = self._show('terminal', terminal_handle)
                 self._check_terminal(diag, meta, after)
                 if shown.get('ptyPid') != after.get('ptyPid'):
@@ -316,6 +380,6 @@ class OrcaCollector:
             project=_text(repos[0].get('displayName')) if len(repos) == 1 else _text(agent.get('repo')),
             workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),
             branch=_text(shown.get('branch')) or _text(workspace.get('branch')),
-            tab_title=next(iter(titles)) if len(titles) == 1 else _text(shown.get('title')),
+            tab_title=title if title is not None else _text(shown.get('title')),
             orca_session_id=session,
         )
