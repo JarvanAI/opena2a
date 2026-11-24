@@ -1,9 +1,12 @@
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from unittest.mock import patch
 
 from opena2a.catalog.build import Catalog
 from opena2a.quota.collect import _save_run
@@ -69,15 +72,32 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual((stats['total'], stats['success_rate']), (5, 0.8))
             self.assertNotIn('quality_degraded', stats['advisory_flags'])
 
-    def test_shadow_rank_can_change_while_live_rank_and_configured_default_stay_fixed(self):
-        choice = self.route()
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'requires local timezone switching')
+    def test_cache_window_uses_local_dates_before_utc_midnight(self):
+        from opena2a.router.telemetry import load_telemetry
+
+        self.addCleanup(time.tzset)
+        self.enterContext(patch.dict(os.environ, {'TZ': 'UTC-8'}))
+        time.tzset()
+        now = '2030-01-09T18:00:00Z'
         with self.conn:
             self.conn.executemany('INSERT INTO cache_stats VALUES (?, ?, ?, ?, ?, ?)', [
-                ('2030-01-10', ' GPT-6.2-SOL ', 100_000, 20_000, 0, NOW),
-                ('2030-01-04', 'gpt-6.2-sol', 50_000, 0, 30_000, NOW),
-                ('2030-01-03', 'GPT-6.2-SOL', 0, 999_999, 0, NOW),
-                ('2030-01-11', 'gpt-6.2-sol', 0, 999_999, 0, NOW),
-                ('2030-01-10', 'Gemini-4-Neon-Medium', 50, 100, 50, NOW),
+                ('2030-01-10', 'gpt-6.2-sol', 25, 75, 0, now),
+                ('2030-01-03', 'gpt-6.2-sol', 100, 0, 0, now),
+            ])
+        stats = load_telemetry(self.conn, self.rows, task_kind='investigation', now=now)
+        self.assertEqual(stats['codex', 'gpt-6.2-sol', 'high', 'gpt-6.2-sol']['cache_hit_rate'], 0.75)
+
+    def test_shadow_rank_can_change_while_live_rank_and_configured_default_stay_fixed(self):
+        choice = self.route()
+        day = datetime.fromisoformat(NOW).astimezone().date()
+        with self.conn:
+            self.conn.executemany('INSERT INTO cache_stats VALUES (?, ?, ?, ?, ?, ?)', [
+                (day.isoformat(), ' GPT-6.2-SOL ', 100_000, 20_000, 0, NOW),
+                ((day - timedelta(days=6)).isoformat(), 'gpt-6.2-sol', 50_000, 0, 30_000, NOW),
+                ((day - timedelta(days=7)).isoformat(), 'GPT-6.2-SOL', 0, 999_999, 0, NOW),
+                ((day + timedelta(days=1)).isoformat(), 'gpt-6.2-sol', 0, 999_999, 0, NOW),
+                (day.isoformat(), 'Gemini-4-Neon-Medium', 50, 100, 50, NOW),
             ])
         current = self.route()
         self.assertEqual((current.primary.model, current.primary.telemetry['shadow_rank']), ('gemini-4-neon', 1))

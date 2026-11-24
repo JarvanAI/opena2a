@@ -56,6 +56,22 @@ class ReservationTests(unittest.TestCase):
             with self.assertRaisesRegex(ReservationError, '^quota_pool_reserved$'):
                 acquire_reservation(self.conn, candidates=shortlist, estimated_points_fn=lambda _: 5, now=NOW)
 
+    def test_first_dispatch_can_reserve_a_nearly_exhausted_pool(self):
+        from opena2a.router.reservations import acquire_reservation, active_reservations, ReservationError
+
+        almost_full, fallback = candidate('<first>', 98), candidate('<second>')
+
+        def reserve(*choices):
+            return acquire_reservation(self.conn, candidates=choices, estimated_points_fn=lambda _: 5, now=NOW)
+
+        _, first = reserve(almost_full, fallback)
+        self.assertIs(first, almost_full)
+        self.assertEqual(active_reservations(self.conn, almost_full.account, 'default', now=NOW), (1, 5.0))
+        _, second = reserve(almost_full, fallback)
+        self.assertIs(second, fallback)
+        with self.assertRaisesRegex(ReservationError, '^quota_pool_reserved$'):
+            reserve(almost_full, candidate('<exhausted>', 100))
+
     def test_ttl_cap_binding_and_targeted_idempotent_release(self):
         from opena2a.router.reservations import (
             acquire_reservation, active_reservations, bind_reservation, release_reservation,

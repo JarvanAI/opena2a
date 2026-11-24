@@ -69,12 +69,21 @@ def _live_terminal(reader, record, worktree_path):
     return None
 
 
-def _account_matches(spec, candidate, account, terminal):
-    if (account is None or (account.id, account.agent) != (spec.account, spec.agent)
-            or not is_agyw_profile(account.agyw_profile) or terminal.get('executionHostId') != 'local'
-            or not sys.platform.startswith('linux')):
-        return False
-    expected = agyw_home(default_home(), account.agyw_profile)
+def _account_matches(spec, candidate, account, terminal, environment):
+    local_linux = (environment == 'local' and terminal.get('executionHostId') == 'local'
+                   and sys.platform.startswith('linux'))
+    if spec.method == 'orca':
+        mode = terminal.get('accountHomeMode')
+        if mode == 'isolated':
+            return False
+        if not local_linux:
+            return mode == 'default'
+        expected = default_home().resolve()
+    else:
+        if (not local_linux or account is None or (account.id, account.agent) != (spec.account, spec.agent)
+                or not is_agyw_profile(account.agyw_profile)):
+            return False
+        expected = agyw_home(default_home(), account.agyw_profile).resolve()
     return read_pane_home(terminal, (candidate.agent, candidate.model, candidate.effort)) == expected
 
 
@@ -146,7 +155,7 @@ def find_warm_terminal(candidate, *, worktree_path, account=None, runner=None, c
             if _wait(terminal) is True:
                 reason = 'warm_terminal_busy'
                 continue
-            if spec.method == 'agyw' and not _account_matches(spec, candidate, account, terminal):
+            if spec.agent == 'antigravity' and not _account_matches(spec, candidate, account, terminal, environment):
                 reason = 'warm_account_unverified'
                 continue
             return handle, None

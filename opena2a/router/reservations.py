@@ -44,7 +44,7 @@ def acquire_reservation(conn, *, candidates, estimated_points_fn, holder=None, t
             used = window.row.used_percent if window else 0.0
             _, reserved = active_reservations(conn, account, pool, now=now)
             estimated = estimated_points_fn(candidate)
-            if 100.0 - used - reserved >= estimated:
+            if (reserved == 0 and used < 100.0) or 100.0 - used - reserved >= estimated:
                 reservation_id = uuid4().hex
                 conn.execute(
                     'INSERT INTO quota_reservations '

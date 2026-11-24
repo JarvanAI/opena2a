@@ -42,9 +42,10 @@ def load_telemetry(conn, catalog_rows, *, task_kind, days=30, cache_days=7, now=
     current = utc_now(now)
     overall, task = _quality_counts(conn, task_kind, format_utc(current - timedelta(days=days)), format_utc(current))
     cache = defaultdict(list)
+    local_date = current.astimezone().date()
     for model, *counts in conn.execute(
         'SELECT model, input_tokens, cache_read_tokens, cache_write_tokens FROM cache_stats WHERE date BETWEEN ? AND ?',
-        ((current.date() - timedelta(days=cache_days - 1)).isoformat(), current.date().isoformat()),
+        ((local_date - timedelta(days=cache_days - 1)).isoformat(), local_date.isoformat()),
     ):
         cache[_normalized(model)].append(counts)
 

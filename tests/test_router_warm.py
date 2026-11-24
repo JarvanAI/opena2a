@@ -140,15 +140,21 @@ class WarmTests(unittest.TestCase):
         self.truncated = True
         self.assertIsNone(self.find()[0])
 
-    def test_isolated_home_is_verified_on_the_foreground_process(self):
-        terminal = self.add_worker(brand='antigravity')
+    def agy_process(self):
         proc = self.root / 'proc'
         proc.mkdir()
         shell = proc_process(proc, 100, 1, 100, 101, ['shell'])
         shell.joinpath('environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_older\0ORCA_PANE_KEY=tab-a:leaf-term_older\0')
-        agy = proc_process(proc, 101, 100, 101, 101, ['agy', '--model', 'fixture-model-high'], start=11)
-        terminal['executionHostId'] = 'local'
+        return proc, proc_process(proc, 101, 100, 101, 101, ['agy', '--model', 'fixture-model-high'], start=11)
+
+    def test_isolated_home_is_verified_on_the_foreground_process(self):
+        self.add_worker(brand='antigravity')
+        proc, agy = self.agy_process()
         home = self.root / '.agyw' / 'homes' / ULTRA.agyw_profile
+        home.parent.mkdir(parents=True)
+        resolved_home = self.root / 'isolated-home'
+        resolved_home.mkdir()
+        home.symlink_to(resolved_home, target_is_directory=True)
         with (patch('opena2a.registry.collect._PROC', proc),
               patch('opena2a.router.warm.default_home', return_value=self.root)):
             agy.joinpath('environ').write_bytes(f'HOME={home.parent / "other"}\0'.encode())
@@ -156,6 +162,39 @@ class WarmTests(unittest.TestCase):
             agy.joinpath('environ').write_bytes(f'HOME={home}\0'.encode())
             self.assertEqual(self.find(account=ULTRA, method='agyw'), ('term_older', None))
             self.assertIsNone(self.find(account=ULTRA, method='agyw', worktree=self.root / 'other')[0])
+
+    def test_generic_antigravity_requires_verified_default_home_on_local_linux(self):
+        terminal = self.add_worker(brand='antigravity')
+        proc, agy = self.agy_process()
+        with (patch('opena2a.registry.collect._PROC', proc),
+              patch('opena2a.router.warm.default_home', return_value=self.root),
+              patch('opena2a.router.warm.sys', NS(platform='linux'))):
+            agy.joinpath('environ').write_bytes(f'HOME={self.root / "isolated-home"}\0'.encode())
+            self.assertEqual(self.find(account=ULTRA), (None, 'warm_account_unverified'))
+            agy.joinpath('environ').write_bytes(f'HOME={self.root}\0'.encode())
+            self.assertEqual(self.find(account=ULTRA), ('term_older', None))
+            terminal['accountHomeMode'] = 'isolated'
+            self.assertEqual(self.find(account=ULTRA), (None, 'warm_account_unverified'))
+
+    def test_generic_antigravity_requires_reported_default_home_away_from_local_linux(self):
+        terminal = self.add_worker(brand='antigravity')
+        directory = json.loads(self.directory.read_text())
+        for environment, host, platform in (
+            ('local', 'remote-fixture', 'linux'), ('local', 'local', 'darwin'),
+            ('remote-runtime', 'local', 'linux'),
+        ):
+            with (self.subTest(environment=environment, host=host, platform=platform),
+                  patch.dict(os.environ, {'ORCA_ENVIRONMENT': environment}),
+                  patch('opena2a.router.warm._location', return_value=(directory, environment, None)),
+                  patch('opena2a.router.warm.sys', NS(platform=platform)),
+                  patch('opena2a.router.warm.read_pane_home') as read_home):
+                terminal.update(executionHostId=host, accountHomeMode=None)
+                self.assertEqual(self.find(account=ULTRA), (None, 'warm_account_unverified'))
+                terminal['accountHomeMode'] = 'isolated'
+                self.assertEqual(self.find(account=ULTRA), (None, 'warm_account_unverified'))
+                terminal['accountHomeMode'] = 'default'
+                self.assertEqual(self.find(account=ULTRA), ('term_older', None))
+                read_home.assert_not_called()
 
     def test_launch_argv_accepts_verified_orca_terminal_without_worktree(self):
         spec = LaunchSpec('orca', 'codex', CODEX.id, 'fixture-model', 'high')
