@@ -16,14 +16,15 @@ from opena2a.handoff.search.base import SearchEnvelope, SearchHit
 from opena2a.quota.collect import _save_run
 from opena2a.quota.model import Observation, ParseResult
 from opena2a.registry import AgentObservation, AgentRegistry
-from opena2a.store import open_db
+from opena2a.router.records import record_finish, record_start
+from opena2a.store import open_db, open_db_readonly
 from opena2a.timeutil import format_utc
 
 
 TOOLS = {
     'opena2a_recommend', 'opena2a_registry_list', 'opena2a_registry_show',
-    'opena2a_quota_capacity', 'opena2a_daemon_health', 'opena2a_session_search',
-    'opena2a_playbook_read',
+    'opena2a_quota_capacity', 'opena2a_quota_usage', 'opena2a_models_cost',
+    'opena2a_strategy_check', 'opena2a_daemon_health', 'opena2a_session_search', 'opena2a_playbook_read',
 }
 
 
@@ -48,11 +49,12 @@ def cli(*args, wire=b''):
 
 
 class StdioTests(unittest.TestCase):
-    def test_handshake_negotiates_both_versions_and_keeps_stdout_framed(self):
+    def test_handshake_negotiates_versions_and_keeps_stdout_framed(self):
         for requested, expected in (
             ('2024-11-05', '2024-11-05'),
             ('2025-03-26', '2025-03-26'),
-            ('2099-01-01', '2025-03-26'),
+            ('2025-06-18', '2025-06-18'),
+            ('2099-01-01', '2025-06-18'),
         ):
             with self.subTest(requested=requested):
                 requests = [
@@ -79,7 +81,30 @@ class StdioTests(unittest.TestCase):
     def test_list_tools_and_explicit_serve(self):
         listed = cli('--list-tools')
         self.assertEqual(listed.returncode, 0, listed.stderr.decode())
-        self.assertEqual({tool['name'] for tool in json.loads(listed.stdout)}, TOOLS)
+        tools = json.loads(listed.stdout)
+        self.assertEqual(len(tools), len(TOOLS))
+        self.assertEqual({tool['name'] for tool in tools}, TOOLS)
+        for tool in tools:
+            with self.subTest(tool=tool['name']):
+                self.assertEqual(tool.get('annotations'), {
+                    'readOnlyHint': True, 'destructiveHint': False,
+                    'idempotentHint': True, 'openWorldHint': False,
+                })
+        schemas = {tool['name']: tool['inputSchema'] for tool in tools}
+        self.assertEqual(schemas['opena2a_recommend']['properties']['include_reservations'],
+                         {'type': 'boolean', 'default': False})
+        text = {'type': 'string', 'minLength': 1}
+        for name, properties in (
+            ('quota_usage', {'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},
+                             'agent': text, 'model': text}),
+            ('models_cost', {'months': {'type': 'integer', 'minimum': 1, 'maximum': 24, 'default': 3},
+                             'account': text, 'model': text}),
+            ('strategy_check', {}),
+        ):
+            with self.subTest(schema=name):
+                self.assertEqual(schemas['opena2a_' + name], {
+                    'type': 'object', 'properties': properties, 'required': [], 'additionalProperties': False,
+                })
         explicit = cli('--serve', wire=b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
         self.assertEqual(explicit.returncode, 0, explicit.stderr.decode())
         self.assertEqual(json.loads(explicit.stdout)['result'], {})
@@ -123,13 +148,18 @@ class ToolTests(unittest.TestCase):
             'OPENA2A_CONFIG_DIR': str(self.config), 'OPENA2A_DATA_DIR': str(self.data),
         }))
 
-    def tool_result(self, name, /, **arguments):
+    def tool_reply(self, name, /, **arguments):
         from opena2a.mcp_server import serve
 
         incoming = io.BytesIO(json.dumps(call('opena2a_' + name, **arguments)).encode() + b'\n')
         outgoing = io.BytesIO()
         serve(incoming, outgoing)
-        return json.loads(outgoing.getvalue())['result']
+        return json.loads(outgoing.getvalue())
+
+    def tool_result(self, name, /, **arguments):
+        reply = self.tool_reply(name, **arguments)
+        self.assertIn('result', reply, reply)
+        return reply['result']
 
     def tool(self, name, /, **arguments):
         result = self.tool_result(name, **arguments)
@@ -205,16 +235,147 @@ class ToolTests(unittest.TestCase):
             _save_run(conn, 'orca', observed_at, ParseResult([
                 Observation(account, 'codex', 'default', 'weekly', 95, reset_at, observed_at),
             ]), None)
+            with conn:
+                conn.execute('INSERT INTO quota_reservations '
+                             '(reservation_id, account, pool, estimated_points, created_at, expires_at) '
+                             'VALUES (?, ?, ?, ?, ?, ?)', ('fixture', account, 'default', 3, observed_at, reset_at))
             changes_before = conn.execute('SELECT COUNT(*) FROM decisions').fetchone()[0]
-            with patch('opena2a.cli_recommend.request_refresh') as refresh:
-                recommendation = self.tool('recommend', role='worker', task='implement')
-                refresh.assert_not_called()
+            args = {'role': 'worker', 'task': 'implement'}
+            with (
+                patch('opena2a.cli_recommend._clock', return_value=(observed_at, now.astimezone().date())),
+                patch('opena2a.cli_recommend.request_refresh') as refresh,
+                patch('opena2a.router.reservations.acquire_reservation') as acquire,
+            ):
+                recommendation = self.tool('recommend', **args)
+                plain = self.tool('recommend', **args, include_reservations=False)
+                with_reservations = self.tool('recommend', **args, include_reservations=True)
+            refresh.assert_not_called()
+            acquire.assert_not_called()
             changes_after = conn.execute('SELECT COUNT(*) FROM decisions').fetchone()[0]
+            self.assertEqual([row[0] for row in conn.execute('SELECT reservation_id FROM quota_reservations')],
+                             ['fixture'])
         self.assertEqual(recommendation['role'], 'worker')
         self.assertEqual(recommendation['task_kind'], 'implement')
         self.assertEqual(recommendation['primary']['account'], account)
-        self.assertIn(95, [window['used_percent'] for window in recommendation['primary']['quota']['windows']])
+        quota = recommendation['primary']['quota']
+        self.assertIn(95, [window['used_percent'] for window in quota['windows']])
+        self.assertNotIn('reserved_points', quota)
+        self.assertEqual(plain['primary']['quota'], quota)
+        self.assertEqual(with_reservations['primary']['quota']['active_reservations'], 1)
+        self.assertEqual(with_reservations['primary']['quota']['reserved_points'], 3)
         self.assertEqual(changes_after, changes_before)
+
+    def test_quota_usage_reads_cached_data_without_syncing(self):
+        now = datetime(2030, 3, 10, 12, tzinfo=UTC)
+        with closing(open_db()) as conn, conn:
+            for agent, model, age in (
+                ('codex', 'fixture-a', 0), ('codex', 'fixture-b', 1),
+                ('claude', 'fixture-a', 1), ('codex', 'fixture-older', 31),
+            ):
+                started = format_utc(now - timedelta(days=age, hours=2))
+                conn.execute('INSERT INTO usage_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (
+                    f'{agent}-{model}', agent, model, started, None, 50, 100, 150, 10, 10, 10,
+                    'agentsview', format_utc(now), 'fixture',
+                ))
+
+        with (
+            patch('opena2a.store.open_db_readonly', wraps=open_db_readonly) as read_db,
+            patch('opena2a.quota.usage.utc_now', return_value=now),
+            patch('opena2a.quota.usage.sync_usage') as sync,
+            patch('subprocess.Popen') as popen,
+        ):
+            unfiltered = self.tool('quota_usage')
+            self.assertEqual(unfiltered['days'], 30)
+            self.assertEqual({(row['agent'], row['model']) for row in unfiltered['rows']}, {
+                ('claude', 'fixture-a'), ('codex', 'fixture-a'), ('codex', 'fixture-b'),
+            })
+            self.assertEqual(len(self.tool('quota_usage', agent='codex')['rows']), 2)
+            self.assertEqual(len(self.tool('quota_usage', model='fixture-a')['rows']), 2)
+            self.assertEqual(self.tool('quota_usage', days=1, agent='codex', model='fixture-a'), {
+                'days': 1, 'rows': [{'agent': 'codex', 'model': 'fixture-a', 'sessions': 1,
+                                     'input_tokens': 50, 'output_tokens': 100, 'cache_read_tokens': 150,
+                                     'cache_write_tokens': 10, 'cache_hit_ratio': 0.75,
+                                     'median_tokens_per_second': 10}],
+            })
+            full = self.tool('quota_usage', days=365)
+            self.assertEqual((full['days'], len(full['rows'])), (365, 4))
+        self.assertEqual(read_db.call_count, 5)
+        sync.assert_not_called()
+        popen.assert_not_called()
+
+    def test_models_cost_reads_cached_report_and_filters_account_and_model(self):
+        now = datetime(2030, 3, 10, 12, tzinfo=UTC)
+        (self.config / 'purchase-prices.toml').write_text('[task_usage]\nbilled_output = 50\n', encoding='utf-8')
+        first, second = '<test-a>', '<test-b>'
+        sol, astra = 'gpt-6.2-sol', 'gpt-6.2-astra'
+        with closing(open_db()) as conn:
+            for account, model, age in ((first, sol, 0), (first, astra, 0), (second, sol, 0), (second, astra, 100)):
+                route_id = f'{account}-{model}'
+                candidate = {'candidate_id': 'fixture', 'agent': 'codex', 'account': account, 'model': model,
+                             'effort': 'high', 'quota': {'pool': 'default'}, 'worker': None}
+                start = format_utc(now - timedelta(days=age, minutes=6))
+                end = format_utc(now - timedelta(days=age, minutes=1))
+                with conn:
+                    conn.execute('INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?)', (
+                        route_id, start, 'worker', 'implement', 1, json.dumps({'primary': candidate, 'fallbacks': []}),
+                    ))
+                record_start(conn, route_id, 'fixture', start, [])
+                record_finish(conn, route_id, 'fixture', end, [], 'completed')
+
+        with (
+            patch('opena2a.store.open_db_readonly', wraps=open_db_readonly) as read_db,
+            patch('opena2a.catalog.costbook.utc_now', return_value=now),
+        ):
+            report = self.tool('models_cost')
+            self.assertEqual(set(report), {'months', 'rows', 'task_usage', 'attribution'})
+            self.assertEqual(report['months'], 3)
+            self.assertEqual(report['task_usage']['billed_output'], 50)
+            self.assertEqual(report['attribution'], 'Artificial Analysis (https://artificialanalysis.ai)')
+            self.assertEqual({(row['account'], row['model']) for row in report['rows']},
+                             {(first, sol), (first, astra), (second, sol)})
+            self.assertEqual(len(self.tool('models_cost', account=first)['rows']), 2)
+            self.assertEqual(len(self.tool('models_cost', model=sol)['rows']), 2)
+            filtered = self.tool('models_cost', months=1, account=first, model=sol)
+            self.assertEqual(filtered['months'], 1)
+            row, = filtered['rows']
+            self.assertEqual((row['account'], row['model']), (first, sol))
+            self.assertEqual(set(row['costs']), {f'M{index}' for index in range(8)})
+            full = self.tool('models_cost', months=24)
+            self.assertEqual((full['months'], len(full['rows'])), (24, 4))
+        self.assertEqual(read_db.call_count, 5)
+
+    def test_strategy_check_reads_expectations_and_rule_lifecycle(self):
+        from opena2a.strategy import audit
+
+        (self.config / 'accounts.toml').write_text('account = []\n', encoding='utf-8')
+        expectations = self.config / 'strategy-expectations.toml'
+        expectations.write_text(
+            'version = 1\n[[expectation]]\nid = "fixture-dispatch"\nkind = "dispatch_recorded"\n'
+            'origin = "Human 2030-01-01"\nsummary = "Fixture expectation"\n', encoding='utf-8',
+        )
+        expectations.chmod(0o600)
+        with closing(open_db()):
+            pass
+        data = audit()
+        with patch('opena2a.strategy.open_db_readonly', wraps=open_db_readonly) as read_db:
+            report = self.tool('strategy_check')
+        read_db.assert_called_once_with(None)
+        self.assertTrue(report['configured'])
+        self.assertEqual(report['results'][0]['id'], 'fixture-dispatch')
+        self.assertEqual(report, {**data['expectations'], 'rule_lifecycle': data['rule_lifecycle']})
+        self.assertFalse((self.data / 'strategy').exists())
+
+    def test_rejects_invalid_reservations_and_read_only_tool_arguments(self):
+        cases = [
+            ('recommend', {'role': 'worker', 'task': 'implement', 'include_reservations': value})
+            for value in (1, 'false', None)
+        ]
+        cases += [('quota_usage', {'days': value}) for value in (0, 366, True)]
+        cases += [('models_cost', {'months': value}) for value in (0, 25, True)]
+        cases += [('models_cost', {'prices_path': 'fixture.toml'}), ('strategy_check', {'extra': True})]
+        for name, arguments in cases:
+            with self.subTest(name=name, arguments=arguments):
+                self.assertEqual(self.tool_reply(name, **arguments)['error']['code'], -32602)
 
     def test_health_and_provider_filtered_session_metadata(self):
         self.assertEqual(self.tool('daemon_health'), {'status': 'not_started'})
