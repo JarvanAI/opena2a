@@ -15,7 +15,9 @@ class RegistryError(ValueError):
 
 
 class ConflictError(RegistryError):
-    pass
+    def __init__(self, code, *, agent_name=None):
+        super().__init__(code)
+        self.agent_name = agent_name
 
 
 SCHEMA_VERSION = 2

@@ -21,11 +21,16 @@ class _Parser(argparse.ArgumentParser):
         raise RegistryError('invalid_arguments')
 
 
-def _parser():
+def _scoped_arguments():
     scoped = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     scoped.add_argument('--authority', help='registry authority ID')
     scoped.add_argument('--profile', help='registry profile ID')
     scoped.add_argument('--db', type=Path, help='native registry database')
+    return scoped
+
+
+def _parser():
+    scoped = _scoped_arguments()
     parser = _Parser(prog='opena2a registry', parents=[scoped], description='Inspect and maintain the private agent registry')
     commands = parser.add_subparsers(dest='command', required=True)
     observe = commands.add_parser('observe', parents=[scoped], help='record a scoped observation')
@@ -99,8 +104,8 @@ def _configured_sources():
 
 def _settings(args):
     authority, profile = getattr(args, 'authority', None), getattr(args, 'profile', None)
-    override = getattr(args, 'to', None) or getattr(args, 'db', None)
-    topology = args.command in ('refresh', 'audit', 'recover')
+    override = (args.to if args.command == 'migrate' else None) or getattr(args, 'db', None)
+    topology = args.command in ('refresh', 'audit', 'recover', 'init', 'send')
     if authority is not None and profile is not None and override and not topology:
         return AuthorityScope(authority, profile), override, None, None
     daemon, sources = _configured_sources()

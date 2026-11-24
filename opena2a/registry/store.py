@@ -182,13 +182,21 @@ class AgentRegistry:
 
     def list_agents(self, scope):
         with self._connection() as conn:
-            return [_record(row) for row in conn.execute(
-                f'SELECT * FROM {TABLE} WHERE {_SCOPE} ORDER BY agent_name', scope.key())]
+            return list(self._scoped_agents(conn, scope))
+
+    @staticmethod
+    def _scoped_agents(conn, scope):
+        return (_record(row) for row in conn.execute(
+            f'SELECT * FROM {TABLE} WHERE {_SCOPE} ORDER BY agent_name', scope.key()))
+
+    def _find_by_terminal(self, conn, scope, terminal_handle):
+        return [row for row in self._scoped_agents(conn, scope)
+                if row.binding_diagnostics.get('terminalHandle') == terminal_handle]
 
     def find_by_terminal(self, scope, terminal_handle):
         required_text(terminal_handle, 'terminal_handle')
-        return [row for row in self.list_agents(scope)
-                if row.binding_diagnostics.get('terminalHandle') == terminal_handle]
+        with self._connection() as conn:
+            return self._find_by_terminal(conn, scope, terminal_handle)
 
     def resolve_alias(self, scope, alias):
         if not isinstance(alias, str) or not alias:
@@ -201,7 +209,7 @@ class AgentRegistry:
         return AliasResolution(alias, len(matches) > 1, tuple(matches))
 
     def _observe(self, obs, *, expected=UNSET, expected_role=UNSET, expected_brand=UNSET,
-                 expected_generation=None, rootorc_takeover=False, metadata_only=False):
+                 expected_generation=None, rootorc_takeover=False, metadata_only=False, rebind=None):
         scope = AuthorityScope(obs.authority_id, obs.profile_id)
         name = agent_name(obs.agent_name)
         brand = normalize_brand(obs.brand)
@@ -251,21 +259,34 @@ class AgentRegistry:
 
             role = None if obs.clear_role else obs.role if obs.role is not None else previous.get('role')
             if current and current.role == 'rootorc' and (role != 'rootorc' or changed and not rootorc_takeover):
-                raise ConflictError('rootorc_takeover_required')
+                raise ConflictError('rootorc_takeover_required', agent_name=name)
+            if changed and rebind is False:
+                raise ConflictError('name_binding_differs')
             if current and parse_time(observed_at) <= parse_time(current.last_observed_at):
                 if changed:
                     raise ConflictError('stale_binding_observation')
                 return current
 
-            if diag['bindingState'] == 'live' and (changed or not current
+            if diag['bindingState'] == 'live' and (rebind is not None or changed or not current
                     or current.binding_diagnostics['bindingState'] != 'live'):
                 claim = _claim(binding)
-                for row in conn.execute(f'SELECT * FROM {TABLE} WHERE {_SCOPE} AND agent_name != ?',
-                                        (*scope.key(), name)):
-                    owner = _record(row)
+                owners = (self._scoped_agents(conn, scope) if rebind is None else
+                          self._find_by_terminal(conn, scope, binding['terminalHandle']))
+                for owner in owners:
+                    if owner.agent_name == name:
+                        continue
                     reserved = owner.role == 'rootorc' or owner.binding_diagnostics.get('bindingState') == 'live'
                     if reserved and _claim(_binding(owner)) == claim:
-                        raise ConflictError('registry_endpoint_claimed')
+                        if rebind is None:
+                            raise ConflictError('registry_endpoint_claimed')
+                        if owner.role == 'rootorc':
+                            raise ConflictError('rootorc_takeover_required', agent_name=owner.agent_name)
+                        if not rebind:
+                            raise ConflictError('terminal_already_registered')
+                        # Release the previous claim in the same transaction as the new one.
+                        stale = dict(owner.binding_diagnostics, bindingState='stale', staleReason='terminal_rebound')
+                        conn.execute(f'UPDATE {TABLE} SET binding_diagnostics_json = ? WHERE {_KEY}',
+                                     (encode_json(stale), *scope.key(), owner.agent_name))
             aliases = _aliases(name, previous.get('aliases', ()), obs.aliases)
             ref = current.binding_ref if current and not changed else canonical_ref(binding)
             generation = current.binding_generation + int(changed) if current else 1
@@ -286,8 +307,9 @@ class AgentRegistry:
                 conn.execute(_INSERT, _values(data))
             return self._get(conn, scope, name)
 
-    def observe(self, observation):
-        return self._observe(observation)
+    def observe(self, observation, *, rebind=None):
+        """Observe normally, or enforce agent-init binding rules when rebind is a bool."""
+        return self._observe(observation, rebind=rebind)
 
     def verify(self, record):
         fresh = AgentRegistry(self.database, read_only=True).get_agent(
