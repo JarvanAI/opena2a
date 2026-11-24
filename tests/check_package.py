@@ -220,6 +220,12 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/quota/collect.py',
         'opena2a/sessions/claude_branch_reader.py',
         'opena2a/cli_session.py',
+        'opena2a/cli_registry.py',
+        'opena2a/registry/__init__.py',
+        'opena2a/registry/schema.py',
+        'opena2a/registry/store.py',
+        'opena2a/registry/collect.py',
+        'opena2a/registry/recovery.py',
         'opena2a/cli_recommend.py',
         'opena2a/cli_dispatch.py',
         'opena2a/data/rules/recommend.toml',
@@ -524,7 +530,7 @@ def check_package():
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
                         ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
-        for command in ('recommend', 'report', 'dispatch'):
+        for command in ('recommend', 'report', 'dispatch', 'registry'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
         result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
         if not all(flag in result.stdout for flag in ('--confirm', '--pause-until', '--event-id', '--step')):
@@ -574,7 +580,7 @@ def main():
         return 1
     print(f'Package check passed: {wheel_name}')
     print(f'Installed module: {module_path}')
-    print('Verified --help, /api/directory, installed --demo, and all Web UI resources against source SHA-256.')
+    print('Verified --help, registry --help, /api/directory, installed --demo, and all Web UI resources against source SHA-256.')
     return 0
 
 

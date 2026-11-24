@@ -22,6 +22,7 @@ commands:
   playbook    List or read operations playbooks.
   quota       Refresh and inspect quota observations.
   recommend   Get quota-aware routes for a role and task.
+  registry    Inspect and maintain the private agent registry.
   report      Record dispatch start and finish.
   rootorc     Plan a backup, register a handoff, or take over a Run.
   session     Inspect, read, or relocate Claude Code sessions.
@@ -47,6 +48,9 @@ def _host(value):
 
 def main(argv=None):
     args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == 'registry':
+        from . import cli_registry
+        return cli_registry.main(args_list[1:])
     if args_list and args_list[0] == "rootorc":
         from . import cli_rootorc
         return cli_rootorc.main(args_list[1:])

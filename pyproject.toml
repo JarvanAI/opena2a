@@ -25,7 +25,7 @@ session-distill = "opena2a.handoff.cli:distill_main"
 session-search = "opena2a.handoff.cli:search_main"
 
 [tool.setuptools]
-packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon", "opena2a.ops", "opena2a.sessions", "opena2a.handoff", "opena2a.handoff.core",
+packages = ["opena2a", "opena2a.catalog", "opena2a.quota", "opena2a.router", "opena2a.daemon", "opena2a.ops", "opena2a.registry", "opena2a.sessions", "opena2a.handoff", "opena2a.handoff.core",
             "opena2a.handoff.outputs", "opena2a.handoff.search"]
 
 [tool.setuptools.package-data]
