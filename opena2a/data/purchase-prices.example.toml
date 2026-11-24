@@ -1,0 +1,35 @@
+# Copy to ~/.config/opena2a/purchase-prices.toml (chmod 600).
+# The file is optional. Replace synthetic prices and match the placeholder IDs
+# in accounts.toml. Use the recurring amount actually paid for one month.
+# The report applies this price to each selected month with recorded attempts.
+
+[accounts."<codex-plus>"]
+monthly_price = 12.34
+currency = "USD" # Defaults to USD. Comparisons with API prices use USD.
+
+[accounts."<agy-ultra-2>"]
+monthly_price = 56.78
+currency = "USD"
+
+# Optional assumptions for this pool. M1 needs its quota multiplier. M6
+# needs a multiplier, utilization, and a baseline API-equivalent budget in USD.
+# M2 uses comparable local quota samples first. A configured utilization also
+# scales its projected capacity. Baseline tasks are optional input for M2
+# with a multiplier and utilization when there is no observed capacity.
+[accounts."<agy-ultra-2>".pools.gemini]
+quota_multiplier = 2
+baseline_api_budget = 60
+utilization = 0.75
+# baseline_tasks = 40
+# weight = 1.0 # Optional relative capability weight for M3, M5 and M6.
+
+# Optional representative task profile, shared by all models in the report.
+# This enables per-million-token estimates. Use disjoint token categories,
+# with any reasoning tokens included in billed_output. Omitted counts are zero.
+# With no task profile, M4 uses the task-cost benchmark from the local AA snapshot.
+# [task_usage]
+# uncached_input = 10000
+# billed_output = 2000
+# cache_read = 0
+# cache_write = 0
+# extra_cost = 0.0 # Fixed cash cost in USD for this task profile.

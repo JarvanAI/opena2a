@@ -216,6 +216,8 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/data/static-models.toml',
         'opena2a/data/rules/tiers.toml',
         'opena2a/data/accounts.example.toml',
+        'opena2a/data/purchase-prices.example.toml',
+        'opena2a/catalog/costbook.py',
         'opena2a/data/rules/quota.toml',
         'opena2a/quota/collect.py',
         'opena2a/quota/monthly_capacity.py',
@@ -545,7 +547,7 @@ def check_package():
                         ('registry', 'rebind'),
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
                         ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'),
-                        ('quota', 'switch-complete'), ('quota', 'capacity')):
+                        ('quota', 'switch-complete'), ('quota', 'capacity'), ('models', 'cost')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
         for command in ('recommend', 'report', 'dispatch', 'registry'):
             _run([str(entrypoint), command, '--help'], cwd=temp, env=env, timeout=15)
