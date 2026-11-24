@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 import math
 from pathlib import Path
 import re
@@ -21,6 +21,8 @@ RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
 ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
 A2AOPS_RULE = 'R-a2aops-route'
+AUTONOMY_STAGES = ('A', 'B', 'C')
+DEFAULT_RULE_REVIEW_DAYS = 14
 _RULE_IDS = frozenset({
     'R-daily-medium', 'R-super-pool', 'R-specialty',
     'R-agy-no-orchestrator', 'R-worker-order', 'R-cursor-composer', 'R-subscription-expiry',
@@ -51,9 +53,12 @@ class RuleMetadata:
     version: int
     basis: str = field(repr=False)
     premise: str = field(repr=False)
-    expires: date | None
-    advice_ids: tuple[str, ...]
+    expires: str | None = None
+    advice_ids: tuple[str, ...] = ()
     confirm_with_human: bool = False
+    autonomy_stage: str = 'A'
+    # Preserve the recommendation warning for existing native TOML dates.
+    legacy_expiry: date | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,7 @@ class RouteRules:
     daily_task_defaults: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     super_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     a2aops_model: ModelSelector | None = None
+    rule_review_days: int = DEFAULT_RULE_REVIEW_DAYS
 
     @property
     def task_kinds(self) -> frozenset[str]:
@@ -326,6 +332,20 @@ def _plan_exclusions(value: object, combos: set, all_tasks: frozenset[str]) -> d
     return result
 
 
+def _rule_expiry(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) is date:  # Retain support for existing unquoted TOML local dates.
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise RouteRulesError('field')
+
+
 def _metadata(value: object, version: int, *, has_a2aops: bool) -> dict[str, RuleMetadata]:
     required = {'R-rootorc-claude'} if version <= 5 else {'R-rootorc-chain', 'R-plan-exclusions'}
     if has_a2aops:
@@ -335,19 +355,23 @@ def _metadata(value: object, version: int, *, has_a2aops: bool) -> dict[str, Rul
     result = {}
     references = set()
     for rule_id, entry in value.items():
-        if not isinstance(entry, dict) or entry.keys() - {'basis', 'premise', 'expires', 'advice_ids', 'confirm_with_human'}:
+        if not isinstance(entry, dict) or entry.keys() - {
+            'basis', 'premise', 'expires', 'advice_ids', 'confirm_with_human', 'autonomy_stage',
+        }:
             raise RouteRulesError('field')
         basis, premise, expires = entry.get('basis'), entry.get('premise'), entry.get('expires')
         confirm = entry.get('confirm_with_human', False)
-        if type(confirm) is not bool:
+        stage = entry.get('autonomy_stage', 'A')
+        if type(confirm) is not bool or stage not in AUTONOMY_STAGES:
             raise RouteRulesError('field')
         if not all(isinstance(text, str) and text.strip() for text in (basis, premise)):
             raise RouteRulesError('field')
-        if expires is not None and (not isinstance(expires, date) or isinstance(expires, datetime)):
-            raise RouteRulesError('field')
         advice_ids = _strings(entry.get('advice_ids', []), 'advice_reference')
         references.update(advice_ids)
-        result[rule_id] = RuleMetadata(version, basis, premise, expires, advice_ids, confirm)
+        result[rule_id] = RuleMetadata(
+            version, basis, premise, _rule_expiry(expires), advice_ids, confirm, stage,
+            legacy_expiry=expires if type(expires) is date else None,
+        )
     if references and references - load_advice_ids():
         raise RouteRulesError('advice_reference')
     return result
@@ -389,7 +413,10 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
                         'task_models task_defaults')
     worker = _section(data, 'worker', 'agents tiers cursor_models', 'tasks weak_models models defaults exclude_models')
     blocked = _section(data, 'blocked', 'models')
-    expiry = _section(data, 'expiry', 'grok_review_days')
+    expiry = _section(data, 'expiry', 'grok_review_days', 'rule_review_days')
+    rule_review_days = expiry.get('rule_review_days', DEFAULT_RULE_REVIEW_DAYS)
+    if type(rule_review_days) is not int or rule_review_days < 0:
+        raise RouteRulesError('field')
     capacity = _section(data, 'capacity', 'sample_days min_samples min_unknown_remaining_points max_open_outcome_hours')
     posture = _section(data, 'posture', 'save_below push_at_least push_reset_minutes push_min_credits')
     daily_tasks, super_tasks = _tasks(daily['tasks']), _tasks(frontier['tasks'])
@@ -507,7 +534,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         rootorc_chain=rootorc_chain,
         daily_task_models=daily_task_models,
         daily_task_defaults=daily_task_defaults,
-        super_task_models=super_task_models, a2aops_model=a2aops_model,
+        super_task_models=super_task_models, a2aops_model=a2aops_model, rule_review_days=rule_review_days,
     )
 
 

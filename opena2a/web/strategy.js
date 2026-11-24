@@ -91,6 +91,21 @@ function renderExpectations(report) {
   byId('expectations').replaceChildren(...rows);
 }
 
+function renderLifecycle(report) {
+  const rows = [];
+  for (const rule of report?.expiring_rules || []) {
+    if (!rule.needs_review) continue;
+    const status = rule.status === 'expired' ? '已到期，需核对' : '即将到期，需核对';
+    rows.push(node('li', `${rule.rule_id} · ${rule.expires} · ${status}`, 'warning'));
+  }
+  for (const [id, rule] of Object.entries(report?.streaks || {})) {
+    const eligible = rule.eligible_for_stage_b ? ' · 可考虑阶段 B' : '';
+    rows.push(node('li', `${id} · 阶段 ${rule.stage} · 连续原样批准 ${rule.streak} 次${eligible}`));
+  }
+  byId('rule-lifecycle-section').hidden = rows.length === 0;
+  byId('rule-lifecycle').replaceChildren(...rows);
+}
+
 function renderCoverage(view) {
   const rows = view.gaps.map((gap) => node('li', `${gap.role} · 缺少可核对的路由规则`, 'pending'));
   for (const route of view.backup_coverage) {
@@ -170,6 +185,7 @@ async function refresh() {
     status.textContent = `快照 ${view.snapshot} · ${view.captured_at}`;
     renderRoutes(view);
     renderExpectations(view.expectations);
+    renderLifecycle(view.rule_lifecycle);
     renderCoverage(view);
     renderReview(view.llm_review);
   } catch (_) {
@@ -182,7 +198,7 @@ async function refresh() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { reviewViewModel, renderReview };
+  module.exports = { reviewViewModel, renderReview, renderLifecycle };
 }
 if (typeof document !== 'undefined') {
   byId('reload').addEventListener('click', refresh);

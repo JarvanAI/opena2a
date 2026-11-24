@@ -402,7 +402,7 @@ def recommend(
     if any(warning.startswith(('label_', 'default_', 'specialty_', 'aa_slug_')) for warning in catalog.warnings):
         warnings['catalog_premise_review'] = None
     for rule_id, meta in rules.metadata.items():
-        if meta.expires is not None and meta.expires < today:
+        if meta.legacy_expiry is not None and meta.legacy_expiry < today:
             warnings[f'rule_premise_review:{rule_id}'] = None
 
     def reason(rule, fact):

@@ -11,6 +11,7 @@ from .router.rules import A2AOPS_RULE, RouteRulesError
 from .store import open_db_readonly
 from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_settings
+from .strategy_lifecycle import refresh_rule_lifecycle
 from .strategy_review import review_status
 from .strategy_review_diff import build_diff
 
@@ -55,7 +56,7 @@ def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
         'routes': [], 'expectations': None, 'backup_coverage': [], 'quota_context': None,
-        'dispatch_audit': None, 'llm_review': None,
+        'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
     database = root.parent / 'opena2a.sqlite'
@@ -77,6 +78,8 @@ def strategy_view(root: Path) -> dict:
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
                 confirmed=baseline.name if baseline else None, expectations=current.get('expectations'),
                 backup_coverage=current.get('backup_coverage', []), quota_context=current.get('quota_context'))
+    if (lifecycle := current.get('rule_lifecycle')) is not None:
+        view['rule_lifecycle'] = refresh_rule_lifecycle(lifecycle, root)
     changes = {}
     try:
         start, _, source = select_snapshots(root, None, latest, effective_only=True, allow_first=True)

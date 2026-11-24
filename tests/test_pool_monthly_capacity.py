@@ -179,12 +179,13 @@ class MonthlyCapacityTests(unittest.TestCase):
         folder = before.parent
         legacy = json.loads(before.read_text())
         legacy.pop('quota_context', None)
+        lifecycle = legacy.pop('rule_lifecycle')
         before.write_text(json.dumps(legacy))
         self.assertIsNone(strategy_view(folder).get('quota_context'))
         self.assertEqual(self.invoke('strategy', 'confirm', '--snapshot', before.name), (0, before.name + '\n', ''))
         code, out, err = self.invoke('strategy', 'check', '--json')
         self.assertEqual((code, err), (0, ''))
-        self.assertEqual(json.loads(out), legacy['expectations'])
+        self.assertEqual(json.loads(out), {**legacy['expectations'], 'rule_lifecycle': lifecycle})
         for month, points in ((2, 2), (3, 4)):
             for day in (2, 3, 4):
                 self.outcome(month, day, points)

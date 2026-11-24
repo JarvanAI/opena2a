@@ -56,6 +56,11 @@ class CliStrategyTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         return self.data / 'strategy' / out.strip()
 
+    def assert_check_passes(self):
+        code, out, err = self.invoke('check', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['violations'], 0)
+
     def expectation(self, model='claude/fable', *, path=None):
         path = path or self.data.parent / 'config' / 'strategy-expectations.toml'
         path.write_text(f"""version = 1
@@ -74,7 +79,7 @@ summary = "Fixture private rule summary"
 
     def test_check_is_read_only_and_snapshot_records_failed_expectations(self):
         self.expectation()
-        self.assertEqual(self.invoke('check'), (0, '', ''))
+        self.assert_check_passes()
         self.assertFalse((self.data / 'strategy').exists())
         proposal = self.expectation('claude/opus/xhigh', path=self.root / 'proposal.toml')
         code, out, err = self.invoke('check', '--expectations', str(proposal))
@@ -95,7 +100,7 @@ summary = "Fixture private rule summary"
         path = self.expectation()
         example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
         path.write_bytes(example.read_bytes())
-        self.assertEqual(self.invoke('check'), (0, '', ''))
+        self.assert_check_passes()
         proposed = self.root / 'old-default.toml'
         proposed.write_text(RULES_PATH.read_text().replace('codex/gpt-6.2-sol/high', 'codex/gpt-6.2-sol/medium'),
                             encoding='utf-8')
@@ -120,7 +125,7 @@ summary = "Fixture private rule summary"
         path = self.expectation()
         example = RULES_PATH.parents[1] / 'strategy-expectations.example.toml'
         path.write_bytes(example.read_bytes())
-        self.assertEqual(self.invoke('check'), (0, '', ''))
+        self.assert_check_passes()
         variants = (
             ('model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra"',
              'model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "pro"'),

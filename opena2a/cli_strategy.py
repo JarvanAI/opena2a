@@ -12,10 +12,11 @@ import sys
 from .cli_recommend import FixedErrorParser, print_route_error
 from .paths import data_dir
 from .quota.accounts import AccountError
-from .router.rules import RouteRulesError
+from .router.rules import RouteRulesError, load_route_rules
 from .runner import CommandError
 from .store import StoreError, open_db
 from .strategy import CHOICE_FIELDS, audit, compare, confirm, mark_reviewed, read_snapshot, select_snapshots, snapshot
+from .strategy_lifecycle import record_approval_event, rule_lifecycle
 
 
 def _choice_text(choice: dict | None) -> str:
@@ -24,6 +25,34 @@ def _choice_text(choice: dict | None) -> str:
     effort = f"/{choice['effort']}" if choice['effort'] else ''
     worker = f" (worker {_choice_text(choice['worker'])})" if choice.get('worker') else ''
     return f"{choice['agent']}/{choice['model']}{effort} {choice['account']}{worker}"
+
+
+def _print_expiry(report: dict, *, warnings_only: bool = False) -> None:
+    for row in report['expiring_rules']:
+        if warnings_only and not row['needs_review']:
+            continue
+        review = ' needs_review' if row['needs_review'] else ''
+        print(f"{row['rule_id']} {row['status']} {row['expires']} ({row['days_remaining']} days){review}")
+
+
+def _lifecycle(root: Path, args) -> None:
+    rules = load_route_rules()
+    if (args.record_approval is None) != (args.outcome is None):
+        raise RouteRulesError('invalid_arguments')
+    if args.record_approval is not None:
+        rule = rules.metadata.get(args.record_approval)
+        if rule is None:
+            raise RouteRulesError('approval_rule_id')
+        outcome = 'approved_as_proposed' if args.outcome == 'approved' else 'overridden'
+        record_approval_event(root, rule_id=args.record_approval, outcome=outcome, stage=rule.autonomy_stage)
+    report = rule_lifecycle(rules, root)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+        return
+    _print_expiry(report)
+    for rule_id, row in report['streaks'].items():
+        eligible = ' · eligible for Stage B' if row['eligible_for_stage_b'] else ''
+        print(f"{rule_id} Stage {row['stage']} · {row['streak']} consecutive unmodified approvals{eligible}")
 
 
 def _print_diff(result: dict) -> None:
@@ -163,9 +192,14 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     capture = commands.add_parser('snapshot', help='Evaluate every role and task kind against cached facts.')
     capture.add_argument('--label', default='strategy', help='Assign a short name to the snapshot.')
-    check = commands.add_parser('check', help='Check private expectations against cached routing.')
+    check = commands.add_parser('check', help='Check private expectations and flag rule expirations.')
     check.add_argument('--json', action='store_true')
     check.add_argument('--run', help='Reconcile this Orca Run before checking dispatch records.')
+    lifecycle = commands.add_parser('lifecycle', help='Inspect rule expiry and Human approval streaks.')
+    lifecycle.add_argument('--json', action='store_true')
+    lifecycle.add_argument('--record-approval', metavar='RULE_ID', help='Record one explicit Human decision.')
+    lifecycle.add_argument('--outcome', choices=('approved', 'overridden'),
+                           help='Use approved when Human approved the proposal unchanged.')
     commands.add_parser('version', help='Print the effective strategy version.')
     for command in (capture, check):
         command.add_argument('--rules', type=Path, help='Preview an alternate routing rules TOML file.')
@@ -199,9 +233,10 @@ def main(argv: list[str] | None = None) -> int:
 
                 with closing(open_db()) as conn:
                     dispatch = audit_run(conn, args.run, None, format_utc())
-            report = audit(rules_path=args.rules, expectations_path=args.expectations, dispatch=dispatch)['expectations']
+            data = audit(rules_path=args.rules, expectations_path=args.expectations, dispatch=dispatch)
+            report = data['expectations']
             if args.json:
-                print(json.dumps(report, ensure_ascii=False))
+                print(json.dumps({**report, 'rule_lifecycle': data['rule_lifecycle']}, ensure_ascii=False))
             else:
                 for row in report['results']:
                     if row.get('kind') == 'dispatch_recorded' and row['status'] == 'fail':
@@ -209,7 +244,10 @@ def main(argv: list[str] | None = None) -> int:
                     for route in row['routes']:
                         scope = '/'.join(filter(None, (route['role'], route['task_kind'], route['specialty'])))
                         print(f"{row['id']} {scope}")
+                _print_expiry(data['rule_lifecycle'], warnings_only=True)
             return int(bool(report['violations']))
+        elif args.command == 'lifecycle':
+            _lifecycle(root, args)
         elif args.command == 'version':
             from .cli_recommend import _clock
             from .strategy_version import refresh_version

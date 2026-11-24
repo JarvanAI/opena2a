@@ -8,6 +8,7 @@ import re
 
 from .cli_recommend import _clock, build_routing_catalog
 from .daemon.delivery import atomic_private_text
+from .paths import data_dir
 from .quota.accounts import load_accounts
 from .quota.forecast import load_quota_rules, valid_reset_credits
 from .quota.model import PERIODS, POOLS, ResetCredits
@@ -19,6 +20,7 @@ from .router.recommend import Candidate, RouteRequest, recommend
 from .router.rules import ROLES, RULES_PATH, RouteRulesError, load_route_rules
 from .store import open_db, open_db_readonly
 from .strategy_config import load_expectations, load_settings
+from .strategy_lifecycle import rule_lifecycle
 from .timeutil import format_utc, utc_now
 
 _LABEL = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}')
@@ -200,7 +202,7 @@ def _quota_context(conn, accounts, rules, now):
 
 def audit(*, rules_path: Path | None = None, expectations_path: Path | None = None,
           database: Path | None = None, initialize: bool = False, at: str | None = None,
-          dispatch=None) -> dict:
+          dispatch=None, strategy_dir: Path | None = None) -> dict:
     """Evaluate strategies from one SQLite read transaction without recording decisions."""
     path = RULES_PATH if rules_path is None else rules_path
     try:
@@ -213,6 +215,8 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
     expectations, expectations_digest = load_expectations(rules, expectations_path)
     accounts, quota_rules = load_accounts(), load_quota_rules()
     now, today = _clock() if at is None else (at, utc_now(at).astimezone().date())
+    if strategy_dir is None:
+        strategy_dir = (Path(database).parent if database is not None else data_dir()) / 'strategy'
     routes, ranked_routes = [], []
     connect = open_db if initialize else open_db_readonly
     preview = (rules_path is not None and path.resolve() != RULES_PATH.resolve()) or expectations_path is not None
@@ -245,6 +249,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
             key: {'basis': _public_basis(meta.basis), 'confirm_with_human': meta.confirm_with_human}
             for key, meta in rules.metadata.items()
         },
+        'rule_lifecycle': rule_lifecycle(rules, strategy_dir, today=today),
         'backup_coverage': _backup_coverage(rules, catalog, accounts, today, ranked_routes),
         **({'quota_context': quota_context} if quota_context else {}),
     }
@@ -265,7 +270,7 @@ def snapshot(root: Path, label: str, *, rules_path: Path | None = None,
              expectations_path: Path | None = None) -> str:
     if not _LABEL.fullmatch(label):
         raise RouteRulesError('strategy_label')
-    data = audit(rules_path=rules_path, expectations_path=expectations_path, initialize=True)
+    data = audit(rules_path=rules_path, expectations_path=expectations_path, initialize=True, strategy_dir=root)
     return save_snapshot(root, label, data)
 
 
