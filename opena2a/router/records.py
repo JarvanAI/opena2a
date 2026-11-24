@@ -18,12 +18,13 @@ from ..quota.model import PERIODS, POOLS, valid_percent
 from ..timeutil import format_utc, utc_now
 from .capacity import UNCERTAIN_FLAGS, TaskDelta
 from .launch import valid_model_id
+from .reservations import bind_reservation, release_reservation
 from .rules import ROLES, RouteRules, load_route_rules
 
 if TYPE_CHECKING:
     from .recommend import Recommendation
 
-FINISH_STATUSES = ('completed', 'failed', 'cancelled')
+FINISH_STATUSES = ('completed', 'failed', 'cancelled', 'rejected', 'rework')
 HUMAN_RATINGS = ('positive', 'neutral', 'negative')
 
 
@@ -87,14 +88,17 @@ def lookup_candidate(conn, route_id: str, candidate_id: str) -> StoredCandidate:
     row = conn.execute('SELECT role, payload FROM decisions WHERE route_id = ?', (route_id,)).fetchone()
     if row is None:
         raise ReportError('route_unknown')
-    payload = json.loads(row['payload'])
+    return decision_candidate(json.loads(row['payload']), row['role'], candidate_id)
+
+
+def decision_candidate(payload, role, candidate_id):
     for candidate in (payload['primary'], *payload['fallbacks']):
         if candidate is None:
             continue
-        if candidate['candidate_id'] == candidate_id and row['role'] in ROLES:
-            return StoredCandidate(row['role'], candidate)
+        if candidate['candidate_id'] == candidate_id and role in ROLES:
+            return StoredCandidate(role, candidate)
         worker = candidate['worker']
-        if worker is not None and worker['candidate_id'] == candidate_id and row['role'] == 'suborc':
+        if worker is not None and worker['candidate_id'] == candidate_id and role == 'suborc':
             return StoredCandidate('worker', worker)
     raise ReportError('candidate_unknown')
 
@@ -183,7 +187,7 @@ def _bind_dispatch(conn, key, candidate_id, data, link):
 
 def _report(
     conn, route_id: str, candidate_id: str, phase: str, now: str, windows: list[QuotaRow],
-    status: str, human_rating: str | None, link: DispatchLink | None = None,
+    status: str, human_rating: str | None, link: DispatchLink | None = None, reservation_id: str | None = None,
 ) -> ReportReceipt:
     now = format_utc(now)
     try:
@@ -210,6 +214,10 @@ def _report(
                 readings = json.loads(previous['start_windows'])
             if link is not None:
                 _bind_dispatch(conn, key, candidate_id, candidate.data, link)
+                if reservation_id is not None:
+                    bind_reservation(conn, reservation_id, route_id=route_id, dispatch_id=link.dispatch_id, now=now)
+                    if previous is not None and previous['finished_at'] is not None:
+                        release_reservation(conn, reservation_id=reservation_id, now=now)
         else:
             if previous['finished_at'] is not None:
                 readings = json.loads(previous['end_windows'])
@@ -220,13 +228,18 @@ def _report(
                     'WHERE route_id = ? AND target_role = ?',
                     (now, status, human_rating, json.dumps(readings), *key),
                 )
+            dispatch = conn.execute(
+                'SELECT dispatch_id FROM dispatch_links WHERE route_id = ? AND target_role = ?', key,
+            ).fetchone()
+            if dispatch is not None:
+                release_reservation(conn, route_id=route_id, dispatch_id=dispatch['dispatch_id'], now=now)
     warnings = tuple(flag for flag in UNCERTAIN_FLAGS if any(flag in row['flags'] for row in readings))
     return ReportReceipt(route_id, candidate_id, phase, status, warnings if readings else ('quota_no_data',))
 
 
 def record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], *,
-                 link: DispatchLink | None = None) -> ReportReceipt:
-    return _report(conn, route_id, candidate_id, 'start', now, windows, 'started', None, link)
+                 link: DispatchLink | None = None, reservation_id: str | None = None) -> ReportReceipt:
+    return _report(conn, route_id, candidate_id, 'start', now, windows, 'started', None, link, reservation_id)
 
 
 def record_finish(

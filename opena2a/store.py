@@ -409,6 +409,22 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             synced_at TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE quota_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            account TEXT NOT NULL,
+            pool TEXT NOT NULL,
+            route_id TEXT,
+            dispatch_id TEXT,
+            holder TEXT,
+            estimated_points REAL NOT NULL CHECK (estimated_points > 0),
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            released_at TEXT
+        )""",
+        """CREATE INDEX quota_res_active ON quota_reservations(account, pool, expires_at)
+           WHERE released_at IS NULL""",
+    ),
 )
 
 
@@ -441,6 +457,7 @@ def open_db(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(target)
     try:
         conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA busy_timeout = 5000')
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute('PRAGMA journal_mode = WAL')
 

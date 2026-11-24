@@ -18,6 +18,7 @@ EFFORT_ORDER = {effort: idx for idx, effort in enumerate(EFFORTS)}
 AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh')
 STATIC_AGENTS = frozenset({'claude', 'dsh'})
 COMMAND_TIMEOUT = 30
+_MODEL_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}')
 _GROK_LINE_RE = re.compile(r'^\s*[-*]\s+(\S+)')
 _STATIC_MODELS_PATH = Path(__file__).resolve().parents[1] / 'data' / 'static-models.toml'
 
@@ -33,6 +34,13 @@ class InventoryError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+def valid_model_id(value: object, *, allow_space: bool = False) -> bool:
+    if not isinstance(value, str) or len(value) > 128:
+        return False
+    parts = value.split(' ') if allow_space else [value]
+    return all(_MODEL_TOKEN.fullmatch(part) for part in parts)
 
 
 def _load_static_config() -> dict[str, Any]:

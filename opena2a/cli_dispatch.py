@@ -13,6 +13,7 @@ from .quota.forecast import load_quota_rules
 from .router.launch import LaunchError, call_orca, checked_launch, launch_argv, valid_handle, worker_selection
 from .router.recommend import RouteRequest
 from .router.records import Deviation, DispatchLink, ReportError, record_start
+from .router.reservations import ReservationError, acquire_reservation, limiting_window, release_reservation
 from .router.rules import ROLES, load_route_rules
 from .store import StoreError, open_db
 
@@ -32,7 +33,7 @@ def _remove_option(argv, name):
     return value, argv
 
 
-def _start_worker(conn, candidate, deviation, arguments, accounts, quota_rules, now):
+def _start_worker(conn, candidate, deviation, arguments, accounts, quota_rules, now, *, reuse_warm=False):
     spec = candidate.launch if candidate else None
     terminal, worker_args = _remove_option(arguments, '--terminal')
     if terminal is not None and not valid_handle(terminal, 'term_'):
@@ -48,6 +49,23 @@ def _start_worker(conn, candidate, deviation, arguments, accounts, quota_rules, 
         raise LaunchError('dispatch_arguments_invalid') from None
     if '--from' not in flags and valid_handle(os.environ.get('ORCA_TERMINAL_HANDLE'), 'term_'):
         worker_args.extend(['--from', os.environ['ORCA_TERMINAL_HANDLE']])
+    warm_terminal = None
+    if reuse_warm and not terminal and candidate is not None:
+        from .router.warm import find_warm_terminal
+
+        worktree, cold_args = _remove_option(worker_args, '--worktree')
+        placement = {'--on', '--environment', '--pairing-code', '--repo', '--name',
+                     '--base-branch', '--display-name', '--comment', '--setup'}
+        if not placement.intersection(flags):
+            account = next(item for item in accounts if item.id == candidate.account)
+            warm_terminal, reason = find_warm_terminal(candidate, worktree_path=worktree or 'current', account=account)
+            sender, _ = _remove_option(worker_args, '--from')
+            if warm_terminal and warm_terminal == sender:
+                warm_terminal, reason = None, 'warm_terminal_is_sender'
+            if warm_terminal:
+                terminal, worker_args = warm_terminal, cold_args
+            elif reason:
+                print(f'Warning {reason}', file=sys.stderr)
     if deviation:
         launch_args = ['--terminal', terminal] if terminal else [
             '--agent', deviation.agent, '--model', deviation.model, '--effort', deviation.effort,
@@ -72,20 +90,32 @@ def _start_worker(conn, candidate, deviation, arguments, accounts, quota_rules, 
                 raise LaunchError('launch_receipt_invalid')
             check = checked_launch(conn, spec, accounts, spec.account, now=now, quota_rules=quota_rules)
         launch_args = ['--terminal', terminal]
-    elif spec.method == 'orca' and not terminal:
+    elif spec.method == 'orca' and (not terminal or warm_terminal):
         check = checked_launch(conn, spec, accounts, spec.account, now=now, quota_rules=quota_rules)
-        launch_args = worker_selection(spec)
+        launch_args = ['--terminal', warm_terminal] if warm_terminal else worker_selection(spec)
     else:
         raise LaunchError('launch_unavailable')
     with check:
-        result = call_orca([*_START, *launch_args, *worker_args, '--json'], timeout=timeout)
+        try:
+            result = call_orca([*_START, *launch_args, *worker_args, '--json'], timeout=timeout)
+        except LaunchError as error:
+            if error.code == 'launch_receipt_invalid':
+                raise LaunchError('launch_outcome_unknown') from None
+            raise
     dispatch_id = result.get('dispatchId')
     if not valid_handle(dispatch_id, 'ctx_') or not valid_handle(result.get('taskId'), 'task_'):
-        raise LaunchError('launch_receipt_invalid')
+        raise LaunchError('launch_outcome_unknown')
     # Orca returns success for a durable dispatch whose first turn is unobserved.
     if result.get('state') not in ('ready', 'outcome_unknown', 'turn_start_unobserved', 'start_unconfirmed'):
         raise LaunchError(f'launch_outcome_unknown {dispatch_id}')
     return result
+
+
+def _estimated_points(candidate, rules):
+    window = limiting_window(candidate.quota)
+    if window and window.estimate.median_points is not None:
+        return window.estimate.median_points
+    return rules.min_unknown_remaining_points
 
 
 def main(argv=None):
@@ -98,6 +128,7 @@ def main(argv=None):
     parser.add_argument('--role', required=True, choices=ROLES)
     parser.add_argument('--task', required=True)
     parser.add_argument('--specialty')
+    parser.add_argument('--reuse-warm', action='store_true', help='Reuse a verified idle terminal when available.')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--candidate')
     selection.add_argument('--deviate', action='store_true')
@@ -118,7 +149,7 @@ def main(argv=None):
         with closing(open_db()) as conn:
             choice, _ = choose(conn, RouteRequest(args.role, args.task, args.specialty), rules, accounts,
                                quota_rules, now, today, brief=True)
-            candidate = None
+            candidate = reservation_id = None
             if not deviation:
                 candidate = choice.primary
                 if args.candidate:
@@ -127,7 +158,20 @@ def main(argv=None):
                     candidate = next((item for item in candidates if item.candidate_id == args.candidate), None)
                 if candidate is None:
                     raise ReportError('candidate_unknown' if args.candidate else 'no_eligible_candidate')
-            result = _start_worker(conn, candidate, deviation, worker_args, accounts, quota_rules, now)
+                ranked = (candidate,) if args.candidate else (candidate, *choice.fallbacks)
+                now, _ = _clock()
+                reservation_id, candidate = acquire_reservation(
+                    conn, candidates=ranked, estimated_points_fn=lambda item: _estimated_points(item, rules),
+                    holder=os.environ.get('ORCA_TERMINAL_HANDLE'), now=now,
+                )
+            try:
+                result = _start_worker(conn, candidate, deviation, worker_args, accounts, quota_rules, now,
+                                       reuse_warm=args.reuse_warm)
+            except (LaunchError, LockBusy) as error:
+                if reservation_id and not str(error).startswith('launch_outcome_unknown'):
+                    with conn:
+                        release_reservation(conn, reservation_id=reservation_id, now=_clock()[0])
+                raise
             candidate_id = 'deviation' if deviation else candidate.candidate_id
             dispatch_id = result['dispatchId']
             expected = deviation or candidate
@@ -140,14 +184,15 @@ def main(argv=None):
                 link = DispatchLink(dispatch_id, result.get('runId'), deviation)
                 started, _ = _clock()
                 windows = [] if deviation else latest_quota(conn, accounts, started, quota_rules)
-                record_start(conn, choice.route_id, candidate_id, started, windows, link=link)
+                record_start(conn, choice.route_id, candidate_id, started, windows, link=link,
+                             reservation_id=reservation_id)
             except (OSError, ValueError, sqlite3.Error):
                 print(f'dispatch_record_failed {dispatch_id} {choice.route_id} {candidate_id}', file=sys.stderr)
                 return 2
         label = f'deviation:{deviation.reason}' if deviation else candidate_id
         print(f'dispatched {dispatch_id} route {choice.route_id} {label}')
         return 0
-    except (LaunchError, LockBusy) as error:
+    except (LaunchError, LockBusy, ReservationError) as error:
         print(error, file=sys.stderr)
         return 2
     except (AccountError, StoreError, OSError, ValueError, sqlite3.Error, KeyError, TypeError, OverflowError) as error:

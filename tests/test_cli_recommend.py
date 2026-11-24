@@ -442,6 +442,154 @@ class CliRecommendTests(unittest.TestCase):
                                                         ('ctx_fixture_2', 'human_directive')])
         self.assert_dispatch_audit()
 
+    def test_dispatch_reservations_spill_release_and_keep_unknown_launches(self):
+        from opena2a.router.launch import LaunchError
+
+        self.prepare()
+        (self.config / 'accounts.toml').write_text(CONFIG + CONFIG.replace(ACCOUNT, '<alternate>')
+                                                    .replace(PROFILE, 'Fixture_Alternate')
+                                                    .replace(SOURCE_ID, 'fixture-other-source'), encoding='utf-8')
+        self.observation(self.conn, 'weekly', NOW, used=94)
+        self.enterContext(patch('opena2a.cli_dispatch._clock', return_value=(NOW, date(2030, 1, 1))))
+        self.enterContext(patch.object(cli_recommend, 'health', return_value=(0, {})))
+        dispatch = ('dispatch', '--role', 'suborc', '--task', 'investigation')
+        worker = ('--', '--spec', 'Fixture task')
+        scenarios = (LaunchError('launch_failed'), LaunchError('launch_outcome_unknown'))
+        for error, expected_released in zip(scenarios, (True, False)):
+            with patch('opena2a.cli_dispatch._start_worker', side_effect=error) as start:
+                code, _, err = self.invoke(*dispatch, *worker)
+            self.assertEqual((code, err.strip()), (2, error.code))
+            self.assertEqual(start.call_args.args[1].account, ACCOUNT)
+            row = self.conn.execute(
+                'SELECT released_at FROM quota_reservations ORDER BY rowid DESC LIMIT 1',
+            ).fetchone()
+            self.assertEqual(row['released_at'] is not None, expected_released)
+        with patch('opena2a.cli_dispatch._start_worker') as start:
+            code, _, err = self.invoke(*dispatch, '--candidate', 'c-1', *worker)
+        start.assert_not_called()
+        self.assertEqual((code, err.strip()), (2, 'quota_pool_reserved'))
+
+        with patch('opena2a.cli_dispatch._start_worker', return_value={
+            'dispatchId': 'ctx_fixture_hold', 'taskId': 'task_fixture', 'state': 'ready',
+        }) as start:
+            code, _, err = self.invoke(*dispatch, *worker)
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(start.call_args.args[1].account, '<alternate>')
+        row = self.conn.execute('SELECT * FROM quota_reservations WHERE dispatch_id = ?', ('ctx_fixture_hold',)).fetchone()
+        self.assertIsNotNone(row['route_id'])
+        self.assertIsNone(row['released_at'])
+        self.assertEqual(self.invoke('report', '--phase', 'finish', '--dispatch-id', 'ctx_fixture_hold',
+                                     '--status', 'completed', '--cached')[0], 0)
+        remaining = self.conn.execute(
+            'SELECT account FROM quota_reservations WHERE released_at IS NULL',
+        ).fetchall()
+        self.assertEqual([row['account'] for row in remaining], [ACCOUNT])
+
+    def test_dispatch_reserves_using_the_clock_after_recommendation(self):
+        from opena2a import cli_dispatch
+
+        self.prepare()
+        stamps = iter((NOW, END))
+        with (patch.object(cli_dispatch, '_clock', side_effect=lambda: (next(stamps), date(2030, 1, 1))),
+              patch.object(cli_dispatch, '_start_worker', side_effect=cli_dispatch.LaunchError('launch_outcome_unknown'))):
+            code, _, err = self.invoke('dispatch', '--role', 'suborc', '--task', 'investigation',
+                                         '--', '--spec', 'Fixture task')
+        self.assertEqual((code, err.strip()), (2, 'launch_outcome_unknown'))
+        row = self.conn.execute('SELECT created_at, expires_at FROM quota_reservations').fetchone()
+        self.assertEqual(tuple(row), (END, '2030-01-01T12:22:00Z'))
+
+    def test_missing_worker_receipt_keeps_reservation_until_expiry(self):
+        self.prepare()
+        self.enterContext(patch('opena2a.cli_dispatch._clock', return_value=(NOW, date(2030, 1, 1))))
+        with patch('opena2a.cli_dispatch.call_orca', return_value={}):
+            code, _, err = self.invoke('dispatch', '--role', 'suborc', '--task', 'investigation',
+                                         '--', '--spec', 'Fixture task')
+        self.assertEqual((code, err.strip()), (2, 'launch_outcome_unknown'))
+        row = self.conn.execute('SELECT released_at, expires_at FROM quota_reservations').fetchone()
+        self.assertEqual(tuple(row), (None, '2030-01-01T12:15:00Z'))
+
+    def test_warm_recommend_is_opt_in_and_only_displayed_in_full_output(self):
+        self.prepare()
+        args = ('recommend', '--role', 'suborc', '--task', 'investigation')
+        with patch('opena2a.router.warm.find_warm_terminal', return_value=('term_warm', None)) as find:
+            self.assertNotIn('warm_target', self.read_route()['primary'])
+            self.assertEqual(self.invoke(*args, '--reuse-warm')[0], 0)
+            find.assert_not_called()
+            code, out, err = self.invoke(*args, '--reuse-warm', '--worktree', 'current', '--json')
+            self.assertEqual((code, err), (0, ''))
+            route = json.loads(out)
+            self.assertEqual(route['primary']['warm_target'], 'term_warm')
+            self.assertIn('telemetry', route['primary'])
+            stored = self.conn.execute('SELECT payload FROM decisions WHERE route_id = ?', (route['route_id'],))
+            self.assertNotIn('warm_target', json.loads(stored.fetchone()[0])['primary'])
+            code, out, err = self.invoke(*args, '--reuse-warm', '--explain')
+            self.assertEqual((code, err), (0, ''))
+            self.assertIn('Warm terminal term_warm', out)
+            self.assertIn('Shadow rank', out)
+
+    def test_reservations_and_warm_context_leave_strategy_snapshots_and_version_identical(self):
+        from opena2a.strategy import audit
+        from opena2a import cli_dispatch
+
+        self.prepare()
+        before = audit(at=NOW)
+        version = self.invoke('strategy', 'version')
+        with (patch.object(cli_dispatch, '_clock', return_value=(NOW, date(2030, 1, 1))),
+              patch.object(cli_dispatch, '_start_worker', side_effect=cli_dispatch.LaunchError('launch_outcome_unknown'))):
+            code, _, error = self.invoke('dispatch', '--role', 'suborc', '--task', 'investigation',
+                                         '--', '--spec', 'Fixture task')
+        self.assertEqual((code, error.strip()), (2, 'launch_outcome_unknown'))
+        with patch('opena2a.router.warm.find_warm_terminal', return_value=('term_warm', None)):
+            code, out, err = self.invoke('recommend', '--role', 'suborc', '--task', 'investigation',
+                                         '--reuse-warm', '--worktree', 'current', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['primary']['quota']['active_reservations'], 1)
+        self.assertEqual(audit(at=NOW), before)
+        self.assertNotIn('worktree_path', json.dumps(before))
+        self.assertEqual(self.invoke('strategy', 'version'), version)
+
+    def test_warm_dispatch_omits_worktree_and_reconciles_primary_and_fallback(self):
+        self.prepare()
+        (self.config / 'accounts.toml').write_text(CONFIG + CONFIG.replace(ACCOUNT, '<alternate>')
+                                                    .replace(PROFILE, 'Fixture_Alternate')
+                                                    .replace(SOURCE_ID, 'fixture-other-source'), encoding='utf-8')
+        self.enterContext(patch('opena2a.cli_dispatch._clock', return_value=(NOW, date(2030, 1, 1))))
+        args = ('dispatch', '--role', 'suborc', '--task', 'investigation')
+        worker = ('--', '--worktree', 'current', '--spec', 'Fixture task')
+        for index, options in enumerate(((), ('--candidate', 'c-2'))):
+            result = dict(dispatchId=f'ctx_fixture_{index}', taskId='task_fixture', runId='run_fixture', state='ready')
+            with (patch('opena2a.router.warm.find_warm_terminal', return_value=('term_warm', None)) as find,
+                  patch('opena2a.cli_dispatch.call_orca', return_value=result) as orca):
+                code, out, err = self.invoke(*args, '--reuse-warm', *options, *worker)
+            self.assertEqual((code, err), (0, ''))
+            self.assertIn(f'ctx_fixture_{index}', out)
+            self.assertEqual(find.call_args.kwargs['worktree_path'], 'current')
+            argv = orca.call_args.args[0]
+            self.assertEqual(argv[:5], ['orca', 'orchestration', 'worker-start', '--terminal', 'term_warm'])
+            self.assertNotIn('--worktree', argv)
+            self.assertNotIn('--agent', argv)
+        with patch('opena2a.cli_dispatch.call_orca', return_value=dict(
+            dispatchId='ctx_fixture_2', taskId='task_fixture', runId='run_fixture', state='ready',
+        )):
+            self.assertEqual(self.invoke(*args, '--deviate', '--agent', 'codex', '--model', 'fixture-model',
+                                         '--effort', 'high', '--reason', 'human_directive', *worker)[0], 0)
+        self.assert_dispatch_audit()
+
+    def test_warm_probe_failure_keeps_cold_placement(self):
+        self.prepare()
+        self.enterContext(patch('opena2a.cli_dispatch._clock', return_value=(NOW, date(2030, 1, 1))))
+        args = ('dispatch', '--role', 'suborc', '--task', 'investigation')
+        result = dict(dispatchId='ctx_cold', taskId='task_fixture', runId='run_fixture', state='ready')
+        with (patch('opena2a.router.warm.find_warm_terminal', return_value=(None, 'warm_terminal_busy')) as find,
+              patch('opena2a.cli_dispatch.call_orca', return_value=result) as orca):
+            code, _, err = self.invoke(*args, '--reuse-warm', '--', '--worktree', 'current', '--spec', 'Fixture task')
+        self.assertEqual((code, err.strip()), (0, 'Warning warm_terminal_busy'))
+        find.assert_called_once()
+        argv = orca.call_args.args[0]
+        self.assertIn('--worktree', argv)
+        self.assertIn('--agent', argv)
+        self.assertNotIn('--terminal', argv)
+
     def assert_dispatch_audit(self):
         workers = [dict(dispatchId=f'ctx_fixture_{index}', taskId=f'task_fixture_{index}', runId='run_fixture')
                    for index in range(4)]
@@ -520,6 +668,25 @@ class CliRecommendTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         for marker in (PROFILE, SOURCE_ID, SECRET, '/fixture private task'):
             self.assertNotIn(marker, out.getvalue() + err.getvalue())
+
+    def test_launch_script_rejects_unverified_terminal_for_generic_route(self):
+        self.prepare()
+        route = self.read_route()
+        self.assertEqual(route['primary']['launch']['method'], 'orca')
+        entry = runpy.run_path(str(LAUNCH_SCRIPT))['main']
+        out, err = io.StringIO(), io.StringIO()
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              patch('opena2a.router.launch.resolve_orca', return_value='/fixture/orca'),
+              patch('subprocess.run', return_value=subprocess.CompletedProcess(
+                  [], 0, json.dumps({'ok': True, 'result': {
+                      'dispatchId': 'ctx_fixture', 'taskId': 'task_fixture', 'state': 'ready',
+                  }}), '',
+              )) as run):
+            code = entry(['--route-id', route['route_id'], '--candidate-id', route['primary']['candidate_id'],
+                          '--account', ACCOUNT, '--worktree', 'current', '--spec-file', 'fixture',
+                          '--terminal', 'term_unverified'])
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (2, '', 'launch_terminal_invalid\n'))
+        run.assert_not_called()
 
     def test_text_agyw_launch_puts_command_on_its_own_line(self):
         self.prepare()

@@ -250,6 +250,7 @@ def build_catalog(
                 'price_in': aa_fact['price_in'] if aa_fact else None,
                 'price_out': aa_fact['price_out'] if aa_fact else None,
                 'tok_per_sec': aa_fact['tok_per_sec'] if aa_fact else None,
+                'ttft_s': aa_fact['ttft_s'] if aa_fact else None,
                 'status': res.status,
                 'is_default': res.is_default,
                 'specialty': list(res.specialty),

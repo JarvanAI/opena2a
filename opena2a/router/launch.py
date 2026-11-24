@@ -15,7 +15,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
-from ..catalog.inventory import EFFORTS
+from ..catalog.inventory import EFFORTS, valid_model_id
 from ..quota.accounts import Account, AccountError, is_account_id, is_agyw_profile, load_accounts
 from ..quota.collect import latest_active
 from ..quota.forecast import load_quota_rules
@@ -25,7 +25,6 @@ from ..timeutil import format_utc, utc_now
 if TYPE_CHECKING:
     from .recommend import Candidate
 
-_MODEL_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}')
 _TERMINAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 _GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor'})
 _AGY_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
@@ -35,13 +34,6 @@ class LaunchError(ValueError):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
-
-
-def valid_model_id(value: object, *, allow_space: bool = False) -> bool:
-    if not isinstance(value, str) or len(value) > 128:
-        return False
-    parts = value.split(' ') if allow_space else [value]
-    return all(_MODEL_TOKEN.fullmatch(part) for part in parts)
 
 
 def guard_paused(account: Account):
@@ -136,9 +128,11 @@ def launch_argv(
             raise LaunchError('launch_terminal_invalid')
         return _terminal_dispatch(terminal, spec_file)
     if spec.method == 'orca':
-        if terminal is not None:
+        if terminal is None:
+            return _generic_dispatch(spec, worktree, spec_file)
+        if not valid_handle(terminal, 'term_'):
             raise LaunchError('launch_terminal_invalid')
-        return _generic_dispatch(spec, worktree, spec_file)
+        return _terminal_dispatch(terminal, spec_file)
     raise LaunchError(spec.method)
 
 

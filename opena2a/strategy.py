@@ -160,7 +160,7 @@ def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
     requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
     for request in requests:
         yield request, recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
-                                 catalog=catalog, now=now, today=today)
+                                 catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False)
 
 
 def _quota_context(conn, accounts, rules, now):
