@@ -6,7 +6,7 @@ import json
 import re
 
 
-_PROTOCOLS = ('2025-03-26', '2024-11-05')
+_PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 _ERRORS = {
     -32700: 'Parse error',
     -32600: 'Invalid Request',
@@ -20,7 +20,7 @@ class _InvalidParams(ValueError):
     pass
 
 
-def _recommend(role, task, specialty=None):
+def _recommend(role, task, specialty=None, include_reservations=False):
     from .cli_recommend import _clock, build_routing_catalog
     from .quota.accounts import load_accounts
     from .quota.forecast import load_quota_rules
@@ -38,7 +38,8 @@ def _recommend(role, task, specialty=None):
         conn.execute('BEGIN')
         catalog = build_routing_catalog(conn, today)
         return recommend(conn, RouteRequest(role, task, specialty), rules=rules, accounts=accounts,
-                         quota_rules=quota_rules, catalog=catalog, now=now, today=today).to_payload()
+                         quota_rules=quota_rules, catalog=catalog, now=now, today=today,
+                         include_reservations=include_reservations).to_payload()
 
 
 def _registry():
@@ -93,6 +94,36 @@ def _quota_capacity(months, account=None, model=None):
                      and (model is None or row['model'] == model)]}
 
 
+def _quota_usage(days=30, agent=None, model=None):
+    from .quota.usage import usage_summary
+    from .store import open_db_readonly
+
+    with closing(open_db_readonly()) as conn, conn:
+        conn.execute('BEGIN')
+        rows = usage_summary(conn, days=days, agent=agent, model=model)
+    return {'days': days, 'rows': rows}
+
+
+def _models_cost(months=3, account=None, model=None):
+    from .catalog.costbook import effective_cost_report
+    from .cli_models import ATTRIBUTION
+    from .store import open_db_readonly
+
+    with closing(open_db_readonly()) as conn, conn:
+        conn.execute('BEGIN')
+        report = effective_cost_report(conn, months=months)
+    rows = [row for row in report['rows'] if (account is None or row['account'] == account)
+            and (model is None or row['model'] == model)]
+    return {'months': months, 'rows': rows, 'task_usage': report['task_usage'], 'attribution': ATTRIBUTION}
+
+
+def _strategy_check():
+    from .strategy import audit
+
+    data = audit()
+    return {**data['expectations'], 'rule_lifecycle': data['rule_lifecycle']}
+
+
 def _daemon_health():
     from .daemon.service import health
     from .paths import data_dir
@@ -136,7 +167,8 @@ _SEARCH_LIMIT = 100
 _TOOLS = {
     'opena2a_recommend': (_recommend, 'Rank routes using cached quota.',
                           {'role': {**_TEXT, 'enum': ['rootorc', 'suborc', 'worker']},
-                           'task': _TEXT, 'specialty': _TEXT}, ('role', 'task')),
+                           'task': _TEXT, 'specialty': _TEXT,
+                           'include_reservations': {'type': 'boolean', 'default': False}}, ('role', 'task')),
     'opena2a_registry_list': (_registry_list, 'List agents in the configured registry scope.',
                               {'role': _TEXT, 'brand': _TEXT, 'project': _TEXT,
                                'state': {**_TEXT, 'enum': ['live', 'stale', 'unavailable']}}, ()),
@@ -145,6 +177,14 @@ _TOOLS = {
     'opena2a_quota_capacity': (_quota_capacity, 'Summarize monthly capacity by pool and model.',
                                {'months': {'type': 'integer', 'minimum': 1},
                                 'account': _TEXT, 'model': _TEXT}, ('months',)),
+    'opena2a_quota_usage': (_quota_usage, 'Summarize cached session token, cache hit, and speed usage without syncing.',
+                            {'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},
+                             'agent': _TEXT, 'model': _TEXT}, ()),
+    'opena2a_models_cost': (_models_cost, 'Summarize effective model costs (M0-M7) from cached local data.',
+                            {'months': {'type': 'integer', 'minimum': 1, 'maximum': 24, 'default': 3},
+                             'account': _TEXT, 'model': _TEXT}, ()),
+    'opena2a_strategy_check': (_strategy_check, 'Check private strategy expectations and rule lifecycle expirations.',
+                               {}, ()),
     'opena2a_daemon_health': (_daemon_health, 'Read the local daemon heartbeat.', {}, ()),
     'opena2a_session_search': (_session_search, 'Find local sessions by query. Filter up to 100 matches by provider.',
                                {'query': {**_TEXT, 'minLength': 3, 'pattern': '^[^-]'},
@@ -155,14 +195,23 @@ _TOOLS = {
 
 
 def list_tools():
-    return [{'name': name, 'description': item[1], 'inputSchema': {
-        'type': 'object', 'properties': item[2], 'required': list(item[3]), 'additionalProperties': False,
-    }} for name, item in _TOOLS.items()]
+    return [{
+        'name': name,
+        'description': description,
+        'inputSchema': {
+            'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False,
+        },
+        'annotations': {
+            'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False,
+        },
+    } for name, (_, description, properties, required) in _TOOLS.items()]
 
 
 def _valid_argument(value, schema):
     if schema['type'] == 'integer':
         return type(value) is int and value >= schema['minimum'] and value <= schema.get('maximum', value)
+    if schema['type'] == 'boolean':
+        return type(value) is bool
     return (isinstance(value, str) and value == value.strip() and '\0' not in value
             and len(value) >= schema['minLength'] and value in schema.get('enum', (value,))
             and ('pattern' not in schema or re.search(schema['pattern'], value) is not None))
