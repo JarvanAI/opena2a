@@ -161,7 +161,7 @@ class ServerTests(unittest.TestCase):
             def server_close(self):
                 pass
 
-        with patch('opena2a.__main__.create_server', return_value=FakeServer()) as create, patch('opena2a.__main__.webbrowser.open') as browser, patch('sys.stdout', new_callable=io.StringIO) as output:
+        with patch('opena2a.server.create_server', return_value=FakeServer()) as create, patch('webbrowser.open') as browser, patch('sys.stdout', new_callable=io.StringIO) as output:
             self.assertEqual(main(['--config', str(path), '--host', '0.0.0.0', '--port', '29004',
                                    '--serve-host', 'web.example']), 0)
         create.assert_called_once_with(self.config, 29004, host='0.0.0.0', snapshot=None, serve_host='web.example')
@@ -169,7 +169,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn('0.0.0.0:29004', output.getvalue())
 
     def test_invalid_bind_address_is_rejected_before_server_creation(self):
-        with patch('opena2a.__main__.create_server') as create, patch('sys.stderr', new_callable=io.StringIO) as output:
+        with patch('opena2a.server.create_server') as create, patch('sys.stderr', new_callable=io.StringIO) as output:
             with self.assertRaises(SystemExit) as error:
                 main(['--config', 'unused.json', '--host', 'not-an-address'])
         self.assertEqual(error.exception.code, 2)
@@ -274,7 +274,7 @@ class ServerTests(unittest.TestCase):
                 self.closed = True
 
         server = FakeServer()
-        with patch('opena2a.__main__.create_server', return_value=server), patch('opena2a.__main__.webbrowser.open', side_effect=RuntimeError('PRIVATE BROWSER ERROR')), patch('sys.stdout', new_callable=io.StringIO):
+        with patch('opena2a.server.create_server', return_value=server), patch('webbrowser.open', side_effect=RuntimeError('PRIVATE BROWSER ERROR')), patch('sys.stdout', new_callable=io.StringIO):
             self.assertEqual(main(['--config', str(path)]), 0)
         self.assertTrue(server.served)
         self.assertTrue(server.closed)

@@ -44,7 +44,7 @@ Name the immediate zero-risk, read-only first step so Codex can start without se
    <plan-id>`. For explicit Human approval, add `--approved-by human
    --asked-at <UTC-time>` in the same terminal that asked after plan creation.
    The approver can repeat `--route <agent>/<model>/<effort>` to pin planned routes and keep the backup off a nearly exhausted pool.
-4. Before exhaustion, create a private handoff envelope with `opena2a handoff
+4. Before exhaustion, create a private handoff envelope with `opena2a session
    handoff` and register it from the predecessor with `opena2a rootorc handoff
    --plan-id <plan-id> --file <private-file> --after <public-turn-id>`. The
    daemon launches the approved backup near exhaustion in the same worktree.
@@ -151,11 +151,15 @@ For a deviation, supply its original `--agent`, `--model`, `--effort` and
 '<run-id>'` to check the recording expectation. Keep task text, local paths
 and private account identities out of reports.
 
-## Session handoff
+## Agent Session (AS)
 
-Use `opena2a handoff handoff|continue|distill|search` or the corresponding
-`session-*` command. Use a supplied provider and exact session ID or path
-directly. Search for the source when it is unknown. For a Claude Code transcript,
+Use `opena2a session --help` for the full command list. Use `opena2a session
+handoff` to create an envelope, `continue` to read public dialogue, `distill`
+to extract decisions, and `search` to find sessions. `opena2a handoff` and the
+corresponding `session-*` scripts remain compatibility aliases.
+
+Use a supplied provider and exact session ID or path directly. Search for the
+source when it is unknown. For a Claude Code transcript,
 use `opena2a session inspect --transcript <path>` and pass its `sha256` and
 `selection_id` to `opena2a session read` with the same transcript, view, and
 leaf. Follow `next_cursor` until `done`. In layered view, `deferred_reports`

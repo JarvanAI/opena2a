@@ -330,7 +330,7 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, 'directory_unconfigured')
 
     def test_session_cli_includes_registry_reason(self):
-        with (patch('opena2a.cli_session.RelocationHost.inspect',
+        with (patch('opena2a.ops.session_relocate.RelocationHost.inspect',
                     side_effect=RelocateError('registry_unverified', reason='record_missing')),
               redirect_stdout(StringIO()) as out):
             self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source',
@@ -477,7 +477,7 @@ class NativeRelocationTests(unittest.TestCase):
         target = self.linked_launcher()
         target.parent.chmod(0o775)
         args = ['session', 'relocate']
-        with (patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+        with (patch('opena2a.ops.session_relocate.RelocationHost', return_value=self.host),
               patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root)})):
             with redirect_stdout(StringIO()) as output:
                 self.assertEqual(main([*args, '--terminal', 'term_source', '--to', 'fixture-target']), 0)
@@ -760,7 +760,7 @@ class NativeRelocationTests(unittest.TestCase):
             (DaemonError('config_invalid'), 'config_invalid'),
             (ValueError('unclassified detail'), 'relocation_unavailable'),
         ):
-            with (self.subTest(error=type(error)), patch('opena2a.cli_session.RelocationHost.inspect', side_effect=error),
+            with (self.subTest(error=type(error)), patch('opena2a.ops.session_relocate.RelocationHost.inspect', side_effect=error),
                   redirect_stdout(StringIO()) as out):
                 self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source',
                                        '--to', 'fixture-target', '--dry-run']), 2)
@@ -775,7 +775,7 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(spec['base_argv'], [str(self.executable), '--effort', 'high'])
         self.assertEqual(spec['memory'], {'files': ['scope.md'], 'conflicts': ['scope.md']})
         self.assertFalse(spec['title'].startswith('-'))
-        with (patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+        with (patch('opena2a.ops.session_relocate.RelocationHost', return_value=self.host),
               patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root)}), redirect_stdout(StringIO()) as out):
             self.assertEqual(main(['session', 'relocate', '--terminal', 'term_source', '--to', 'fixture-target',
                                    '--dry-run']), 0)
@@ -946,8 +946,8 @@ class NativeRelocationTests(unittest.TestCase):
         self.runtime.writes.clear()
         self.assertEqual(execute(self.store, plan, self.host, pid=301), 'replacement_onboarding')
         self.runtime.tail = ['❯']
-        with (patch('opena2a.cli_session.OperationPlans', return_value=self.store),
-              patch('opena2a.cli_session.RelocationHost', return_value=self.host),
+        with (patch('opena2a.ops.operation_plan.OperationPlans', return_value=self.store),
+              patch('opena2a.ops.session_relocate.RelocationHost', return_value=self.host),
               patch('opena2a.cli_session.os.getpid', return_value=301)):
             for action in ('--apply', '--status'):
                 with redirect_stdout(StringIO()) as output:

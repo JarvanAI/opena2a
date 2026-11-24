@@ -47,7 +47,7 @@ class CliQuotaTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_quota_does_not_start_server(self):
-        with patch('opena2a.__main__.create_server', side_effect=AssertionError('server started')):
+        with patch('opena2a.server.create_server', side_effect=AssertionError('server started')):
             code, out, _ = self.invoke('show', '--cached')
         self.assertEqual(code, 0)
         self.assertIn('account', out)

@@ -3,10 +3,6 @@
 import argparse
 from ipaddress import IPv4Address
 import sys
-import webbrowser
-
-from .directory import load_config
-from .server import create_server, load_demo_snapshot
 
 
 _COMMAND_HELP = """\
@@ -18,7 +14,7 @@ commands:
   daemon      Run quota monitoring and inspect daemon health or alerts.
   dispatch    Launch or audit a quota-aware Orca dispatch.
   events      Inspect, resolve, or escalate daemon events.
-  handoff     Create handoff envelopes or continue, distill, or search sessions.
+  handoff     Compatibility alias for opena2a session handoff/continue/distill/search.
   models      Inventory and list available models.
   playbook    List or read operations playbooks.
   quota       Refresh and inspect quota observations.
@@ -26,7 +22,7 @@ commands:
   registry    Inspect and maintain the private agent registry.
   report      Record dispatch start and finish.
   rootorc     Plan a backup, register a handoff, or take over a Run.
-  session     Inspect, read, or relocate Claude Code sessions.
+  session     Search, distill, hand off, continue, inspect, read, or relocate sessions.
   strategy    Inspect, check, and compare routing strategy.
 
 Run opena2a <command> --help for command-specific usage.
@@ -112,6 +108,10 @@ def main(argv=None):
     parser.add_argument('--port', type=_port, default=8765, help='HTTP port (default: 8765)')
     parser.add_argument('--no-open', action='store_true', help='do not open a browser')
     args = parser.parse_args(args_list)
+
+    from .directory import load_config
+    from .server import create_server, load_demo_snapshot
+
     try:
         config = None if args.demo else load_config(args.config)
     except ValueError:
@@ -129,6 +129,8 @@ def main(argv=None):
         print(f'Listening: http://{args.host}:{server.server_port}/', flush=True)
         print(f'OpenA2A Web UI: {url}', flush=True)
         if not args.no_open:
+            import webbrowser
+
             try:
                 webbrowser.open(url)
             except Exception:

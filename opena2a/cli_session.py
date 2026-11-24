@@ -1,4 +1,4 @@
-"""Inspect, read, or relocate Claude Code sessions."""
+"""Command-line entry point for Agent Session."""
 
 import argparse
 import json
@@ -6,24 +6,17 @@ import os
 from pathlib import Path
 import sys
 
-from .daemon.service import DaemonError
-from .ops.agy_switch import SwitchError
-from .ops.coordination import CoordinationError
-from .ops.operation_plan import OperationPlans, PlanError
-from .ops.playbooks import PlaybookError
-from .ops.session_relocate import RelocationHost, RelocateError, create_plan, execute, resume, rollback
-from .paths import data_dir
-from .runner import CommandError
-from .sessions.claude_branch_reader import ClaudeBranchReadError, inspect_transcript, read_transcript_page
-from .sessions.relocation import RelocationError
-
-
-class _ReaderParser(argparse.ArgumentParser):
-    def error(self, message):
-        raise ClaudeBranchReadError('invalid_arguments')
+_HANDOFF_COMMANDS = {
+    'handoff': 'Create a handoff envelope',
+    'continue': 'Read public dialogue from a previous session',
+    'distill': 'Extract decisions from a known session',
+    'search': 'Find sessions that match a query',
+}
 
 
 def _read_session(args):
+    from .sessions.claude_branch_reader import ClaudeBranchReadError, inspect_transcript, read_transcript_page
+
     try:
         path = args.transcript.expanduser()
     except RuntimeError as error:
@@ -40,10 +33,26 @@ def _config_env_mode(spec):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    parser_class = _ReaderParser if argv and argv[0] in ('inspect', 'read') else argparse.ArgumentParser
-    parser = parser_class(prog='opena2a session')
-    commands = parser.add_subparsers(dest='command', required=True)
-    relocate = commands.add_parser('relocate')
+    if argv and argv[0] in _HANDOFF_COMMANDS:
+        from .handoff.cli import session_main
+
+        return session_main(argv, prog='opena2a session')
+
+    reading = argv and argv[0] in ('inspect', 'read')
+    parser_class = argparse.ArgumentParser
+    if reading:
+        from .sessions.claude_branch_reader import ClaudeBranchReadError
+
+        class _ReaderParser(argparse.ArgumentParser):
+            def error(self, message):
+                raise ClaudeBranchReadError('invalid_arguments')
+
+        parser_class = _ReaderParser
+    parser = parser_class(prog='opena2a session', description='Agent Session (AS)')
+    commands = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
+    for name, help_text in _HANDOFF_COMMANDS.items():
+        commands.add_parser(name, help=help_text)
+    relocate = commands.add_parser('relocate', help='Move a Claude Code session to another worktree')
     action = relocate.add_mutually_exclusive_group(required=True)
     action.add_argument('--terminal')
     action.add_argument('--confirm')
@@ -55,7 +64,7 @@ def main(argv=None):
     relocate.add_argument('--dry-run', action='store_true')
     relocate.add_argument('--approved-by', choices=('human',))
     relocate.add_argument('--asked-at')
-    helper = commands.add_parser('resume', help=argparse.SUPPRESS)
+    helper = commands.add_parser('resume')
     helper.add_argument('--plan-id', required=True)
     inspect = commands.add_parser('inspect', help='Inspect a Claude Code transcript selection')
     read = commands.add_parser('read', help='Read a page from an inspected selection')
@@ -68,14 +77,26 @@ def main(argv=None):
     read.add_argument('--selection-id', required=True, help='Selection ID from inspect')
     read.add_argument('--cursor', type=int, default=0, help='Character offset or next_cursor from a previous page')
     read.add_argument('--chars', type=int, default=12000, help='Page size in characters (1–12000)')
-    try:
-        args = parser.parse_args(argv)
-        if args.command in ('inspect', 'read'):
+    if reading:
+        try:
+            args = parser.parse_args(argv)
             print(json.dumps(_read_session(args), ensure_ascii=False))
             return 0
-    except ClaudeBranchReadError as error:
-        print(json.dumps({'result': 'ERROR', 'code': error.reason, **error.details}, ensure_ascii=False))
-        return 2
+        except ClaudeBranchReadError as error:
+            print(json.dumps({'result': 'ERROR', 'code': error.reason, **error.details}, ensure_ascii=False))
+            return 2
+    args = parser.parse_args(argv)
+
+    from .daemon.service import DaemonError
+    from .ops.agy_switch import SwitchError
+    from .ops.coordination import CoordinationError
+    from .ops.operation_plan import OperationPlans, PlanError
+    from .ops.playbooks import PlaybookError
+    from .ops.session_relocate import RelocationHost, RelocateError, create_plan, execute, resume, rollback
+    from .paths import data_dir
+    from .runner import CommandError
+    from .sessions.relocation import RelocationError
+
     reason = None
     try:
         store = OperationPlans(data_dir() / 'session-relocate')
