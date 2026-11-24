@@ -10,10 +10,11 @@ from ..catalog.inventory import latest_inventory
 from ..paths import config_dir
 from ..router.rules import RULES_PATH, RouteRulesError
 from ..strategy import (
-    audit, compare_snapshots, latest_audit, latest_snapshots, read_snapshot, save_snapshot, select_snapshots,
+    audit, compare_snapshots, confirmed_snapshot, latest_audit, latest_snapshots, manually_reviewed,
+    read_snapshot, save_snapshot, select_snapshots,
 )
 from ..strategy_config import EXPECTATIONS_FILE, RSI_FILE, load_settings
-from ..strategy_review import DshStrategyReviewer, run_review
+from ..strategy_review import DshStrategyReviewer, cached_review, run_review
 from ..strategy_review_diff import build_diff
 from ..timeutil import format_utc, utc_now
 from .delivery import FEISHU_FAILED, atomic_private_text
@@ -155,6 +156,16 @@ def _standalone_notice(state_path, state, channel, settings, now, completed, cod
             _save_state(state_path, state)
 
 
+def _matches_confirmed(folder, path, data, start, max_input_chars):
+    baseline = confirmed_snapshot(folder)
+    if baseline == path:
+        return True
+    if baseline is None or baseline == start:
+        return False
+    return not build_diff(read_snapshot(baseline), data, 'confirmed',
+                          max_input_chars=max_input_chars).has_substantive_changes
+
+
 def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RULES_PATH,
                    schedule_review=None, review_jobs=None, stop=None) -> tuple[str, ...]:
     """Evaluate changed inputs and hand optional review work to the service executor."""
@@ -177,7 +188,7 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
         return tuple(codes)
     path, data = _new_snapshot(conn, root, rules_path, settings, now, fingerprint)
     counts = {'expectations': data['expectations']['violations'], 'human_review': 0}
-    diff, start = None, None
+    diff, cached, start = None, None, None
     llm = settings.llm_review
     try:
         start, _, source = select_snapshots(folder, None, path, effective_only=True, allow_first=True)
@@ -185,8 +196,21 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
         comparison = compare_snapshots(before, data, source) if before is not None else None
         if comparison is not None:
             counts['human_review'] = comparison['human_review_count']
-        if schedule_review is not None and llm.enabled:
+        if (schedule_review is not None and llm.enabled and start != path
+                and (source == 'confirmed' or not _matches_confirmed(folder, path, data, start, llm.max_input_chars))):
             diff = build_diff(before, data, source, max_input_chars=llm.max_input_chars, comparison=comparison)
+            if diff.has_substantive_changes:
+                cached = cached_review(folder, diff, llm)
+                if cached is None and start is not None:
+                    # The CLI labels a pair selected with --from as explicit.
+                    explicit = build_diff(before, data, 'explicit', max_input_chars=llm.max_input_chars,
+                                          comparison=comparison)
+                    if manually_reviewed(folder, start, path, payload_digest=explicit.payload_digest):
+                        diff = None
+                    else:
+                        record = cached_review(folder, explicit, llm)
+                        if record is not None and record.get('from_snapshot') == start.name:
+                            cached = record
     except RouteRulesError as error:
         codes.append('strategy_review_failed' if error.code == 'review_payload_rejected' else 'strategy_watch_failed')
 
@@ -210,8 +234,11 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
     state['fingerprint'] = fingerprint
     _save_state(state_path, state)
 
-    if key is not None:
-        independent = not any(counts.values())
+    independent = not any(counts.values())
+    if cached is not None:
+        result = cached['result']
+        completed[key] = (independent, (result['verdict'], len(result['findings'])))
+    elif key is not None:
         try:
             if key in jobs:
                 future, standalone = jobs[key]
@@ -224,6 +251,8 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
         except (OSError, ValueError, RuntimeError):
             codes.append('strategy_review_failed')
             key = None
-    if due and pending is None and key is None:
-        _flush_notice(state_path, state, channel, {}, codes)
+    if due and pending is None and (key is None or cached is not None):
+        _flush_notice(state_path, state, channel, completed, codes)
+    if cached is not None and independent:
+        _standalone_notice(state_path, state, channel, settings, now, {key: completed[key]}, codes)
     return tuple(codes)

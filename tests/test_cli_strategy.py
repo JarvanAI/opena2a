@@ -307,6 +307,53 @@ summary = "Fixture private rule summary"
             self.assertEqual(json.loads(out)['error_code'], 'review_no_changes')
             provider.return_value.review.assert_not_called()
 
+    def test_mark_reviewed_requires_two_local_snapshots_and_does_not_confirm(self):
+        from opena2a.strategy import manually_reviewed
+
+        before = self.snapshot('--label', 'before')
+        after = self.snapshot('--label', 'after')
+        external = self.root / after.name
+        external.write_bytes(after.read_bytes())
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
+            self.assertEqual(self.invoke('review', '--mark-reviewed', '--to', after.name),
+                             (2, '', 'invalid_arguments\n'))
+            self.assertEqual(self.invoke('review', '--mark-reviewed', '--from', before.name, '--to', str(external)),
+                             (2, '', 'strategy_snapshot_id\n'))
+            code, out, err = self.invoke('review', '--mark-reviewed', '--from', before.name, '--to', after.name,
+                                         '--json')
+            self.assertEqual((code, err), (0, ''))
+            receipt = json.loads(out)
+            self.assertEqual((receipt['status'], receipt['from_snapshot'], receipt['to_snapshot']),
+                             ('marked_reviewed', before.name, after.name))
+            self.assertFalse((after.parent / 'confirmed.json').exists())
+            self.assertFalse((after.parent / 'review-index.json').exists())
+            provider.assert_not_called()
+        self.assertTrue(manually_reviewed(after.parent, before, after))
+        original = before.read_bytes()
+        before.write_bytes(original + b'\n')
+        self.assertFalse(manually_reviewed(after.parent, before, after))
+        before.write_bytes(original)
+        after.write_bytes(after.read_bytes() + b'\n')
+        self.assertFalse(manually_reviewed(after.parent, before, after))
+
+    def test_invalid_manual_review_receipts_are_ignored(self):
+        from opena2a.strategy import manually_reviewed
+
+        before = self.snapshot('--label', 'before')
+        after = self.snapshot('--label', 'after')
+        self.assertEqual(self.invoke('review', '--mark-reviewed', '--from', before.name, '--to', after.name)[0], 0)
+        path, = after.parent.glob('reviewed-*.json')
+        receipt = path.read_bytes()
+        for malformed in (b'{', b'[]', b'{}'):
+            with self.subTest(malformed=malformed):
+                path.write_bytes(malformed)
+                self.assertFalse(manually_reviewed(after.parent, before, after))
+        target = after.parent / 'receipt.json'
+        path.write_bytes(receipt)
+        path.rename(target)
+        path.symlink_to(target)
+        self.assertFalse(manually_reviewed(after.parent, before, after))
+
     def test_review_json_includes_failure_record_and_refresh_obeys_limit(self):
         from opena2a.strategy_review import ReviewError
         from test_strategy_review import GOOD

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from opena2a.catalog.aa import save_snapshot as save_aa
 from opena2a.catalog.inventory import collect
@@ -221,8 +221,6 @@ summary = "Fixture private policy"
         self.assertEqual(self.sender.call_args.args[0], '策略有 1 条期望违反。回复“核对策略”开始。')
 
     def test_disabled_unchanged_and_comment_only_diffs_never_schedule(self):
-        from unittest.mock import Mock
-
         schedule = Mock(side_effect=AssertionError('unexpected review submission'))
         jobs = {}
         self.watch(schedule_review=schedule, review_jobs=jobs)
@@ -231,6 +229,110 @@ summary = "Fixture private policy"
         self.rules_path.write_bytes(self.rules_path.read_bytes() + b'\n# Comment only\n')
         self.watch(schedule_review=schedule, review_jobs=jobs)
         schedule.assert_not_called()
+
+    def test_confirmed_target_never_schedules_even_with_previous_baseline(self):
+        from opena2a.strategy import confirm
+
+        self.write_config('rsi.toml', 'version = 1\nbaseline = "previous"\n[llm_review]\nenabled = true\n')
+        self.watch()
+        self.accounts('fixture-reviewed')
+        self.watch()
+        target = self.snapshots()[-1]
+        confirm(target.parent, target.name)
+        (target.parent / 'rsi-watch.json').unlink()
+
+        schedule = Mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        schedule.assert_not_called()
+
+    def test_new_snapshot_matching_confirmed_baseline_does_not_schedule(self):
+        from opena2a.strategy import confirm
+
+        self.write_config('rsi.toml', 'version = 1\nbaseline = "previous"\n[llm_review]\nenabled = true\n')
+        self.watch()
+        baseline = self.snapshots()[0]
+        confirm(baseline.parent, baseline.name)
+        self.accounts('fixture-different')
+        self.watch()
+
+        self.accounts('fixture-initial')
+        schedule = Mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        self.assertEqual(len(self.snapshots()), 3)
+        schedule.assert_not_called()
+
+    def test_explicit_cached_review_is_reused_without_scheduling(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from opena2a.cli_strategy import main
+        from opena2a.strategy import confirm
+        from test_strategy_review import GOOD
+
+        self.enable_reviews()
+        self.watch()
+        baseline = self.snapshots()[0]
+        confirm(baseline.parent, baseline.name)
+        self.expect('claude/opus')
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(['snapshot', '--label', 'review']), 0)
+        target = out.getvalue().strip()
+        with patch('opena2a.strategy_review.DshStrategyReviewer') as reviewer, redirect_stdout(StringIO()):
+            reviewer.return_value.review.return_value = GOOD
+            self.assertEqual(main(['review', '--from', baseline.name, '--to', target]), 0)
+
+        schedule = Mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        self.assertEqual(len(self.snapshots()), 2)
+        self.assertNotEqual(self.snapshots()[-1].name, target)
+        schedule.assert_not_called()
+        self.sender.assert_called_once()
+        self.assertIn('LLM 审查', self.sender.call_args.args[0])
+
+    def test_manual_review_is_reused_for_fresh_auto_snapshot_until_inputs_change(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from opena2a.cli_strategy import main
+        from opena2a.strategy import confirm
+
+        self.enable_reviews()
+        self.watch()
+        baseline = self.snapshots()[0]
+        confirm(baseline.parent, baseline.name)
+        self.expect('claude/opus')
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(['snapshot', '--label', 'review']), 0)
+        target = out.getvalue().strip()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(['review', '--mark-reviewed', '--from', baseline.name, '--to', target]), 0)
+
+        schedule = Mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        self.assertEqual(len(self.snapshots()), 2)
+        self.assertNotEqual(self.snapshots()[-1].name, target)
+        schedule.assert_not_called()
+        self.sender.assert_called_once()
+        self.assertEqual(self.sender.call_args.args[0], '策略有 1 条期望违反。回复“核对策略”开始。')
+
+        expectations = self.config / 'strategy-expectations.toml'
+        for path, old, new in (
+            (self.rules_path, 'request a verified resolution or escalation', 'request a verified disposition'),
+            (expectations, 'Fixture private policy', 'Fixture updated policy'),
+        ):
+            with self.subTest(path=path.name):
+                body = path.read_text()
+                self.assertIn(old, body)
+                path.write_text(body.replace(old, new))
+                schedule.reset_mock()
+                self.assertEqual(self.watch(schedule_review=schedule), ())
+                schedule.assert_called_once()
+                path.write_text(body)
+
+        self.accounts('fixture-unreviewed')
+        schedule.reset_mock()
+        self.assertEqual(self.watch(schedule_review=schedule), ())
+        schedule.assert_called_once()
 
     def test_independent_notice_is_only_for_suspect_regression_and_throttles_daily(self):
         from concurrent.futures import Future

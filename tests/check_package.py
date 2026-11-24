@@ -316,10 +316,13 @@ def _check_playbooks(members, entrypoint, *, cwd, env):
     def cli(*args):
         return _run([str(entrypoint), 'playbook', *args, '--json'], cwd=cwd, env=env, timeout=15)
 
-    for row in json.loads(cli('list').stdout)['playbooks']:
-        content = json.loads(cli('show', row['id']).stdout)['body']
-        if content != (source_dir / (row['id'] + '.md')).read_text(encoding='utf-8'):
-            raise CheckFailure(f'Installed playbook {row["id"]} differs from source.')
+    installed = {row['id'] for row in json.loads(cli('list').stdout)['playbooks']}
+    if 'P-strategy-rule-checklist' not in installed:
+        raise CheckFailure('Installed playbook list is missing the strategy rule checklist.')
+    for book_id in sorted(installed):
+        content = json.loads(cli('show', book_id).stdout)['body']
+        if content != (source_dir / (book_id + '.md')).read_text(encoding='utf-8'):
+            raise CheckFailure(f'Installed playbook {book_id} differs from source.')
 
 
 def _free_port():

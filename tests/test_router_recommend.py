@@ -136,7 +136,7 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual([item['agent'] for item in shortlist], ['grok', 'cursor', 'dsh', 'codex'])
         self.assertEqual(shortlist[-1]['posture'], 'save')
 
-    def test_design_and_review_default_to_neon_high_and_allow_sol_xhigh(self):
+    def test_design_and_review_default_to_neon_high_with_task_specific_codex_fallbacks(self):
         self.active('codex-auth', CODEX)
         models = [
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
@@ -147,14 +147,15 @@ class RecommendTests(unittest.TestCase):
             combo('codex', 'gpt-6.2-sol', 'high', 'high'),
             combo('codex', 'gpt-6.1-sol', 'xhigh', 'high'),
             combo('antigravity', 'gemini-4-hydrogen', 'xhigh', 'medium', pool='gemini'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
             combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
         ]
-        for task in ('design', 'review'):
+        for task, fallback in (('design', ('gpt-6.2-astra', 'high')), ('review', ('gpt-6.2-sol', 'xhigh'))):
             with self.subTest(task=task):
                 route = self.route(models, [ULTRA, CODEX], task=task)
                 shortlist = [route['primary'], *route['fallbacks']]
                 self.assertEqual({(item['model'], item['effort']) for item in shortlist},
-                                 {('gemini-4-neon', 'high'), ('gpt-6.2-sol', 'xhigh')})
+                                 {('gemini-4-neon', 'high'), fallback})
                 self.assertEqual((route['primary']['model'], route['primary']['effort']),
                                  ('gemini-4-neon', 'high'))
                 self.assertIn('configured_default', reason_codes(route['primary']))
@@ -175,7 +176,7 @@ class RecommendTests(unittest.TestCase):
 
     def test_daily_task_model_selectors_pin_efforts_and_defaults(self):
         self.rules = replace(self.rules, daily_task_defaults={
-            **self.rules.daily_task_defaults, 'design': (ModelSelector('codex', 'gpt-6.2-sol', 'xhigh'),),
+            **self.rules.daily_task_defaults, 'design': (ModelSelector('codex', 'gpt-6.2-astra', 'high'),),
         })
         self.active('agy-auth', AGY)
         self.active('codex-auth', CODEX)
@@ -187,9 +188,13 @@ class RecommendTests(unittest.TestCase):
             combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
             combo('codex', 'gpt-6.2-sol', 'medium', 'medium', flags=('knee',)),
             combo('codex', 'gpt-6.1-sol', 'xhigh', 'high'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'frontier', flags=('knee',)),
+            combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
         ]
         for task, expected, wrong_effort, sol_medium_reason in (
-            ('design', [('gpt-6.2-sol', 'xhigh'), ('gemini-4-neon', 'high')], 'medium',
+            ('design', [('gpt-6.2-astra', 'high'), ('gemini-4-neon', 'high')], 'medium',
+             ('R-daily-medium', 'daily_model_not_allowed')),
+            ('review', [('gemini-4-neon', 'high'), ('gpt-6.2-sol', 'xhigh')], 'medium',
              ('R-daily-medium', 'task_effort_required')),
             ('investigation', [('gemini-4-neon', 'medium'), ('gpt-6.2-sol', 'high')], 'high',
              ('R-pareto-knee', 'knee')),
@@ -204,6 +209,7 @@ class RecommendTests(unittest.TestCase):
                 self.assertEqual(excluded['gpt-6.2-sol', 'medium'], sol_medium_reason)
                 if task == 'design':
                     self.assertIn('configured_default', reason_codes(route['primary']))
+                    self.assertEqual(excluded['gpt-6.2-astra', 'xhigh'], ('R-daily-medium', 'task_effort_required'))
 
     def test_daily_task_default_can_prefer_a_combo_from_the_global_pool(self):
         self.rules = replace(

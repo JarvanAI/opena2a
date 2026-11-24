@@ -15,7 +15,7 @@ from .quota.accounts import AccountError
 from .router.rules import RouteRulesError
 from .runner import CommandError
 from .store import StoreError, open_db
-from .strategy import CHOICE_FIELDS, audit, compare, confirm, read_snapshot, select_snapshots, snapshot
+from .strategy import CHOICE_FIELDS, audit, compare, confirm, mark_reviewed, read_snapshot, select_snapshots, snapshot
 
 
 def _choice_text(choice: dict | None) -> str:
@@ -96,6 +96,13 @@ def _review(root: Path, args) -> int:
 
     if (args.ignore_limit and not args.refresh) or (args.probe and (args.before or args.after)):
         raise RouteRulesError('invalid_arguments')
+    if args.mark_reviewed:
+        if args.before is None or args.after is None:
+            raise RouteRulesError('invalid_arguments')
+        start, end, _ = select_snapshots(root, args.before, args.after)
+        receipt = mark_reviewed(root, start, end)
+        print(json.dumps(receipt) if args.json else receipt['status'])
+        return 0
     settings = load_settings().llm_review
     if args.probe:
         try:
@@ -176,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_argument('--cached', action='store_true', help='Read only a matching local review.')
     modes.add_argument('--refresh', action='store_true', help='Request a fresh review, bypassing cache and cooldown.')
     modes.add_argument('--probe', action='store_true', help='Verify the DSH sandbox offline.')
+    modes.add_argument('--mark-reviewed', action='store_true',
+                       help='Record a manual review for the local snapshots named by --from and --to.')
     review.add_argument('--ignore-limit', action='store_true', help='Allow --refresh to exceed the daily call limit.')
     try:
         args = parser.parse_args(argv)
