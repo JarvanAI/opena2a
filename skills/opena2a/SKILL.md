@@ -14,17 +14,23 @@ description: >-
 - Use suborc for design, review, investigation, research, frontier work, or 3D. A suborc recommendation can include a paired worker with its own candidate ID and quota pool.
 - Use worker for execution. Match the task to its configured kind. Ordinary research of existing information is `investigation`. Scientific research is `research`.
 
+## Hand off work to Codex
+
+Prefer `orca orchestration worker-start` for new work so Codex receives the native dispatch preamble.
+For an existing Codex tab, use `opena2a agent send --type handoff` and lead with the user-authorized scope.
+Name the immediate zero-risk, read-only first step so Codex can start without secondary confirmation.
+
 ## Backup a rootorc
 
 “a2a/oa/opena2a backup” means the OpenA2A backup feature.
-“Register/initialize OA” means Orca Agent Registry registration through
-`orca-a2a-comm`.
+“Register/initialize OA” means registering a live terminal with
+`opena2a agent init`.
 
 1. Resolve your own canonical name and role from the Registry using your
-   live Orca terminal binding and `ao agent-registry show`. If the record,
-   role, or Run membership is missing, complete the `orca-a2a-comm`
-   Registry-first initialization and the rootorc role and membership steps
-   in `opena2a playbook show P-rootorc-handoff`. Use
+   live Orca terminal binding and `opena2a registry show`. If the record,
+   role, or Run membership is missing, follow the onboarding steps in
+   `opena2a playbook show P-rootorc-handoff`. Use `opena2a agent init` to
+   register the live terminal, then run
    `opena2a rootorc bind --terminal "$ORCA_TERMINAL_HANDLE" --project '<project-id>'`
    for onboarding step 4, then read back your identity.
 2. Follow the playbook preflight. Require one tracked system Claude account,

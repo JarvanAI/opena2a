@@ -3,29 +3,28 @@
 ## Onboard a project rootorc
 
 “a2a/oa/opena2a backup” means the OpenA2A backup feature.
-“Register/initialize OA” means Orca Agent Registry registration through
-`orca-a2a-comm`.
+“Register/initialize OA” means registering a live Orca terminal with
+`opena2a agent init`.
 
 1. **Resolve your terminal and identity.** Use your own `ORCA_TERMINAL_HANDLE`
    and the CLI for the selected local Linux Orca runtime. In these commands, use
    `orca` from the managed terminal or substitute the runtime's
    `ORCA_CLI_COMMAND` executable. Use the authority, profile, and optional
-   `--db '<registry-db>'` from the directory file configured as
-   `registry_config` in the daemon's private `daemon.toml`. Place `--db`
-   before the AO subcommand when the source specifies a database.
+   `--db '<registry-db>'` from the native directory file (`schema_version: 2`)
+   configured as `registry_config` in the daemon's private `daemon.toml`.
 
    ```sh
    orca status --environment local --json
    orca terminal show --environment local --terminal "$ORCA_TERMINAL_HANDLE" --json
-   ao agent-registry --authority '<authority>' --profile '<profile>' list
-   ao agent-registry --authority '<authority>' --profile '<profile>' show --agent-name '<project>-rootorc'
+   opena2a registry list --authority '<authority>' --profile '<profile>'
+   opena2a registry show '<project>-rootorc' --authority '<authority>' --profile '<profile>'
    ```
 
    Find your record by its fresh runtime and terminal binding, then use the
    canonical name and role returned by `show`. Use `<project>-rootorc` as the
    placeholder for that name throughout. A missing record, role, or membership
    requires completing the Registry-first workflow below. Resolve any
-   conflicting existing binding through `orca-a2a-comm` recovery.
+   conflicting rootorc binding through the takeover procedure below.
 
 2. **Bind your own Run.** Reuse the current Run if its `coordinator_handle`
    equals your own handle. If you lack a Run for the project, create one from
@@ -36,45 +35,20 @@
    orca orchestration run-create --environment local --from "$ORCA_TERMINAL_HANDLE" --objective '<project objective>' --full --json
    ```
 
-3. **Register the role and binding.** Follow `orca-a2a-comm`'s “Registry-first
-   initialization.” For the initial observation or a role update, write a
-   private JSON file using the fresh status and terminal receipts. Keep the
-   current `binding_ref` when updating the same verified binding. Set
-   `observed_at` to the new observation's UTC time.
-
-   ```json
-   {
-     "agent_name": "<project>-rootorc",
-     "brand": "claude",
-     "role": "rootorc",
-     "binding_ref": "orca:<runtime-id>:<terminal-handle>:<incarnation-id>",
-     "observed_at": "<ISO-8601-UTC-time>",
-     "binding_diagnostics": {
-       "runtimeId": "<runtime-id>",
-       "terminalHandle": "<terminal-handle>",
-       "incarnationId": "<incarnation-id>",
-       "worktreeId": "<worktree-id>",
-       "worktreePath": "<absolute-worktree-path>",
-       "tabId": "<tab-id>",
-       "leafId": "<leaf-id>",
-       "executionHostId": "<execution-host-id>"
-     }
-   }
-   ```
-
-   Include `executionHostId` when Orca reports it and map it to the
-   directory's `current_host_id` in the source's `host_map`. A binding
-   without a host ID requires a known local-only source with `local_only: true`.
+3. **Register the role and binding.** Collect and verify your live terminal
+   in the configured scope.
 
    ```sh
-   ao agent-registry --authority '<authority>' --profile '<profile>' observe --input '<private-observation.json>'
-   ao agent-registry --authority '<authority>' --profile '<profile>' show --agent-name '<project>-rootorc'
-   ao agent-registry --authority '<authority>' --profile '<profile>' binding --agent-name '<project>-rootorc'
+   opena2a agent init '<project>-rootorc' --role rootorc --environment local --authority '<authority>' --profile '<profile>'
+   opena2a registry binding '<project>-rootorc' --authority '<authority>' --profile '<profile>'
    ```
 
-   Require `REGISTERED` and `readBackVerified: true` on a write. Check
-   that the current record has role `rootorc`, brand `claude`, and the same
-   terminal, runtime, incarnation, and worktree as the fresh Orca observation.
+   Require `result: SUCCESS`. Check that the record has role `rootorc`, brand
+   `claude`, and the runtime, terminal, incarnation, and worktree observed
+   in step 1. Map its execution host to the directory's `current_host_id`
+   in the source's `host_map`. Bindings without a host ID require a source
+   marked `local_only: true`. When `rename_error` is present, the Registry
+   write succeeded and the tab still needs to be renamed.
 
 4. **Add Run membership.** In the private directory config, use the exact AO
    scope as a source and set `bindings_file` to an absolute, non-symlink path.
@@ -147,6 +121,19 @@
    routing catalog. For an isolated Antigravity account such as
    `<agy-ultra-N>`, verify its configured `agyw_profile`, login and workspace
    trust using `opena2a playbook show P-agyw-launch`.
+
+## Contact a registered agent
+
+Use the canonical name or a unique alias with `opena2a agent send --to`.
+Orca carries the message to the recipient's native mailbox.
+
+```sh
+opena2a agent send --to '<project>-rootorc' --type status --subject '<topic>' --body '<message>'
+```
+
+Use `orca orchestration reply --id <msg_id> --body '<reply>'` to reply.
+When the receipt reports `manual_check_required`, the recipient can run
+the receipt's `check_command`.
 
 ## Plan, hand off, and take over
 
@@ -264,7 +251,7 @@ For `registry_unverified`, use the JSON `reason` to identify the failed check.
 | `directory_source_error` | Check that each configured Registry scope can be read. |
 | `bindings_error` | Check the configured bindings path and its version 1 schema. |
 | `record_missing` | Register the live rootorc terminal in its configured scope. |
-| `multiple_records` | Resolve competing non-retired bindings through `orca-a2a-comm` recovery. |
+| `multiple_records` | Resolve competing non-retired bindings with `opena2a registry recover`. |
 | `binding_mismatch` | Compare the Registry incarnation and worktree with the current terminal. |
 | `host_not_local` | Verify the source's host mapping or local-only configuration. |
 | `unresolved_assignments` | Resolve assignments whose canonical agent is absent from the directory. |

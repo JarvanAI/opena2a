@@ -12,6 +12,7 @@ from .server import create_server, load_demo_snapshot
 _COMMAND_HELP = """\
 commands:
   accounts    Show subscriptions and quota windows.
+  agent       Register an Orca terminal or send native agent mail.
   agy         Plan and manage Antigravity account switches.
   agy-launch  Start an isolated Antigravity worker.
   daemon      Run quota monitoring and inspect daemon health or alerts.
@@ -48,6 +49,9 @@ def _host(value):
 
 def main(argv=None):
     args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == 'agent':
+        from . import cli_agent
+        return cli_agent.main(args_list[1:])
     if args_list and args_list[0] == 'registry':
         from . import cli_registry
         return cli_registry.main(args_list[1:])

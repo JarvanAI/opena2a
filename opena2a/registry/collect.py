@@ -262,6 +262,12 @@ def _tab_titles(layouts):
     return titles
 
 
+def terminal_projection(agents, worktree_id, tab_id, leaf_id):
+    pane = f'{tab_id}:{leaf_id}'
+    return [row for row in agents if row.get('kind') == 'terminal'
+            and row.get('worktreeId') == worktree_id and row.get('paneKey') == pane]
+
+
 class OrcaCollector:
     """Reuse the daemon's pinned JSON runtime reader for one topology observation."""
 
@@ -328,7 +334,7 @@ class OrcaCollector:
                 or endpoint(binding_fields(diag, meta)) != endpoint(binding_fields(other, other_meta))):
             raise RegistryError('orca_terminal_changed')
 
-    def collect_terminal(self, terminal_handle, *, topology=None):
+    def collect_terminal(self, terminal_handle, *, topology=None, include_sources=False):
         shown = self._show('terminal', terminal_handle)
         diag, meta = _terminal_binding(self.runtime_id, shown)
         worktree_id = meta['worktree_id']
@@ -349,13 +355,12 @@ class OrcaCollector:
         if self._agents is None:
             self._agents = self._rows(self._query('agent', 'list'), 'agents')
         repos = [repo for repo in self._repos if repo.get('id') == workspace.get('repoId')]
-        pane = f"{diag['tabId']}:{diag['leafId']}"
-        agents = [row for row in self._agents if row.get('kind') == 'terminal'
-                  and row.get('worktreeId') == worktree_id and row.get('paneKey') == pane
-                  and row.get('hostId', meta['execution_host_id']) == meta['execution_host_id']]
+        agents = [row for row in terminal_projection(self._agents, worktree_id, diag['tabId'], diag['leafId'])
+                  if row.get('hostId', meta['execution_host_id']) == meta['execution_host_id']]
         agent = agents[0] if len(agents) == 1 else {}
         brand = _text(shown.get('agentIdentity')) or _text(agent.get('agent'))
         brand = normalize_brand(brand) if brand and brand == brand.strip() else None
+        brand_source = 'orca' if brand else 'none'
         title = _tab_titles(layouts).get(diag['tabId'])
         session = _text(agent.get('orcaSessionId'))
         model = effort = None
@@ -374,8 +379,9 @@ class OrcaCollector:
                 self._check_terminal(diag, meta, after)
                 if shown.get('ptyPid') != after.get('ptyPid'):
                     raise RegistryError('orca_terminal_changed')
-                brand = process_brand or brand
-        return dict(
+                if process_brand and process_brand != brand:
+                    brand, brand_source = process_brand, 'cmdline'
+        data = dict(
             meta, binding_diagnostics=diag, brand=brand, model=model, effort=effort,
             project=_text(repos[0].get('displayName')) if len(repos) == 1 else _text(agent.get('repo')),
             workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),
@@ -383,3 +389,10 @@ class OrcaCollector:
             tab_title=title if title is not None else _text(shown.get('title')),
             orca_session_id=session,
         )
+        if include_sources:
+            diag['staleReason'] = None
+            sources = {key: 'orca' if value is not None else 'none' for key, value in data.items()}
+            sources.update(brand=brand_source, model='cmdline' if model else 'none',
+                           effort='cmdline' if effort else 'none')
+            data.update(communication_ready=bool(agents), collected_sources=sources)
+        return data

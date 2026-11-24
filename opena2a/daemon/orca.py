@@ -14,7 +14,7 @@ from ..directory import read_directory
 from ..paths import config_dir
 from ..quota.accounts import is_account_id
 from ..quota.model import POOLS
-from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, resolve_orca, run_command
 from ..timeutil import format_utc
 
 _AGENT = re.compile(r'[a-z][a-z0-9-]{0,31}')
@@ -192,8 +192,12 @@ class RuntimeReader:
         timeout = min(timeout, remaining)
         if self.runner is run_command:
             limit = _SCREEN_BYTES if argv[1:3] == ['terminal', 'read'] else 8 * 1024 * 1024
-            errors = ORCA_MAIL_REJECTIONS if argv[1:3] == ['orchestration', 'send'] else (
-                ('agent_prompt_blocked',) if argv[1:3] == ['terminal', 'send'] else ())
+            errors = {
+                ('orchestration', 'send'): ORCA_MAIL_REJECTIONS,
+                ('agent', 'show'): ('agent_unknown',),
+                ('terminal', 'show'): ORCA_MAIL_TARGET_REJECTIONS,
+                ('terminal', 'send'): ('agent_prompt_blocked',),
+            }.get(tuple(argv[1:3]), ())
             options = {}
             if argv[1:] == ['account', 'list', '--json']:
                 env = dict(os.environ, ORCA_ENVIRONMENT='local')

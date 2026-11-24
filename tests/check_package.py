@@ -221,6 +221,9 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/sessions/claude_branch_reader.py',
         'opena2a/cli_session.py',
         'opena2a/cli_registry.py',
+        'opena2a/cli_agent.py',
+        'opena2a/ops/agent_init.py',
+        'opena2a/ops/agent_send.py',
         'opena2a/registry/__init__.py',
         'opena2a/registry/schema.py',
         'opena2a/registry/store.py',
@@ -532,6 +535,7 @@ def check_package():
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
         for command in (('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
+                        ('agent', 'init'), ('agent', 'send'),
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
                         ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
@@ -585,7 +589,7 @@ def main():
         return 1
     print(f'Package check passed: {wheel_name}')
     print(f'Installed module: {module_path}')
-    print('Verified --help, registry --help, /api/directory, installed --demo, and all Web UI resources against source SHA-256.')
+    print('Verified installed CLI help, /api/directory, installed --demo, and all Web UI resources against source SHA-256.')
     return 0
 
 
