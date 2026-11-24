@@ -40,11 +40,11 @@ class RegistryCliTest(unittest.TestCase):
         self.assertEqual(err.getvalue(), '')
         return status, out.getvalue()
 
-    def test_help_lists_all_ten_commands(self):
+    def test_help_lists_registry_commands(self):
         status, help_text = self.invoke('--help')
         self.assertEqual(status, 0)
         for command in ('observe', 'list', 'show', 'binding', 'resolve', 'refresh', 'doctor', 'audit',
-                        'recover', 'migrate'):
+                        'recover', 'rebind', 'migrate'):
             self.assertIn(command, help_text)
 
     def test_input_readback_listing_lookup_and_doctor(self):

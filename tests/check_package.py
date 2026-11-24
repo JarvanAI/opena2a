@@ -228,6 +228,7 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         'opena2a/registry/schema.py',
         'opena2a/registry/store.py',
         'opena2a/registry/collect.py',
+        'opena2a/registry/rebind.py',
         'opena2a/registry/recovery.py',
         'opena2a/cli_recommend.py',
         'opena2a/cli_dispatch.py',
@@ -536,6 +537,7 @@ def check_package():
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
         for command in (('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
                         ('agent', 'init'), ('agent', 'send'),
+                        ('registry', 'rebind'),
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
                         ('strategy', 'version'), ('strategy', 'review'), ('dispatch', 'audit'), ('quota', 'switch-complete')):
             _run([str(entrypoint), *command, '--help'], cwd=temp, env=env, timeout=15)
