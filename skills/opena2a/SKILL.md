@@ -6,6 +6,7 @@ description: >-
   "建你的a2a备份agent tab", "建你的oa备份agent tab", and "建你的opena2a备份agent tab".
   Also use for local Orca role recommendations, quota-aware dispatch,
   dispatch reporting or audit, and OpenA2A daemon health and alerts.
+  Use for native OA registration and cross-project or cross-Run Orca mail.
 ---
 
 # OpenA2A routing
@@ -20,11 +21,19 @@ Prefer `orca orchestration worker-start` for new work so Codex receives the nati
 For an existing Codex tab, use `opena2a agent send --type handoff` and lead with the user-authorized scope.
 Name the immediate zero-risk, read-only first step so Codex can start without secondary confirmation.
 
+## Register with OA and exchange mail
+
+1. In the live Orca terminal, register its canonical name with `opena2a agent init <name>`.
+2. Send across projects or Runs within the Registry scope with
+   `opena2a agent send --to <name> --subject "..." --body "..."`.
+3. Read new mail with `opena2a agent check`. It marks the returned batch as read.
+   A coordinator reads its Run mailbox by default. A standalone tab reads its terminal mailbox.
+4. Use the message's `id` from `messages` to reply with
+   `opena2a agent reply --id <msg_id> --body "..."`.
+
 ## Backup a rootorc
 
 “a2a/oa/opena2a backup” means the OpenA2A backup feature.
-“Register/initialize OA” means registering a live terminal with
-`opena2a agent init`.
 
 1. Resolve your own canonical name and role from the Registry using your
    live Orca terminal binding and `opena2a registry show`. If the record,

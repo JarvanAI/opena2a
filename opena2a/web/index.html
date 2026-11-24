@@ -24,7 +24,7 @@
       <div>
         <p class="eyebrow">AGENT OS / DIRECTORY</p>
         <h1>本机 Agent 注册名册</h1>
-        <p class="intro">查看已接 AO 注册域的身份与明确提供的执行关联。登记记录不代表 Agent 当前在线。</p>
+        <p class="intro">查看已接 OpenA2A 注册域的身份与明确提供的执行关联。登记记录不代表 Agent 当前在线。</p>
       </div>
       <button id="refresh-button" type="button">立即刷新</button>
     </header>
@@ -52,8 +52,12 @@
     <section class="panel filter-panel" aria-labelledby="filter-heading">
       <div class="section-heading"><div><p class="eyebrow">EXPLORE</p><h2 id="filter-heading">筛选名册</h2></div></div>
       <div class="view-switch" role="group" aria-label="名册视图"><button type="button" data-view="list" aria-pressed="true">列表</button><button type="button" data-view="graph" aria-pressed="false">关系图</button></div>
-      <label class="search-label" for="agent-search">搜索名称、品牌、角色、模型、项目、分支或注册域<input id="agent-search" type="search" placeholder="字面搜索，不区分大小写"></label>
+      <label class="search-label" for="agent-search">搜索 Agent、注册域或登记信息<input id="agent-search" type="search" placeholder="字面搜索，不区分大小写"></label>
       <div class="filters">
+        <label for="orca-project-filter">Orca 项目<select id="orca-project-filter"><option value="">全部 Orca 项目</option></select></label>
+        <label for="brand-filter">品牌<select id="brand-filter"><option value="">全部品牌</option></select></label>
+        <label for="role-filter">角色<select id="role-filter"><option value="">全部角色</option></select></label>
+        <label for="state-filter">绑定状态<select id="state-filter"><option value="">全部绑定状态</option></select></label>
         <label for="project-filter">Project<select id="project-filter"><option value="">全部 Project</option></select></label>
         <label for="run-filter">Run<select id="run-filter"><option value="">全部 Run</option></select></label>
         <label for="worktree-filter">登记工作目录<select id="worktree-filter"><option value="">全部登记工作目录</option></select></label>

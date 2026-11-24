@@ -72,6 +72,33 @@ test('collected model, project and branch match literal search without creating 
   }
 });
 
+test('Orca project and Registry filters use exact values and combine with memberships', () => {
+  const snapshot = copy();
+  Object.assign(snapshot.agents[0], {project: 'Orca Project', brand: 'Fixture A', role: 'lead', binding_state: 'live'});
+  Object.assign(snapshot.agents[1], {project: 'Orca Project Extra', brand: 'Fixture A Plus', role: 'lead-helper', binding_state: 'stale'});
+  Object.assign(snapshot.agents[3], {project: 'Orca Project', binding_state: 'stale'});
+  const filters = {orca_project: 'Orca Project', brand: 'Fixture A', role: 'lead', binding_state: 'live'};
+  for (const [field, value] of Object.entries(filters)) {
+    const expected = field === 'orca_project' ? [id(0), id(3)] : [id(0)];
+    assert.deepEqual(build(snapshot, {[field]: value}).nodes.map(node => node.id).sort(), expected.sort(), field);
+    assert.equal(build(snapshot, {[field]: value.toUpperCase()}).nodes.length, 0, field);
+  }
+  assert.deepEqual(build(snapshot, {...filters, project: project('P1'), run: run('R1')}).nodes.map(node => node.id), [id(0)]);
+  assert.equal(build(snapshot, {...filters, project: project('P2'), run: run('R1')}).nodes.length, 0);
+  assert.deepEqual(build(snapshot, {orca_project: 'Orca Project'}, {mode: 'project'}).nodes.find(node => node.id === id(3)).memberships, []);
+});
+
+test('literal search includes Workspace, Effort, binding state, registered path, and description', () => {
+  const snapshot = copy();
+  Object.assign(snapshot.agents[3], {
+    workspace: 'Workspace [test]', effort: 'xhigh', binding_state: 'stale',
+    worktree_path: '/fixture/unique-tree', description: 'Assigned reviewer',
+  });
+  for (const search of ['WORKSPACE [TEST]', 'XHIGH', 'STALE', '/FIXTURE/UNIQUE-TREE', 'ASSIGNED REVIEWER']) {
+    assert.deepEqual(build(snapshot, {}, {search}).nodes.map(node => node.id), [id(3)], search);
+  }
+});
+
 test('list and selected graph node render metadata as text and handle missing values', async () => {
   class Element {
     constructor(tag) {
@@ -79,11 +106,13 @@ test('list and selected graph node render metadata as text and handle missing va
       this.children = [];
       this.dataset = {};
       this.style = {};
+      this.listeners = {};
       this.text = '';
     }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
-    addEventListener() {}
+    addEventListener(event, callback) { this.listeners[event] = callback; }
+    change(value, event = 'change') { this.value = value; this.listeners[event]({target: this}); }
     setAttribute() {}
     contains() { return false; }
     set innerHTML(_) { throw new Error('HTML injection'); }
@@ -99,6 +128,8 @@ test('list and selected graph node render metadata as text and handle missing va
   Object.assign(snapshot.agents[3], {
     model: null, effort: null, project: 'Collected project', branch: null, binding_state: null,
   });
+  const remote = snapshot.agents.find(agent => agent.host_status === 'remote');
+  Object.assign(remote, {project: 'Remote fixture', brand: 'remote-brand', role: 'remote-role', binding_state: 'unknown'});
   const elements = new Map();
   let ready;
   const document = {
@@ -126,6 +157,7 @@ test('list and selected graph node render metadata as text and handle missing va
   assert.match(summary(id(0)).textContent, /FixtureBrand · test-model \(high\)/);
   assert.match(summary(id(0)).textContent, /P1.*feature\/branch/);
   assert.doesNotMatch(summary(id(0)).textContent, /<img/);
+  assert.match(summary(id(0)).textContent, /Workspace · Fixture workspace/);
   assert.match(summary(id(0)).textContent, /绑定状态.*live/);
   assert.match(summary(id(3)).textContent, /Collected project/);
   assert.equal(summary(id(3)).children[1].children[1].textContent, snapshot.agents[3].brand);
@@ -142,6 +174,34 @@ test('list and selected graph node render metadata as text and handle missing va
   graph.update(build(snapshot, {}, {focusedAgentId: id(3)}));
   assert.match(details.textContent, /模型：未提供/);
   assert.match(details.textContent, /Orca 项目：Collected project/);
+
+  const selections = {
+    'orca-project-filter': snapshot.agents[0].project,
+    'brand-filter': snapshot.agents[0].brand,
+    'role-filter': snapshot.agents[0].role,
+    'state-filter': snapshot.agents[0].binding_state,
+    'project-filter': project('P1'),
+    'run-filter': run('R1'),
+    'worktree-filter': snapshot.agents[0].worktree_path,
+  };
+  for (const [key, value] of Object.entries(selections)) {
+    const select = elements.get(key);
+    const values = select.children.map(option => option.value);
+    assert.ok(values.includes(value), key);
+    assert.equal(new Set(values).size, values.length, key);
+    assert.equal(values.filter(option => option === '').length, 1, key);
+    assert.ok(values.slice(1).every(Boolean), key);
+    assert.ok(!values.includes({
+      'orca-project-filter': remote.project, 'brand-filter': remote.brand,
+      'role-filter': remote.role, 'state-filter': remote.binding_state,
+    }[key]), key);
+    select.change(value);
+  }
+  elements.get('agent-search').change('WORKSPACE', 'input');
+  assert.deepEqual(list.children.map(row => row.dataset.agentKey), [id(0)]);
+  elements.get('reset-filters').listeners.click();
+  for (const key of [...Object.keys(selections), 'agent-search']) assert.equal(elements.get(key).value, '', key);
+  assert.equal(list.children.length, 4);
 });
 test('TC06 non-ok classification discards memberships without changing input',()=>{
  for(const status of ['error','not-configured']) {const s=copy();s.classification.status=status;const before=JSON.stringify(s);const m=build(s,{}, {mode:'project',focusedAgentId:id(0),showTaskLinks:true});assert.equal(m.nodes.length,5);assert.equal(m.relations.length,0);assert.ok(m.nodes.every(n=>n.memberships.length===0&&n.agent.memberships.length===0));assert.ok(m.messages.some(t=>t.includes(status==='error'?'分类错误':'未配置')));assert.equal(JSON.stringify(s),before);}
