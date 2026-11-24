@@ -592,9 +592,10 @@ class RootorcHost(RelocationHost):
                  previous_generation=baseline, before_write=claim_transfer)
         authorize()
         route = {} if _manual_takeover(record) else record.get('route') or {}
+        model = route.get('model') or route.get('cli_model')
         bind_registry(self.config.directory, spec['registry'], reader, old, new, endpoint.agent,
                       role='rootorc', original_brand=spec.get('brand') or 'claude',
-                      metadata=terminal_metadata(row, model=route.get('cli_model'), effort=route.get('effort')))
+                      metadata=terminal_metadata(row, model=model, effort=route.get('effort')))
         after = run_record(reader, spec['run'])
         if after.get('coordinator_handle') != new_handle or after['consumer_generation'] <= record['before_generation']:
             raise CoordinationError('run_binding_unverified')

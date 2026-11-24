@@ -224,6 +224,9 @@ class TakeoverTests(unittest.TestCase):
         seed_coordinator(directory, self.root / 'registry.sqlite3', self.registry,
                          model='sonnet', branch='predecessor-branch')
         self.rows['term_backup'].update(branch='replacement-branch', effort='high')
+        with self.store.locked(self.plan) as record:
+            record['route'].update(model='gpt-6.2-astra', cli_model='gpt-6.2-astra-high')
+            self.store.save(record)
         with patch.object(self.reader, 'run', side_effect=AssertionError('ao launched')):
             self.prepared()
             self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')

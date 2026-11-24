@@ -88,6 +88,15 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(result['agents'][0]['memberships'], [])
         self.assertFalse(self.rows[0]['binding_diagnostics']['connected'])
 
+    def test_legacy_binding_states_outside_public_enum_do_not_reject_source(self):
+        for row, state in zip(self.rows, ('ready', 'stale-export', 'live')):
+            row['binding_diagnostics']['bindingState'] = state
+        self.write('db.json', {'data': {'view': 'current-diagnostic', 'agents': self.rows}})
+
+        result = read_directory(self.config)
+        self.assertEqual(result['sources'][0]['status'], 'ok')
+        self.assertEqual([agent['binding_state'] for agent in result['agents']], [None, None, 'live'])
+
     def test_reads_public_and_private_native_projections_without_subprocesses(self):
         db = self.root / 'native.sqlite3'
         seed_native(db)

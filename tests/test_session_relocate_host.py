@@ -828,6 +828,8 @@ class NativeRelocationTests(unittest.TestCase):
 
     def test_native_relocation_rebinds_sqlite_without_ao(self):
         directory = self.host.config.directory
+        directory['sources'][0].update(host_map={'fixture-execution': 'fixture-host'}, local_only=False)
+        self.runtime.registry['binding_diagnostics']['executionHostId'] = 'fixture-execution'
         seed_coordinator(directory, self.root / 'registry.sqlite3', self.runtime.registry,
                          model='old-model', tab_title='Old tab')
         run = self.runtime.run
@@ -850,6 +852,8 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(self.runtime.run_state['coordinator_handle'], row['handle'])
         self.assertEqual(bound['binding_diagnostics']['terminalHandle'], row['handle'])
         self.assertEqual(bound['worktree_path'], str(self.target))
+        self.assertNotIn('executionHostId', row)
+        self.assertEqual(bound['execution_host_id'], 'fixture-execution')
         self.assertEqual((bound['branch'], bound['tab_title'], bound['model'], bound['effort']),
                          ('fixture-target-branch', 'Replacement tab', None, 'high'))
 

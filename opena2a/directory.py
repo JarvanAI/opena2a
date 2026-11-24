@@ -14,9 +14,9 @@ from .registry.schema import STATES, SURFACES
 
 SOURCE_TIMEOUT = 10
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
-_PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort', 'binding_state')
+_PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort')
 _PUBLIC_AGENT_FIELDS = ('key', 'name', 'brand', 'role', 'description', 'observed_at',
-                        'worktree_path', 'host_status', *_PUBLIC_METADATA)
+                        'worktree_path', 'host_status', 'binding_state', *_PUBLIC_METADATA)
 _PRIVATE_BINDING_FIELDS = ('runtimeId', 'terminalHandle', 'incarnationId', 'worktreeId',
                            'tabId', 'leafId', 'orcaSessionId', 'surface')
 
@@ -103,7 +103,7 @@ def _read_source(config, source, *, runner=None, private_binding=False):
             return None, 'source_timeout' if error.code == 'timeout' else 'source_unavailable'
         except (ValueError, RecursionError):
             return None, 'source_invalid'
-        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
+        return _project_source(data, source, config['current_host_id'], native=False, private_binding=private_binding)
     try:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, shell=False)
     except OSError:
@@ -135,7 +135,7 @@ def _read_source(config, source, *, runner=None, private_binding=False):
             data = json.loads(output.decode('utf-8'))
         except (ValueError, UnicodeError, RecursionError):
             return None, 'source_invalid'
-        return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
+        return _project_source(data, source, config['current_host_id'], native=False, private_binding=private_binding)
     finally:
         if process.poll() is None:
             process.kill()
@@ -159,7 +159,7 @@ def _read_native_source(config, source, *, private_binding=False):
             return None, 'source_unavailable'
         return None, 'source_invalid'
     data = {'view': 'current-diagnostic', 'agents': [record.to_dict() for record in records]}
-    return _project_source(data, source, config['current_host_id'], private_binding=private_binding)
+    return _project_source(data, source, config['current_host_id'], native=True, private_binding=private_binding)
 
 
 def _private_binding(binding):
@@ -167,7 +167,7 @@ def _private_binding(binding):
             if _text(binding.get(name)) and (name != 'surface' or binding[name] in SURFACES)}
 
 
-def _project_source(data, source, current_host, *, private_binding=False):
+def _project_source(data, source, current_host, *, native, private_binding=False):
     if not isinstance(data, dict) or data.get('view') != 'current-diagnostic' or not isinstance(data.get('agents'), list):
         return None, 'source_invalid'
     agents = {}
@@ -184,13 +184,15 @@ def _project_source(data, source, current_host, *, private_binding=False):
         path = row.get('worktree_path', binding.get('worktreePath'))
         host_id = row.get('execution_host_id', binding.get('executionHostId'))
         metadata = {field: row.get(field) for field in _PUBLIC_METADATA}
-        metadata['binding_state'] = row.get('binding_state', binding.get('bindingState'))
+        raw_state = row.get('binding_state', binding.get('bindingState'))
         if (not _worktree_absolute(path) or not _nullable_text(host_id)
                 or any(not _nullable_text(row.get(field)) for field in ('role', 'description', 'last_observed_at'))
                 or any(not _nullable_text(value) for value in metadata.values())
-                or metadata['binding_state'] not in (None, *STATES)
+                or not _nullable_text(raw_state)
+                or (native and raw_state not in (None, *STATES))
                 or metadata['effort'] not in (None, *EFFORTS)):
             return None, 'source_invalid'
+        metadata['binding_state'] = raw_state if raw_state in STATES else None
         if host_id is None:
             host_status = 'local' if source['local_only'] else 'unknown'
         elif host_id not in source['host_map']:

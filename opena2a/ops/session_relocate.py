@@ -539,9 +539,10 @@ class RelocationHost(LocalHost):
         old = dict(runtimeId=spec['runtime'], terminalHandle=spec['handle'],
                    incarnationId=spec['incarnation'], worktreeId=spec['workspace'],
                    worktreePath=spec['worktree'])
-        new = registry_binding(reader, row, endpoint)
         if spec['registry'] is not None:
             registry = registry_record(self.config.directory, spec['registry'], reader)
+            previous_host = (registry.get('binding_diagnostics') or {}).get('executionHostId')
+            new = registry_binding(reader, row, endpoint, previous_host=previous_host)
             if not registry_matches(registry, old) and not registry_matches(registry, new):
                 raise RelocateError('registry_binding_conflict')
         if spec['run'] is not None:
