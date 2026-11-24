@@ -261,6 +261,8 @@ class AgentRegistry:
                     for key in keys:
                         base[key] = supplied_meta.get(key, previous.get(key))
                 binding = binding_fields(diag, base)
+            if current and brand != current.brand:
+                base.update(model=supplied_meta.get('model'), effort=supplied_meta.get('effort'))
             if diag.get('bindingState') == 'live' and not complete_binding(binding):
                 raise RegistryError('incomplete_live_binding')
 

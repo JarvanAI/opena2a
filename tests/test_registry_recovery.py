@@ -20,6 +20,7 @@ class RecoveryTest(unittest.TestCase):
         executable.start()
         self.addCleanup(executable.stop)
         self.enterContext(patch('opena2a.registry.collect._PROC', self.db.parent / 'missing-proc'))
+        self.enterContext(patch('opena2a.registry.collect.default_home', return_value=self.db.parent))
 
     def record(self, terminal, name='agent-one', role=None, state='live', **extras):
         diag = {k: terminal[k] for k in ('incarnationId', 'tabId', 'leafId', 'worktreeId', 'worktreePath',

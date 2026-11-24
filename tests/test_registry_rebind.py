@@ -24,6 +24,7 @@ class RegistryRebindTest(unittest.TestCase):
         self.scope = AuthorityScope('local', 'fixture')
         self.enterContext(patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'))
         self.enterContext(patch('opena2a.registry.collect._PROC', root / 'missing-proc'))
+        self.enterContext(patch('opena2a.registry.collect.default_home', return_value=root))
         self.enterContext(patch('opena2a.cli_registry.config_dir', return_value=root))
 
     def record(self, terminal, name='agent-one', *, runtime=OLD_RUNTIME, **fields):

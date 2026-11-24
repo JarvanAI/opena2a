@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import UTC, datetime
+import json
 from pathlib import Path
 import sqlite3
 import stat
@@ -172,6 +173,83 @@ class RegistryPruneTest(unittest.TestCase):
         self.assertEqual([call[:2] for call in topology.calls], [('status', '--environment'), ('terminal', 'list')])
         self.assertEqual(topology.calls[-1][-3:], ('--environment', 'fixture-environment', '--json'))
         self.assertEqual((self.db.read_bytes(), self.db.stat().st_mtime_ns, set(self.db.parent.iterdir())), before)
+
+    def test_old_runtimes_include_dead_local_records_and_protect_live_and_remote(self):
+        runtime = 'runtime-old'
+        present_handle = live_terminal('term_live-handle', tabId='tab-now')
+        present_tab = live_terminal('term_now', tabId='tab-still-live')
+        self.record('old-local', runtime_id=runtime)
+        self.record('old-no-host', runtime_id=runtime,
+                    terminal=live_terminal('term_unset', tabId='tab-unset', executionHostId=None))
+        self.record('explicit-remote', runtime_id=runtime, role='retired', terminal=live_terminal(
+            'term_remote', tabId='tab-remote', executionHostId='ssh-example'))
+        self.record('paired-runtime', runtime_id='runtime-paired')
+        self.record('live-handle', runtime_id=runtime,
+                    terminal=dict(present_handle, tabId='tab-before'))
+        self.record('live-root', runtime_id=runtime, role='rootorc',
+                    terminal=dict(present_tab, handle='term_previous'))
+        topology = Topology([present_handle, present_tab], environments=[
+            {'id': 'local'},
+            {'id': 'ssh-example', 'runtimeId': 'runtime-paired'},
+        ])
+
+        report = prune.prune_registry(self.db, self.scope, dead=True, include_old_runtimes=True, retired=True,
+                                      force=True, runner=topology, apply=True)
+
+        self.assertEqual(report['removed'], ['old-local', 'old-no-host'])
+        self.assertEqual({row['agentName']: row['reason'] for row in report['skipped']}, {
+            'explicit-remote': 'recorded_runtime_mismatch', 'paired-runtime': 'recorded_runtime_mismatch',
+            'live-handle': 'live_terminal_protected', 'live-root': 'live_rootorc_protected',
+        })
+        self.assertEqual(topology.calls.count(('environment', 'list', '--json')), 1)
+
+    def test_old_runtimes_skip_when_paired_inventory_is_unavailable_or_invalid(self):
+        self.record('old-local', runtime_id='runtime-old')
+        self.record('old-other', runtime_id='runtime-other')
+        self.record('current')
+        for response in (
+                CommandError('orca_unavailable'),
+                '{',
+                '{"ok": false}',
+                '{"ok": true, "result": {"environments": {}}}',
+                json.dumps({'ok': True, 'result': {'environments': [None]}}),
+                json.dumps({'ok': True, 'result': {'environments': [{'id': 'ssh-example'}]}}),
+                json.dumps({'ok': True, 'result': {'environments': [{'id': 'ssh-example', 'runtimeId': 1}]}}),
+                json.dumps({'ok': True, 'result': {'environments': [{'id': 'ssh-example', 'runtimeId': ' '}]}}),
+        ):
+            with self.subTest(response=response):
+                topology = Topology()
+                inventory_calls = []
+
+                def runner(argv, *, timeout):
+                    if argv[1:3] == ['environment', 'list']:
+                        inventory_calls.append(argv)
+                        if isinstance(response, CommandError):
+                            raise response
+                        return response
+                    return topology(argv, timeout=timeout)
+
+                report = prune.prune_registry(self.db, self.scope, dead=True, include_old_runtimes=True,
+                                              runner=runner)
+                self.assertEqual([(row['agentName'], row['reason']) for row in report['candidates']],
+                                 [('current', 'dead_terminal')])
+                self.assertEqual(report['skipped'], [
+                    {'agentName': name, 'reason': 'recorded_runtime_mismatch'} for name in ('old-local', 'old-other')
+                ])
+                self.assertEqual(len(inventory_calls), 1)
+
+    def test_old_runtimes_require_dead_selector_and_current_local_orca(self):
+        self.record('old-local', runtime_id='runtime-old')
+        topology = Topology()
+
+        for selectors in (dict(dead=True, environment='ssh-example'), dict(prefixes=('old-',))):
+            with self.subTest(selectors=selectors):
+                report = prune.prune_registry(self.db, self.scope, include_old_runtimes=True,
+                                              runner=topology, **selectors)
+                self.assertEqual(report['candidates'], [])
+                self.assertEqual(report['skipped'], [
+                    {'agentName': 'old-local', 'reason': 'recorded_runtime_mismatch'},
+                ])
 
     def test_selectors_union_and_prefix_intersection(self):
         for name, role, state in (

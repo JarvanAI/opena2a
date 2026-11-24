@@ -22,7 +22,8 @@ def live_terminal(handle='term_old', incarnation='inc-old', **extra):
 
 
 class Topology:
-    def __init__(self, terminals=(), agents=(), *, listed=None, worktrees=None, tab_title='Visual title'):
+    def __init__(self, terminals=(), agents=(), *, listed=None, worktrees=None, tab_title='Visual title',
+                 repos=None, environments=()):
         self.terminals = list(terminals)
         self.agents = list(agents)
         self.worktrees = [WORKTREE] if worktrees is None else worktrees
@@ -31,8 +32,10 @@ class Topology:
         self.changed_runtime_at = None
         self.truncated = None
         self.tab_title = tab_title
+        self.repos = [{'id': 'repo-a', 'displayName': 'Project A'}] if repos is None else repos
+        self.environments = environments
 
-    def __call__(self, argv, *, timeout):
+    def __call__(self, argv, *, timeout=5):
         command, action, *args = argv[1:]
         self.calls.append((command, action, *args))
         if (command, action) == ('status', '--environment'):
@@ -51,7 +54,9 @@ class Topology:
         elif (command, action) == ('worktree', 'list'):
             result = {'worktrees': self.worktrees}
         elif (command, action) == ('repo', 'list'):
-            result = {'repos': [{'id': 'repo-a', 'displayName': 'Project A'}]}
+            result = {'repos': self.repos}
+        elif (command, action) == ('environment', 'list'):
+            return json.dumps({'ok': True, 'result': {'environments': self.environments}})
         elif (command, action) == ('agent', 'list'):
             result = {'agents': self.agents}
         else:
@@ -74,11 +79,14 @@ def proc_process(proc, pid, parent, group, fg, cmd, *, start=10, tty=7, session=
 class CollectorTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('opena2a.registry.collect._PROC', Path('/synthetic/proc')))
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.default_home = self.enterContext(patch('opena2a.registry.collect.default_home',
+                                                    return_value=self.home))
 
-    def collector(self, topology, **kwargs):
+    def collector(self, topology, environment='local', **kwargs):
         # The injected runner supplies the exact Orca JSON envelope.
         with patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'):
-            return OrcaCollector('local', runner=topology, **kwargs)
+            return OrcaCollector(environment, runner=topology, **kwargs)
 
     def test_injected_runner_works_without_an_installed_orca(self):
         with patch('opena2a.daemon.orca.resolve_orca', return_value=None):
@@ -120,6 +128,91 @@ class CollectorTest(unittest.TestCase):
         changed.truncated = ('terminal', 'list')
         with self.assertRaisesRegex(RegistryError, 'orca_topology_incomplete'):
             self.collector(changed).collect_terminal('term_old')
+
+    def test_antigravity_uses_valid_orca_title_header_when_no_cmdline_model(self):
+        terminal = live_terminal(agentIdentity='agy', ptyPid=100, title='[Gemini 4 Neon (High)] Terminal')
+        agent = dict(kind='terminal', paneKey='tab-a:leaf-term_old', worktreeId='tree-a', agent='agy')
+        cases = [
+            ('[Gemini 4 Pro (XHigh)] Agent', ('antigravity', None, None),
+             ('gemini-4-pro', 'xhigh', 'orca_title', 'orca_title')),
+            ('[Gemini 4 Pro (Unknown)] Agent', ('antigravity', None, 'low'),
+             ('gemini-4-neon', 'low', 'orca_title', 'cmdline')),
+            ('[Gemini 4 Pro (XHigh)] Agent', ('antigravity', 'process-model', None),
+             ('process-model', None, 'cmdline', 'none')),
+        ]
+        for title, proc, expected in cases:
+            with self.subTest(title=title, proc=proc), patch(
+                    'opena2a.registry.collect.read_pane_metadata', return_value=proc):
+                data = self.collector(Topology([terminal], [dict(agent, title=title)])) \
+                    .collect_terminal(terminal['handle'], include_sources=True)
+                sources = data['collected_sources']
+                self.assertEqual((data['model'], data['effort'], sources['model'], sources['effort']), expected)
+
+        terminal.update(title='[invalid/model (High)] Terminal')
+        data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'])
+        self.assertEqual((data['model'], data['effort']), (None, None))
+
+    def test_codex_config_fills_only_missing_cmdline_metadata(self):
+        config = self.home / '.codex' / 'config.toml'
+        config.parent.mkdir()
+        config.write_text('model = "fixture-config"\nmodel_reasoning_effort = "xhigh"\n')
+        terminal = live_terminal(ptyPid=100)
+        cases = (
+            (('codex', None, None), ('fixture-config', 'xhigh', 'config', 'config')),
+            (('codex', 'process-model', None), ('process-model', 'xhigh', 'cmdline', 'config')),
+            (('codex', None, 'low'), ('fixture-config', 'low', 'config', 'cmdline')),
+            (('codex', 'process-model', 'low'), ('process-model', 'low', 'cmdline', 'cmdline')),
+        )
+        for proc, expected in cases:
+            with self.subTest(proc=proc), patch('opena2a.registry.collect.read_pane_metadata', return_value=proc):
+                data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'], include_sources=True)
+                sources = data['collected_sources']
+                self.assertEqual((data['model'], data['effort'], sources['model'], sources['effort']), expected)
+
+    def test_provider_configs_require_local_environment_and_host(self):
+        for brand in ('codex', 'claude'):
+            for environment, host in (('local', 'ssh-test'), ('ssh-test', 'local')):
+                terminal = live_terminal(agentIdentity=brand, executionHostId=host)
+                with self.subTest(brand=brand, environment=environment, host=host):
+                    data = self.collector(Topology([terminal]), environment).collect_terminal(terminal['handle'])
+                    self.assertEqual((data['model'], data['effort']), (None, None))
+        self.default_home.assert_not_called()
+
+    def test_claude_config_fallback_and_invalid_provider_config(self):
+        config = self.home / '.claude' / 'settings.json'
+        config.parent.mkdir()
+        config.write_text('{"model": "fixture-claude", "effort": "high"}')
+        terminal = live_terminal(agentIdentity='claude')
+        data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'], include_sources=True)
+        self.assertEqual((data['model'], data['effort'], data['collected_sources']['model']),
+                         ('fixture-claude', None, 'config'))
+
+        codex_config = self.home / '.codex' / 'config.toml'
+        codex_config.parent.mkdir()
+        for brand, path, invalid_values in (
+                ('claude', config, ('{', '[]', '{"model": "two words"}', '{"model": 3}')),
+                ('codex', codex_config, ('model = [', 'model = 3\nmodel_reasoning_effort = "unknown"'))):
+            for invalid in invalid_values:
+                with self.subTest(brand=brand, invalid=invalid):
+                    path.write_text(invalid)
+                    terminal = live_terminal(agentIdentity=brand)
+                    data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'])
+                    self.assertEqual((data['model'], data['effort']), (None, None))
+
+    def test_project_falls_back_to_agent_repo_then_worktree_basename(self):
+        terminal = live_terminal()
+        agent = dict(kind='terminal', paneKey='tab-a:leaf-term_old', worktreeId='tree-a', agent='codex')
+        for repos in ([], [{'id': 'repo-a', 'displayName': ' '}]):
+            for repo, expected in (('Projected repo', 'Projected repo'), (' ', 'tree')):
+                with self.subTest(repos=repos, repo=repo):
+                    topology = Topology([terminal], [dict(agent, repo=repo)], repos=repos)
+                    data = self.collector(topology).collect_terminal(terminal['handle'])
+                    self.assertEqual(data['project'], expected)
+
+    def test_project_is_unknown_for_unlabeled_root_worktree(self):
+        terminal = live_terminal(worktreePath='/')
+        data = self.collector(Topology([terminal], repos=[])).collect_terminal(terminal['handle'])
+        self.assertIsNone(data['project'])
 
     def test_argv_for_five_brands_and_positional_boundaries(self):
         cases = (

@@ -118,6 +118,19 @@ class RegistryStoreTest(unittest.TestCase):
         self.assertEqual((moved.binding_ref, moved.binding_generation), ('orca:runtime-test:term_new:inc-old', 2))
         self.assertEqual((moved.description, moved.role, moved.model), (None, 'worker', None))
 
+    def test_brand_change_clears_unsupplied_model_and_effort_on_same_endpoint(self):
+        store = registry.AgentRegistry(self.db)
+        original = store.observe(self.observation(brand='claude', model='claude-test', effort='high'))
+        takeover = store.observe(self.observation(brand='agy', observed_at=NEXT))
+        self.assertEqual((takeover.brand, takeover.model, takeover.effort), ('antigravity', None, None))
+        self.assertEqual(takeover.binding_generation, original.binding_generation)
+
+        fresh = store.observe(self.observation(brand='claude', observed_at='2025-01-01T06:00:00Z',
+                                               model='new-model', effort='low'))
+        self.assertEqual((fresh.model, fresh.effort), ('new-model', 'low'))
+        same_brand = store.observe(self.observation(brand='Claude', observed_at='2025-01-01T07:00:00Z'))
+        self.assertEqual((same_brand.model, same_brand.effort), ('new-model', 'low'))
+
     def test_cas_serializes_competing_writers_and_allows_replay(self):
         store = registry.AgentRegistry(self.db)
         old = store.observe(self.observation(role='worker'))

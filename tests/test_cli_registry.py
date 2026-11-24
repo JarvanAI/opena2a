@@ -86,6 +86,23 @@ class RegistryCliTest(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual(json.loads(output), {'error': 'agent_not_found'})
 
+    def test_prune_include_old_runtimes_opts_in_to_matching_historical_local_records(self):
+        observation = dict(self.obs, binding_diagnostics=dict(DIAGNOSTICS, runtimeId='runtime-old'))
+        status, _ = self.invoke('observe', *self.scope_args, '--input', '-', stdin=json.dumps(observation))
+        self.assertEqual(status, 0)
+        topology = Topology()
+        with patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'), \
+                patch('opena2a.daemon.orca.RuntimeReader.run', side_effect=topology):
+            status, output = self.invoke('prune', '--dead', *self.scope_args)
+            self.assertEqual(status, 0)
+            self.assertEqual(json.loads(output)['skipped'], [
+                {'agentName': 'test-agent', 'reason': 'recorded_runtime_mismatch'},
+            ])
+            status, output = self.invoke('prune', '--dead', '--include-old-runtimes', *self.scope_args)
+            self.assertEqual(status, 0)
+            self.assertEqual([(row['agentName'], row['reason']) for row in json.loads(output)['candidates']],
+                             [('test-agent', 'old_local_runtime')])
+
     def test_input_readback_listing_lookup_and_doctor(self):
         status, output = self.invoke(*self.scope_args, 'observe', '--input', '-', stdin=json.dumps(self.obs))
         self.assertEqual(status, 0)

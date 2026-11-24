@@ -64,6 +64,8 @@ def _parser():
             topology.add_argument('--force', action='store_true', help='allow removal of a protected rootorc')
         elif name == 'prune':
             topology.add_argument('--dead', action='store_true', help='select terminals absent from the Orca runtime')
+            topology.add_argument('--include-old-runtimes', action='store_true',
+                                  help='include historical local Orca runtimes when selecting dead terminals')
             topology.add_argument('--stale-only', action='store_true', help='select stale or unavailable bindings')
             topology.add_argument('--retired', action='store_true', help='select agents with the retired role')
             topology.add_argument('--prefix', action='append', default=[], help='match any supplied name prefix')
@@ -200,7 +202,7 @@ def _dispatch(args):
     if command == 'prune':
         return prune_registry(database, scope, dead=args.dead, stale_only=args.stale_only, retired=args.retired,
                               prefixes=args.prefix, environment=environment, runtime_id=runtime_id,
-                              apply=args.apply, force=args.force)
+                              apply=args.apply, force=args.force, include_old_runtimes=args.include_old_runtimes)
 
     store = AgentRegistry(database, read_only=True)
     if command == 'audit':
