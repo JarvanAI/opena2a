@@ -144,7 +144,8 @@ def _mcp_registration(path, original, command):
             text = original.decode('utf-8') if original is not None else ''
             config = tomllib.loads(text)
         else:
-            config = load_json(original if original is not None else '{}')
+            text = original.decode('utf-8').strip() if original is not None else ''
+            config = load_json(text) if text else {}
         if not isinstance(config, dict):
             raise ValueError
         servers = config.setdefault(key, {})

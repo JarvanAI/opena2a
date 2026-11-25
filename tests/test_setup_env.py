@@ -254,6 +254,13 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.claude.read_text(encoding='utf-8'), '{}')
         self.assertFalse(self.config.exists())
 
+    def test_register_mcp_accepts_empty_antigravity_config(self):
+        self.write(self.agy, '')
+        result = apply_setup(**self.options, register_mcp=True)
+        self.assertTrue(result['applied'])
+        written = json.loads(self.agy.read_text(encoding='utf-8'))
+        self.assertEqual(written['mcpServers']['opena2a']['args'], ['mcp', '--serve'])
+
     def test_register_mcp_refuses_duplicate_json_keys(self):
         invalid = '{"mcpServers":{"codegraph":{}},"mcpServers":{}}'
         self.write(self.claude, invalid)
