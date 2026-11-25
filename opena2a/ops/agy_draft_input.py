@@ -8,6 +8,7 @@ import subprocess
 from typing import NamedTuple
 from urllib.parse import quote
 
+from ..platform_compat import is_linux
 from ..runner import CommandError
 
 # The kernel argv contains only this fixed bootstrap and @stdin. Only Orca's
@@ -148,6 +149,8 @@ def _trusted(path, *, directory=False):
 def draft_cli(reader):
     from .agy_switch import SwitchError
 
+    if not is_linux():
+        raise SwitchError('draft_input_unavailable')
     try:
         wrapper = Path(reader.executable)
         _trusted(wrapper)

@@ -14,6 +14,7 @@ from struct import iter_unpack
 from ..daemon.orca import _identifier, _object, _rows, _runs, match_screen
 from ..ops.playbooks import load_playbooks
 from ..paths import data_dir
+from ..platform_compat import is_posix, open_nofollow, private_mode_ok, private_owner_ok
 from ..runner import CommandError
 from ..sessions import get_adapter
 from ..sessions.relocation import CLAUDE_EXECUTABLES, RelocationError, claude_config_root, claude_startup
@@ -93,14 +94,17 @@ def _claude_executable(proc, argv0, *, check_restart):
         if deleted:
             info = executable.stat()
             parent = executable.parent.stat()
-            allowed_owners = (0, os.getuid())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in allowed_owners
-                    or info.st_mode & 0o022 or not os.access(executable, os.X_OK)
-                    or parent.st_uid not in allowed_owners or parent.st_mode & 0o022):
+            if (not stat.S_ISREG(info.st_mode) or not _trusted_owner(info)
+                    or not private_mode_ok(info, 0o022) or not os.access(executable, os.X_OK)
+                    or not _trusted_owner(parent) or not private_mode_ok(parent, 0o022)):
                 raise RelocateError('claude_executable_unverified')
         return executable
     except (OSError, RuntimeError):
         raise RelocateError('claude_executable_unverified') from None
+
+
+def _trusted_owner(info):
+    return private_owner_ok(info) or info.st_uid == 0
 
 
 def _launcher_stat(info):
@@ -109,11 +113,11 @@ def _launcher_stat(info):
 
 def _shared_write(path, info):
     # On Linux the group bits are the ACL mask when an access ACL is present.
-    if not info.st_mode & stat.S_IWGRP:
+    if not is_posix() or not info.st_mode & stat.S_IWGRP:
         return False
     try:
         acl = os.getxattr(path, 'system.posix_acl_access', follow_symlinks=False)
-    except OSError:
+    except (AttributeError, OSError):
         return True
     # The mask permits write. Check whether an owning group, named group or
     # named user actually has it. The owner has a separate, unmasked entry.
@@ -124,9 +128,8 @@ def _shared_write(path, info):
 
 def _launcher_identity(entry):
     """Resolve the entry while keeping the lstat evidence realpath discards."""
-    allowed_owners = (0, os.getuid())
-    pending = deque(('/', *entry.parts[1:]))
-    directory = Path('/')
+    pending = deque(entry.parts)
+    directory = Path(entry.anchor)
     links = []
     shared = False
     while pending:
@@ -136,7 +139,7 @@ def _launcher_identity(entry):
             continue
         path = directory / component
         info = path.lstat()
-        if info.st_uid not in allowed_owners:
+        if not _trusted_owner(info):
             break
         mode = info.st_mode
         if stat.S_ISLNK(mode):
@@ -146,19 +149,15 @@ def _launcher_identity(entry):
                 break
             value = os.readlink(path)
             links.append(dict(_launcher_stat(info), path=str(path), destination=value))
-            destination = Path(value)
-            if destination.is_absolute():
-                pending.extendleft(reversed(('/', *destination.parts[1:])))
-            else:
-                pending.extendleft(reversed(destination.parts))
+            pending.extendleft(reversed(Path(value).parts))
             continue
         if stat.S_ISDIR(mode):
-            if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
+            if not private_mode_ok(info, stat.S_IWOTH) and not mode & stat.S_ISVTX:
                 break
             shared = shared or _shared_write(path, info)
             directory = path
             continue
-        if (pending or not stat.S_ISREG(mode) or mode & stat.S_IWOTH
+        if (pending or not stat.S_ISREG(mode) or not private_mode_ok(info, stat.S_IWOTH)
                 or not os.access(entry, os.X_OK) or Path(os.path.realpath(entry, strict=True)) != path):
             break
         current = entry.stat()
@@ -655,7 +654,9 @@ def create_plan(store, spec):
 
 
 def _fsync(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if not is_posix():
+        return
+    fd = open_nofollow(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -664,12 +665,11 @@ def _fsync(path):
 
 def _copy(source, destination):
     import shutil
-    import stat
 
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as incoming:
+    with os.fdopen(open_nofollow(source, os.O_RDONLY), 'rb') as incoming:
         if not stat.S_ISREG(os.fstat(incoming.fileno()).st_mode):
             raise RelocateError('file_unverified')
-        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = open_nofollow(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as outgoing:
             shutil.copyfileobj(incoming, outgoing)
             outgoing.flush()
@@ -685,7 +685,7 @@ def _inode(path):
 def _file_digest(path):
     from hashlib import file_digest
 
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+    with os.fdopen(open_nofollow(path, os.O_RDONLY), 'rb') as source:
         return file_digest(source, 'sha256').hexdigest()
 
 

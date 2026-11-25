@@ -13,6 +13,7 @@ from ..daemon.service import _playbook_versions
 from ..quota.accounts import AccountError, load_accounts
 from ..quota.model import AGY_GROUP_POOLS, valid_percent
 from ..router.rules import load_route_rules
+from ..platform_compat import private_file_ok, private_owner_ok
 from ..runner import CommandError
 from ..timeutil import utc_now
 from .agy_switch import SwitchError, agyw_home
@@ -222,8 +223,7 @@ class AgyAccounts:
         home = agyw_home(self.home, account.agyw_profile)
         path = home / _TOKEN
         metadata = path.lstat()
-        if (path.resolve() != path or not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077):
+        if path.resolve() != path or not private_file_ok(metadata):
             raise SwitchError('isolated_account_unverified')
         return home, path
 
@@ -344,7 +344,7 @@ class AgyAccounts:
         def mtime():
             try:
                 meta = path.lstat()
-                if stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid() and path.resolve() == path:
+                if stat.S_ISREG(meta.st_mode) and private_owner_ok(meta) and path.resolve() == path:
                     return meta.st_mtime_ns
             except OSError:
                 pass

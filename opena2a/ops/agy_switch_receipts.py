@@ -2,10 +2,9 @@
 
 from datetime import timedelta
 import json
-import os
-import stat
 
 from ..daemon.events import valid_event_id
+from ..platform_compat import private_file_ok
 from ..timeutil import utc_now
 
 
@@ -17,7 +16,7 @@ def event_receipt(root, event):
     path = root / 'agy-switch' / 'events' / (event_id + '.json')
     try:
         meta = path.lstat()
-        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077 or meta.st_size > 4096:
+        if not private_file_ok(meta) or meta.st_size > 4096:
             return missing
         receipt = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(receipt, dict) or receipt.get('event_id') != event_id:

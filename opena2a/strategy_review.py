@@ -15,6 +15,7 @@ from uuid import uuid4
 from .daemon.delivery import atomic_private_text
 from .ops.dsh import require_version, run_dsh, valid_session_id
 from .paths import _secret_from_lines, config_dir
+from .platform_compat import open_nofollow, private_exact_mode_ok, private_mode_ok, private_owner_ok
 from .quota.deepseek import read_dsh_key
 from .quota.model import QuotaSourceError
 from .router.rules import RouteRulesError
@@ -77,15 +78,11 @@ def validate_result(value: dict) -> dict:
     return value
 
 
-def _private(info, mode):
-    return stat.S_IMODE(info.st_mode) == mode and (not hasattr(os, 'getuid') or info.st_uid == os.getuid())
-
-
 def private_directory(path: Path, *, create=False) -> None:
     if create:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or not _private(info, 0o700):
+    if not stat.S_ISDIR(info.st_mode) or not private_owner_ok(info) or not private_exact_mode_ok(info, 0o700):
         raise OSError('review_directory_permissions')
 
 
@@ -93,12 +90,12 @@ def _read_private(path):
     """Read only regular private files, without traversing file symlinks."""
     try:
         private_directory(path.parent)
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        descriptor = open_nofollow(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         return None
     with os.fdopen(descriptor, 'rb') as handle:
         info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or not _private(info, 0o600):
+        if not stat.S_ISREG(info.st_mode) or not private_owner_ok(info) or not private_exact_mode_ok(info, 0o600):
             raise OSError('review_file_permissions')
         if info.st_size > 128 * 1024:
             raise ValueError('review_file_size')
@@ -289,13 +286,12 @@ def run_review(folder: Path, diff: ReviewDiff, settings: LlmReviewSettings, prov
 
 def _file_credential(name):
     try:
-        fd = os.open(config_dir() / 'secrets.env', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = open_nofollow(config_dir() / 'secrets.env', os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         return None
     try:
         info = os.fstat(fd)
-        if (info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode)
-                or stat.S_IMODE(info.st_mode) & ~0o600):
+        if not stat.S_ISREG(info.st_mode) or not private_owner_ok(info) or not private_mode_ok(info, ~0o600):
             raise OSError('review_credential_permissions')
         with os.fdopen(fd, encoding='utf-8', closefd=False) as source:
             return _secret_from_lines(name, source.read().splitlines())

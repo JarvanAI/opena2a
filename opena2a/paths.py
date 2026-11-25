@@ -7,6 +7,8 @@ from contextvars import ContextVar
 import os
 from pathlib import Path
 
+from .platform_compat import is_macos, is_windows
+
 
 _path_home: ContextVar[Path | None] = ContextVar('path_home', default=None)
 
@@ -21,12 +23,23 @@ def use_path_home(home: Path | None):
         _path_home.reset(token)
 
 
+def _xdg_dir(variable: str, *fallback: str) -> Path:
+    directory = Path(os.environ.get(variable, ''))
+    return directory if directory.is_absolute() else Path.home().joinpath(*fallback)
+
+
 def data_dir() -> Path:
     """Return the private data directory (overridable via OPENA2A_DATA_DIR)."""
     override = os.environ.get('OPENA2A_DATA_DIR')
     if override:
         return Path(override)
-    return (_path_home.get() or Path.home()) / '.local' / 'share' / 'opena2a'
+    if (home := _path_home.get()) is not None:
+        return home / '.local' / 'share' / 'opena2a'
+    if is_windows():
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'opena2a'
+    if is_macos():
+        return Path.home() / 'Library' / 'Application Support' / 'opena2a' / 'data'
+    return _xdg_dir('XDG_DATA_HOME', '.local', 'share') / 'opena2a'
 
 
 def config_dir() -> Path:
@@ -34,7 +47,13 @@ def config_dir() -> Path:
     override = os.environ.get('OPENA2A_CONFIG_DIR')
     if override:
         return Path(override)
-    return (_path_home.get() or Path.home()) / '.config' / 'opena2a'
+    if (home := _path_home.get()) is not None:
+        return home / '.config' / 'opena2a'
+    if is_windows():
+        return Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming') / 'opena2a'
+    if is_macos():
+        return Path.home() / 'Library' / 'Application Support' / 'opena2a' / 'config'
+    return _xdg_dir('XDG_CONFIG_HOME', '.config') / 'opena2a'
 
 
 def db_path() -> Path:

@@ -28,6 +28,7 @@ from ..ops.codex import advise_switch
 from ..ops.grok import advise_isolation
 from ..ops.playbooks import PlaybookError, load_playbooks
 from ..paths import config_dir
+from ..platform_compat import file_lock, file_unlock, open_nofollow, private_mode_ok
 from ..quota.accounts import AccountError
 from ..quota.collect import (
     COLLECTABLE_SOURCES, collect_quota, due_sources, latest_active, latest_credits, latest_quota, needs_refresh,
@@ -136,7 +137,7 @@ def load_daemon_config(path=None) -> DaemonConfig:
     target = Path(path) if path is not None else config_dir() / 'daemon.toml'
     try:
         with target.open('rb') as handle:
-            if os.name == 'posix' and stat.S_IMODE(os.fstat(handle.fileno()).st_mode) & 0o077:
+            if not private_mode_ok(os.fstat(handle.fileno())):
                 raise DaemonError('config_permissions')
             values = tomllib.load(handle)
     except FileNotFoundError:
@@ -205,21 +206,16 @@ def load_daemon_config(path=None) -> DaemonConfig:
 def private_lock(path, *, blocking=True):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = open_nofollow(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if os.name == 'posix':
-            import fcntl
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                raise LockBusy('lock_busy') from None
-        else:
-            import msvcrt
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise LockBusy('lock_busy') from None
-        yield
+        try:
+            file_lock(fd, blocking=blocking)
+        except BlockingIOError:
+            raise LockBusy('lock_busy') from None
+        try:
+            yield
+        finally:
+            file_unlock(fd)
     finally:
         os.close(fd)
 
@@ -260,7 +256,7 @@ def _service_secret(root, *, create=True):
     target = Path(root) / 'daemon-key'
     if create and not target.exists():
         atomic_private_text(target, os.urandom(32).hex() + '\n')
-    if os.name == 'posix' and stat.S_IMODE(target.stat().st_mode) & 0o077:
+    if not private_mode_ok(target.stat()):
         raise DaemonError('key_invalid')
     key = bytes.fromhex(target.read_text(encoding='ascii').strip())
     if len(key) != 32:

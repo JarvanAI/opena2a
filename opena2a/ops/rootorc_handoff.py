@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import timedelta
 import os
 import re
-import stat
 from uuid import NAMESPACE_OID, UUID, uuid5
 import json
 from pathlib import Path
@@ -19,6 +18,7 @@ from ..daemon.events import BACKUP_REVIEW_CODE, _close, _open, _stored_session_r
 from ..daemon.orca import _activity, _identifier, _key, _object, _paged_workers, _runs, _same_endpoint
 from ..daemon.service import LockBusy, private_lock
 from ..paths import config_dir
+from ..platform_compat import open_nofollow, private_dir_ok, private_exact_mode_ok, private_file_ok
 from ..quota.accounts import AccountError, is_agyw_profile, load_accounts
 from ..quota.collect import QuotaRow, latest_active, latest_credits
 from ..quota.model import QuotaSourceError
@@ -971,13 +971,12 @@ def notify_backup(store, plan_id, host):
 def _private_text(path, *, limit=16 * 1024 * 1024, exact_mode=False):
     path = Path(path)
     parent = path.parent.lstat()
-    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077
-            or exact_mode and stat.S_IMODE(parent.st_mode) != 0o700):
+    if not private_dir_ok(parent) or exact_mode and not private_exact_mode_ok(parent, 0o700):
         raise PlanError('handoff_file_unverified')
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+    with os.fdopen(open_nofollow(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0)), 'rb') as source:
         meta = os.fstat(source.fileno())
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077
-                or meta.st_size > limit or exact_mode and stat.S_IMODE(meta.st_mode) != 0o600):
+        if (not private_file_ok(meta) or meta.st_size > limit
+                or exact_mode and not private_exact_mode_ok(meta, 0o600)):
             raise PlanError('handoff_file_unverified')
         raw = source.read(limit + 1)
         if len(raw) > limit:

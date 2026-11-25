@@ -27,6 +27,7 @@ from ..daemon.orca import (
 from ..daemon.service import LockBusy, load_daemon_config, private_lock, refresh_after_switch
 from ..directory import read_directory
 from ..paths import config_dir, data_dir
+from ..platform_compat import default_user_home, is_linux, open_nofollow, private_owner_ok
 from ..quota.accounts import AccountError, load_accounts
 from ..quota.forecast import load_quota_rules
 from ..runner import ORCA_MAIL_SENDER_REJECTIONS, ORCA_MAIL_TARGET_REJECTIONS, CommandError, run_command
@@ -95,6 +96,8 @@ def _process_argv(path):
 
 
 def _open_pidfd(pid):
+    if not is_linux():
+        raise OSError('pidfd unavailable')
     if hasattr(os, 'pidfd_open'):
         return os.pidfd_open(pid)
     # Some Python distributions omit the binding even on Linux with pidfd support.
@@ -209,9 +212,7 @@ def launch_fence(home=None, *, isolated=False, maintenance=False):
 
 
 def default_home():
-    from pwd import getpwuid
-
-    return Path(getpwuid(os.getuid()).pw_dir).resolve()
+    return default_user_home().resolve()
 
 
 class InputProbe(NamedTuple):
@@ -318,7 +319,7 @@ class LocalHost:
         path = self.root / 'events' / (event_id + '.terminal')
         path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = open_nofollow(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             return False
         os.close(fd)
@@ -354,12 +355,14 @@ class LocalHost:
         return reader
 
     def processes(self):
+        if not is_linux():
+            return {}
         result = {}
         for path in self.proc.iterdir():
             if not path.name.isdecimal():
                 continue
             try:
-                if path.stat().st_uid == os.getuid():
+                if private_owner_ok(path.stat()):
                     process = read_process(path)
                     result[process.pid] = process
             except ProcessLookupError:
@@ -873,6 +876,9 @@ class LocalHost:
     def exit(self, pane, *, remember=None, attested=False, close_menu=None):
         if pane.home != 'default':
             return 'operator_exit'
+        send_signal = getattr(signal, 'pidfd_send_signal', None)
+        if not is_linux() or send_signal is None:
+            return 'exit_unverified'
         reader = self.reader()
         probe = self._proxy_input(reader, pane, attested=attested, close_menu=close_menu)
         if probe.state != 'idle':
@@ -912,7 +918,7 @@ class LocalHost:
             self.exit_shells.pop(self._exit_shell_key(pane), None)
             deadline = time.monotonic() + _EXIT_TIMEOUT
             try:
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                send_signal(fd, signal.SIGTERM)
                 if not poller.poll(max(0, int((deadline - time.monotonic()) * 1000))):
                     return 'exit_unknown'
             except (OSError, AttributeError):

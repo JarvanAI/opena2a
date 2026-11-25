@@ -2,13 +2,14 @@
 
 from datetime import datetime, timezone
 import json
-import os
-from tempfile import NamedTemporaryFile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_OID, uuid5
 
 from ..catalog.inventory import EFFORTS
 from ..daemon.orca import _object
 from ..directory import native_registry_location, read_directory
+from ..platform_compat import fchmod_private
 from ..registry import AgentObservation, AgentRegistry, ConflictError, RegistryError
 from ..registry.schema import LIFTED, TERMINAL_ID
 from ..router.launch import valid_model_id
@@ -200,11 +201,12 @@ def bind_registry(directory, identity, reader, original, replacement, brand, *,
                                        'context_refs', 'knowledge_refs', 'aliases') if current.get(k) is not None}
     payload.update(agent_name=name, brand=brand, binding_ref=binding_ref, observed_at=observed_at,
                    binding_diagnostics=replacement)
-    with NamedTemporaryFile(mode='w', encoding='utf-8') as source:
-        os.fchmod(source.fileno(), 0o600)
-        json.dump(payload, source)
-        source.flush()
-        receipt = _object(json.loads(reader.run([*argv, 'observe', '--input', source.name], timeout=5)))
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'observe.json'
+        with path.open('w', encoding='utf-8') as source:
+            fchmod_private(source.fileno(), 0o600)
+            json.dump(payload, source)
+        receipt = _object(json.loads(reader.run([*argv, 'observe', '--input', str(path)], timeout=5)))
     readback = registry_record(directory, identity, reader)
     if (receipt.get('readBackVerified') is not True or receipt.get('result') != 'REGISTERED'
             or not registry_matches(readback, replacement)

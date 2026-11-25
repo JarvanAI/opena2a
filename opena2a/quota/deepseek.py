@@ -10,6 +10,7 @@ import stat
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from ..platform_compat import private_mode_ok, private_owner_ok
 from .model import Balance, QuotaSourceError
 
 BALANCE_URL = 'https://api.deepseek.com/user/balance'
@@ -18,14 +19,12 @@ _KEY_LINE = re.compile(r"""  DEEPSEEK_API_KEY:[ \t]*(['"]?)([A-Za-z0-9_-]+)\1[ \
 
 
 def read_dsh_key() -> str:
-    if not hasattr(os, 'getuid'):
-        raise QuotaSourceError('dsh_credential_unverified')
     path = Path.home() / '.dsh' / '.credentials.yaml'
     try:
         with path.open(encoding='utf-8') as source:
             metadata = os.fstat(source.fileno())
-            if (metadata.st_uid != os.getuid() or not stat.S_ISREG(metadata.st_mode)
-                    or stat.S_IMODE(metadata.st_mode) & ~0o600):
+            if (not stat.S_ISREG(metadata.st_mode) or not private_owner_ok(metadata)
+                    or not private_mode_ok(metadata, ~0o600)):
                 raise QuotaSourceError('dsh_credential_unverified')
             text = source.read()
     except FileNotFoundError:

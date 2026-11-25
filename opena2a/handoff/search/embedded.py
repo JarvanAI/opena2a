@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from opena2a.paths import data_dir
+from opena2a.platform_compat import fchmod_private, is_posix, open_nofollow, private_mode_ok, private_owner_ok
 from opena2a.handoff.search.base import RRF_K, BaseSearchEngine, SearchEnvelope, SearchHit
 
 _MAX_INDEX_CHARS = 8000
@@ -523,23 +524,23 @@ class EmbeddedSearchEngine(BaseSearchEngine):
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not stat.S_ISDIR(parent.lstat().st_mode):
             raise ValueError("index_directory_unverified")
-        if self.private_default and os.name == "posix":
-            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if self.private_default and is_posix():
+            fd = open_nofollow(parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 metadata = os.fstat(fd)
-                if metadata.st_uid != os.getuid():
+                if not private_owner_ok(metadata):
                     raise ValueError("index_directory_unverified")
                 if metadata.st_mode & 0o777 != 0o700:
-                    os.fchmod(fd, 0o700)
+                    fchmod_private(fd, 0o700)
             finally:
                 os.close(fd)
-        fd = os.open(self.db_path, os.O_CREAT | os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = open_nofollow(self.db_path, os.O_CREAT | os.O_RDONLY, 0o600)
         try:
             metadata = os.fstat(fd)
             if not stat.S_ISREG(metadata.st_mode):
                 raise ValueError("index_not_regular")
-            if os.name == "posix" and metadata.st_mode & 0o077:
-                os.fchmod(fd, 0o600)
+            if not private_mode_ok(metadata):
+                fchmod_private(fd, 0o600)
         finally:
             os.close(fd)
         conn = sqlite3.connect(self.db_path)

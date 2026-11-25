@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import sys
 
+from . import platform_compat
 from .paths import db_path
 
 
@@ -432,8 +433,8 @@ def _ensure_private_file(target: Path) -> None:
     parent = target.parent
     if not parent.exists():
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(parent, 0o700)
-    else:
+        platform_compat.chmod_private(parent, 0o700)
+    elif platform_compat.is_posix():
         mode = stat.S_IMODE(parent.stat().st_mode)
         if mode & 0o077:
             print(
@@ -446,7 +447,7 @@ def _ensure_private_file(target: Path) -> None:
         pass
     else:
         os.close(fd)
-        os.chmod(target, 0o600)
+        platform_compat.chmod_private(target, 0o600)
 
 
 def open_db(path: Path | None = None) -> sqlite3.Connection:
@@ -531,9 +532,9 @@ def copy_database(source: str | Path, destination: str | Path) -> None:
         placeholder = True
         partial_fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(partial_fd)
-        os.chmod(partial, 0o600)
+        platform_compat.chmod_private(partial, 0o600)
         _sqlite_backup(source, partial)
-        os.chmod(partial, 0o600)
+        platform_compat.chmod_private(partial, 0o600)
         os.replace(partial, destination)
         placeholder = False
     except BackupError:

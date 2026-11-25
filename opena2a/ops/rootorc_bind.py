@@ -10,6 +10,7 @@ import stat
 from ..daemon.delivery import atomic_private_text
 from ..daemon.service import private_lock
 from ..directory import apply_bindings, filter_agents, read_directory
+from ..platform_compat import open_nofollow
 from ..runner import CommandError
 from .operation_plan import PlanError
 
@@ -20,7 +21,7 @@ _RUN_FIELDS = ('source', 'session_ref', 'run_id')
 
 def _load_bindings(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = open_nofollow(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         return dict(schema_version=1, projects=[], runs=[], tasks=[], assignments=[]), None
     except OSError:

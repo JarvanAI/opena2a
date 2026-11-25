@@ -8,6 +8,8 @@ import re
 import stat
 from uuid import UUID
 
+from ..platform_compat import private_mode_ok, private_owner_ok
+
 
 CLAUDE_EXECUTABLES = frozenset({'claude', 'claude.exe'})
 _VALUE_FLAGS = frozenset({'--model', '--effort', '--permission-mode', '--fallback-model'})
@@ -54,13 +56,12 @@ def claude_config_root(value):
     path = Path(value)
     try:
         if path.is_absolute() and path.parent.resolve(strict=True) == path.parent:
-            uid = os.getuid()
             entry = path.lstat()
-            if stat.S_ISLNK(entry.st_mode) and entry.st_uid != uid:
+            if stat.S_ISLNK(entry.st_mode) and not private_owner_ok(entry):
                 raise RelocationError('claude_config_unverified')
             resolved = path.resolve(strict=True)
-            info = resolved.stat()
-            if stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022:
+            info = os.stat(resolved)
+            if stat.S_ISDIR(info.st_mode) and private_owner_ok(info) and private_mode_ok(info, 0o022):
                 return resolved
     except (OSError, RuntimeError):
         pass
