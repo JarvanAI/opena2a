@@ -7,11 +7,10 @@ import os
 from pathlib import Path
 import selectors
 import shutil
-import signal
 import subprocess
-import sys
 import time
 
+from .platform_compat import is_linux, is_macos, is_posix, is_windows, terminate_process
 from .redact import redact_emails
 
 ORCA_MAIL_SENDER_REJECTIONS = frozenset({
@@ -33,25 +32,27 @@ def resolve_orca() -> str | None:
     """Resolve Orca IDE in both interactive and user-service environments."""
     override = os.environ.get('ORCA_CLI_COMMAND')
     if override is not None:
-        if not override or (override == 'orca' and sys.platform.startswith('linux')):
+        if not override or (override == 'orca' and is_linux()):
             return None
         executable = shutil.which(override)
     else:
         executable = shutil.which('orca-ide') or shutil.which(
             str(Path.home() / '.config/orca/cli/bin/orca-ide')
         )
-        if executable is None and sys.platform in ('darwin', 'win32'):
+        if executable is None and is_windows():
+            executable = shutil.which('orca.exe') or shutil.which('orca.cmd')
+        if executable is None and is_macos():
             executable = shutil.which('orca')
     if executable is None:
         return None
-    if sys.platform.startswith('linux') and os.path.realpath(executable) in ('/usr/bin/orca', '/bin/orca'):
+    if is_linux() and os.path.realpath(executable) in ('/usr/bin/orca', '/bin/orca'):
         return None
     return os.path.abspath(executable)
 
 
 def _await_output(process, timeout, stop, max_bytes):
     deadline = time.monotonic() + timeout
-    if max_bytes is not None and process.stdout is not None and os.name == 'posix':
+    if max_bytes is not None and process.stdout is not None and is_posix():
         data = bytearray()
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
@@ -104,20 +105,14 @@ def run_command(
             stderr=subprocess.DEVNULL,
             encoding='utf-8',
             errors='replace',
-            start_new_session=True,
+            start_new_session=is_posix(),
             env=env,
             cwd=cwd,
         ) as process:
             try:
                 stdout = _await_output(process, timeout, stop, max_bytes)
             except (subprocess.TimeoutExpired, CommandError, KeyboardInterrupt) as error:
-                if os.name == 'posix':
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    process.kill()
+                terminate_process(process)
                 process.wait()
                 if isinstance(error, (KeyboardInterrupt, CommandError)):
                     raise

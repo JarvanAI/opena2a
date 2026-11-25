@@ -5,12 +5,12 @@ from importlib.resources import files
 import json
 import os
 from pathlib import Path
-import stat
 import tempfile
 from uuid import uuid4
 
 from ..daemon.delivery import atomic_private_text
 from ..daemon.events import DISPOSITION_CODES, event_view, write_disposition
+from ..platform_compat import file_lock, file_unlock, is_posix, open_nofollow, private_exact_mode_ok
 from ..router.rules import RouteRulesError, load_route_rules
 from ..runner import CommandError, run_command
 from ..timeutil import format_utc
@@ -47,16 +47,17 @@ def authorize_intent(view, intent):
 @contextmanager
 def _turn_lock(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    import fcntl
-
-    fd = os.open(root / 'a2aops.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = open_nofollow(root / 'a2aops.lock', os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            file_lock(fd, blocking=False)
         except BlockingIOError:
             yield False
         else:
-            yield True
+            try:
+                yield True
+            finally:
+                file_unlock(fd)
     finally:
         os.close(fd)
 
@@ -80,7 +81,7 @@ def _event_claim(conn, view, request, now):
 
 def run_event(conn, root, event_id, *, now, harness):
     """Serialize the persistent session and accept only a bound, claimed result."""
-    if os.name != 'posix':
+    if not is_posix():
         return 'a2aops_unavailable'
     root = Path(root)
     now = format_utc(now)
@@ -163,7 +164,7 @@ class NativeDsh:
     def _turn(self, event, session, *, probe=False):
         home = self.root / 'a2aops-dsh'
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if home.is_symlink() or stat.S_IMODE(home.stat().st_mode) != 0o700:
+        if home.is_symlink() or not private_exact_mode_ok(home.stat(), 0o700):
             raise CommandError('harness_unverified')
         env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(home), 'DSH_HOME': str(home),
                'DSH_TELEMETRY_MODE': 'OFF'}

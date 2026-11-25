@@ -8,7 +8,6 @@ import os
 import re
 import socket
 import sqlite3
-import stat
 import struct
 import sys
 
@@ -16,6 +15,7 @@ from .daemon.service import LockBusy
 from .ops.agy_switch import RESTORE_EVIDENCE, STEPS, Plan, SwitchError
 from .ops.agy_switch_host import LocalHost, launch_fence, switch_fence
 from .paths import data_dir
+from .platform_compat import chmod_private, private_dir_ok, private_file_ok
 from .quota.accounts import AccountError, is_account_id
 from .runner import CommandError
 from .store import StoreError
@@ -42,12 +42,12 @@ class _Parser(argparse.ArgumentParser):
 def control_socket(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     meta = path.parent.lstat()
-    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+    if not private_dir_ok(meta):
         raise SwitchError('control_permissions')
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
         listener.bind(os.fspath(path))
         try:
-            os.chmod(path, 0o600)
+            chmod_private(path, 0o600)
             listener.listen(4)
             listener.settimeout(1)
             yield listener
@@ -167,8 +167,7 @@ def _serve(host, plan, *, machine, release_launches):
 def _archived_status(root, plan_id):
     path = root / (plan_id + '.json')
     metadata = path.lstat()
-    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
-            or metadata.st_mode & 0o077 or metadata.st_size > 4 * 1024 * 1024):
+    if not private_file_ok(metadata) or metadata.st_size > 4 * 1024 * 1024:
         raise SwitchError('control_permissions')
     record = json.loads(path.read_text(encoding='utf-8'))
     view = record['view']
@@ -207,8 +206,8 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         machine = args.json
-        if sys.platform != 'linux':
-            raise SwitchError('linux_required')
+        if not sys.platform.startswith('linux'):
+            raise SwitchError('unsupported_platform')
         if args.to is not None:
             if (not is_account_id(args.to) or args.step or args.tab or args.evidence
                     or args.approved_by is not None or args.asked_at is not None):

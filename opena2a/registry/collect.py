@@ -10,6 +10,7 @@ import tomllib
 from ..catalog.inventory import EFFORTS, valid_model_id
 from ..daemon.orca import RegistryConfig, RuntimeReader
 from ..ops.agy_switch_host import _claims_pane, _parent_chain, default_home, process_chain, read_process, session_leaders
+from ..platform_compat import private_owner_ok
 from ..runner import CommandError, run_command
 from .schema import (
     BOOL_DIAGNOSTICS, LIFTED, TERMINAL_ID, RegistryError, binding_fields, complete_binding,
@@ -65,7 +66,7 @@ def _config_metadata(brand):
                 config = tomllib.load(handle)
         else:
             config = json.loads((default_home() / '.claude' / 'settings.json').read_text(encoding='utf-8'))
-    except (ImportError, KeyError, OSError, ValueError, RecursionError):
+    except (KeyError, OSError, ValueError, RecursionError):
         return None, None
     if not isinstance(config, dict):
         return None, None
@@ -141,7 +142,7 @@ def _read_argv(path):
 
 
 def _owned_process(path):
-    if path.stat().st_uid != os.getuid():
+    if not private_owner_ok(path.stat()):
         raise PermissionError
     return read_process(path)
 

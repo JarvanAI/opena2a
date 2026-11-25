@@ -8,11 +8,11 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
-import stat
 import tomllib
 
 from .catalog.build import load_mapping
 from .paths import config_dir
+from .platform_compat import private_exact_mode_ok
 from .router.rules import ModelSelector, ROLES, RULES_PATH, RouteRules, RouteRulesError, _selectors
 
 EXPECTATIONS_FILE = 'strategy-expectations.toml'
@@ -65,7 +65,7 @@ class ReviewSettings:
 def _private_toml(path: Path, *, optional: bool) -> tuple[dict | None, str | None]:
     try:
         with path.open('rb') as handle:
-            if stat.S_IMODE(os.fstat(handle.fileno()).st_mode) != 0o600:
+            if not private_exact_mode_ok(os.fstat(handle.fileno()), 0o600):
                 raise RouteRulesError('strategy_config_permissions')
             content = handle.read()
     except FileNotFoundError:

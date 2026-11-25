@@ -12,6 +12,7 @@ from tempfile import mkstemp
 from urllib.parse import quote
 
 from ..paths import data_dir
+from ..platform_compat import private_mode_ok
 from ..store import BackupError, copy_database
 from .schema import (
     CHAT_ID, COLUMNS, DIAGNOSTICS, LIFTED, METADATA, SCHEMA, SCHEMA_VERSION, TABLE, TERMINAL_ID,
@@ -57,7 +58,7 @@ def _private_parent(path):
         parent = parent.parent
     for directory in reversed(missing):
         directory.mkdir(mode=0o700, exist_ok=True)
-    if path.stat().st_mode & 0o077:
+    if not private_mode_ok(path.stat()):
         raise RegistryError('registry_directory_permissions')
 
 
@@ -147,7 +148,7 @@ class AgentRegistry:
         try:
             fd = os.open(self.database, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            if self.database.stat().st_mode & 0o077:
+            if not private_mode_ok(self.database.stat()):
                 raise RegistryError('registry_file_permissions') from None
         else:
             os.close(fd)

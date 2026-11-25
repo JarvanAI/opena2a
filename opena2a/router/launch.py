@@ -16,6 +16,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from ..catalog.inventory import EFFORTS, valid_model_id
+from ..platform_compat import open_nofollow, private_mode_ok, private_owner_ok
 from ..quota.accounts import Account, AccountError, is_account_id, is_agyw_profile, load_accounts
 from ..quota.collect import latest_active
 from ..quota.forecast import load_quota_rules
@@ -204,8 +205,8 @@ def _safe_display_command(value):
             return False
         executable = tokens[0]
         metadata = os.stat(executable)
-        return (stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
-                and not metadata.st_mode & 0o022 and os.access(executable, os.X_OK))
+        return (stat.S_ISREG(metadata.st_mode) and private_owner_ok(metadata)
+                and private_mode_ok(metadata, 0o022) and os.access(executable, os.X_OK))
     except (OSError, ValueError):
         return False
 
@@ -224,7 +225,7 @@ def _copy_agy_display_settings(home, profile):
         if target.parent.resolve() != target.parent:
             raise ValueError
         try:
-            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = open_nofollow(target, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
         except FileNotFoundError:
             original, current = None, {}
         else:

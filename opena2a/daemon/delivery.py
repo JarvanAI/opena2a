@@ -11,7 +11,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import stat
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -19,6 +18,7 @@ from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from ..ops.agy_draft_input import AGY_PROMPTS, composer_frame
 from ..paths import read_secret
+from ..platform_compat import fchmod_private, is_linux, is_macos, open_nofollow, private_exact_mode_ok
 from ..quota.accounts import is_account_id
 from ..quota.model import PERIODS, POOLS, valid_percent
 from ..redact import redact_lines
@@ -455,10 +455,10 @@ class HumanChannel:
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with open(self.path, 'a+', encoding='utf-8',
-                      opener=lambda path, flags: os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)) as handle:
+                      opener=lambda path, flags: open_nofollow(path, flags, 0o600)) as handle:
                 fd = handle.fileno()
-                if os.name == 'posix' and stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
-                    os.fchmod(fd, 0o600)
+                if not private_exact_mode_ok(os.fstat(fd), 0o600):
+                    fchmod_private(fd, 0o600)
                 handle.seek(0)
                 content = handle.read()
                 key = _record_key(record)
@@ -478,11 +478,21 @@ class HumanChannel:
         status = self._record(record)
         if status != 'recorded':
             return 'recorded' if status == 'duplicate' else status
-        if self.mode == 'auto' and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
-            try:
-                self.runner(['notify-send', title, message], timeout=5)
-            except (CommandError, OSError):
-                return 'desktop_unavailable'
+        if self.mode == 'auto':
+            command = None
+            if is_macos():
+                command = ['osascript', '-e',
+                           'on run argv\n'
+                           'display notification (item 2 of argv) with title (item 1 of argv)\n'
+                           'end run',
+                           title, message]
+            elif is_linux() and (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
+                command = ['notify-send', title, message]
+            if command:
+                try:
+                    self.runner(command, timeout=5)
+                except (CommandError, OSError):
+                    return 'desktop_unavailable'
         return 'recorded'
 
 

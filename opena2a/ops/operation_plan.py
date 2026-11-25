@@ -6,11 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 from uuid import uuid4
 
 from ..daemon.delivery import atomic_private_text
 from ..daemon.service import private_lock
+from ..platform_compat import open_nofollow, private_dir_ok, private_file_ok
 from ..timeutil import format_utc, utc_now
 
 
@@ -41,7 +41,7 @@ class OperationPlans:
     def _private_root(self):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         meta = self.root.lstat()
-        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+        if not private_dir_ok(meta):
             raise PlanError('plan_permissions')
 
     def create(self, spec, *, ttl=timedelta(minutes=30), initial=None):
@@ -57,9 +57,9 @@ class OperationPlans:
 
     def read(self, plan_id):
         path = self._path(plan_id)
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as handle:
+        with os.fdopen(open_nofollow(path, os.O_RDONLY), encoding='utf-8') as handle:
             meta = os.fstat(handle.fileno())
-            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+            if not private_file_ok(meta):
                 raise PlanError('plan_permissions')
             record = json.loads(handle.read(1024 * 1024))
         if record.get('id') != plan_id:

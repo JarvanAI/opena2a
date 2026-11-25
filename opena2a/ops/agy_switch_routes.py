@@ -3,7 +3,6 @@
 from contextlib import closing
 from copy import deepcopy
 from hashlib import sha256
-import os
 import re
 import stat
 import tomllib
@@ -13,6 +12,7 @@ from ..daemon.service import collect_scheduled, private_lock
 from ..paths import data_dir
 from ..quota.accounts import load_accounts
 from ..quota.collect import latest_active
+from ..platform_compat import private_owner_ok
 from ..runner import run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
@@ -78,7 +78,7 @@ class AgyRouting:
 
     def _source(self, revision):
         metadata = self.path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+        if not stat.S_ISREG(metadata.st_mode) or not private_owner_ok(metadata):
             raise SwitchError('routes_edit_review')
         contents = self.path.read_bytes()
         if sha256(contents).hexdigest() != revision:

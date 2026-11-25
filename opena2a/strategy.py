@@ -9,6 +9,7 @@ import re
 from .cli_recommend import _clock, build_routing_catalog
 from .daemon.delivery import atomic_private_text
 from .paths import data_dir
+from .platform_compat import chmod_private
 from .quota.accounts import load_accounts
 from .quota.forecast import load_quota_rules, valid_reset_credits
 from .quota.model import PERIODS, POOLS, ResetCredits
@@ -261,7 +262,7 @@ def save_snapshot(root: Path, label: str, data: dict) -> str:
     stamp = utc_now().strftime('%Y%m%dT%H%M%S.%fZ')
     destination = root / f'{stamp}-{label}.json'
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    root.chmod(0o700)
+    chmod_private(root, 0o700)
     atomic_private_text(destination, json.dumps(data, allow_nan=False, indent=2) + '\n')
     return destination.name
 

@@ -78,13 +78,16 @@ def main(argv=None) -> int:
             accounts = []
             initial_codes = ('accounts_missing' if error.code == 'missing' else 'accounts_invalid',)
         stop = Event()
-        old = signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        sigterm = getattr(signal, 'SIGTERM', None)
+        if sigterm is not None:
+            old = signal.signal(sigterm, lambda *_: stop.set())
         try:
             result = serve(root=data_dir(), config=config, rules=rules, quota_rules=load_quota_rules(),
                            accounts=accounts, stop=stop, once=args.once, dry_run=args.dry_run,
                            initial_codes=initial_codes)
         finally:
-            signal.signal(signal.SIGTERM, old)
+            if sigterm is not None:
+                signal.signal(sigterm, old)
         if result is not None:
             print(json.dumps(result))
         return 0
