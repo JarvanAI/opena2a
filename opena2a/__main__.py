@@ -11,6 +11,7 @@ commands:
   agent       Register an Orca terminal or send native agent mail.
   agy         Plan and manage Antigravity account switches.
   agy-launch  Start an isolated Antigravity worker.
+  bundle      Export or import portable configuration.
   daemon      Run quota monitoring and inspect daemon health or alerts.
   dispatch    Launch or audit a quota-aware Orca dispatch.
   events      Inspect, resolve, or escalate daemon events.
@@ -24,6 +25,7 @@ commands:
   report      Record dispatch start and finish.
   rootorc     Plan a backup, register a handoff, or take over a Run.
   session     Search, distill, hand off, continue, inspect, read, or relocate sessions.
+  setup       Probe local dependencies or apply setup.
   strategy    Inspect, check, and compare routing strategy.
 
 Run opena2a <command> --help for command-specific usage.
@@ -46,6 +48,12 @@ def _host(value):
 
 def main(argv=None):
     args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == 'setup':
+        from . import cli_setup
+        return cli_setup.main(args_list[1:])
+    if args_list and args_list[0] == 'bundle':
+        from . import cli_bundle
+        return cli_bundle.main(args_list[1:])
     if args_list and args_list[0] == 'agent':
         from . import cli_agent
         return cli_agent.main(args_list[1:])

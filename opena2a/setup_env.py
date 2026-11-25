@@ -1,0 +1,336 @@
+"""Discover local tools and prepare private OpenA2A configuration."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from datetime import date, time
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import plistlib
+import shlex
+import shutil
+import sys
+import tomllib
+
+from ._setup_files import backup_private, directory_template, json_bytes, load_json, write_private
+from .paths import config_dir, data_dir, use_path_home
+from .runner import run_command
+
+
+_DATA = Path(__file__).parent / 'data'
+_CONFIG_FILES = (
+    'accounts.toml', 'ao-directory.json', 'daemon.toml',
+    'strategy-expectations.toml', 'purchase-prices.toml',
+)
+_TOOLS = {
+    'python': ('required', 'Runs OpenA2A. Requires Python 3.11 or newer.'),
+    'uv': ('optional', 'Installs and updates the OpenA2A CLI.'),
+    'orca': ('orchestration', 'Enables Orca dispatch and agent mail. Routing, quota, cost, session, MCP, '
+                              'and web features still work standalone without Orca.'),
+    'agentsview': ('optional', 'Provides session search and usage and cost observations.'),
+    'claude': ('optional', 'Runs Claude Code agent sessions.'),
+    'codex': ('optional', 'Runs Codex agent sessions.'),
+    'agy': ('optional', 'Runs Antigravity agent sessions.'),
+    'grok': ('optional', 'Runs Grok agent sessions.'),
+    'cursor-agent': ('optional', 'Runs Cursor agent sessions.'),
+    'dsh': ('optional', 'Runs DSH agent sessions.'),
+    'codex-auth': ('optional', 'Inspects and switches Codex accounts.'),
+    'agy-auth': ('optional', 'Inspects and switches Antigravity accounts.'),
+    'grok-switch': ('optional', 'Inspects and switches Grok accounts.'),
+    'agyw': ('linux_only', 'Launches isolated Antigravity sessions on Linux.'),
+}
+
+
+class SetupError(Exception):
+    """A setup diagnostic safe to show without exposing client configuration."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _mcp_paths(home: Path):
+    # Also include isolated homes whose config directory exists before their first MCP registration.
+    agy_dirs = sorted((home / '.agyw' / 'homes').glob('*/.gemini/config'))
+    return {
+        'claude': [home / '.claude.json'],
+        'codex': [home / '.codex' / 'config.toml'],
+        'antigravity': [home / '.gemini' / 'config' / 'mcp_config.json',
+                        *(path / 'mcp_config.json' for path in agy_dirs)],
+    }
+
+
+def _executable_path(path, platform):
+    if platform == 'win32' and PureWindowsPath(path).is_absolute():
+        return os.fspath(path)
+    return os.path.abspath(path)
+
+
+def probe_environment(*, which=shutil.which, runner=run_command, home=None, platform=sys.platform):
+    """Locate executables and config files without invoking tools or reading private settings."""
+    user_home = Path(home) if home is not None else Path.home()
+    with use_path_home(user_home) if home is not None else nullcontext():
+        config, data = config_dir().absolute(), data_dir().absolute()
+
+    tools = {}
+    for name, (tier, impact) in _TOOLS.items():
+        if name == 'python':
+            path = sys.executable
+        elif name == 'orca':
+            path = which('orca-ide') or which(str(user_home / '.config' / 'orca' / 'cli' / 'bin' / 'orca-ide'))
+            path = path or which('orca')
+            if path and platform.startswith('linux') and os.path.realpath(path) in ('/usr/bin/orca', '/bin/orca'):
+                path = None
+        else:
+            path = which(name)
+        tools[name] = {
+            'tier': tier,
+            'installed': bool(path),
+            'path': _executable_path(path, platform) if path else None,
+            'reusable': bool(path),
+            'impact': impact,
+        }
+    tools['python']['version'] = '.'.join(map(str, sys.version_info[:3]))
+
+    return {
+        'mode': 'probe',
+        'platform': platform,
+        'tools': tools,
+        'config_dir': str(config),
+        'config_dir_exists': config.is_dir(),
+        'data_dir': str(data),
+        'data_dir_exists': data.is_dir(),
+        'config_files': {name: str(config / name) for name in _CONFIG_FILES if (config / name).is_file()},
+        'mcp_configs': {name: [str(path) for path in paths if path.is_file()]
+                        for name, paths in _mcp_paths(user_home).items()},
+    }
+
+
+def _toml_string(value):
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
+
+
+def _toml_value(value):
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, list):
+        return '[' + ', '.join(map(_toml_value, value)) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(f'{_toml_string(key)} = {_toml_value(item)}' for key, item in value.items()) + '}'
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    return repr(value)
+
+
+def _environment_toml(probe):
+    lines = [f'platform = {_toml_string(probe["platform"])}']
+    for name, tool in probe['tools'].items():
+        lines.extend(('', f'[tools.{name}]'))
+        lines.extend(f'{key} = {_toml_value(value)}' for key, value in tool.items() if value is not None)
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def _mcp_registration(path, original, command):
+    is_toml = path.suffix == '.toml'
+    key = 'mcp_servers' if is_toml else 'mcpServers'
+    try:
+        if is_toml:
+            text = original.decode('utf-8') if original is not None else ''
+            config = tomllib.loads(text)
+        else:
+            config = load_json(original if original is not None else '{}')
+        if not isinstance(config, dict):
+            raise ValueError
+        servers = config.setdefault(key, {})
+        if not isinstance(servers, dict):
+            raise ValueError
+        existing = servers.get('opena2a', {})
+        if not isinstance(existing, dict):
+            raise ValueError
+        registration = {**existing, 'command': command[0], 'args': command[1:]}
+        if 'opena2a' in servers and registration == existing:
+            return None
+        if is_toml and 'opena2a' not in servers:
+            # Preserve the original document when the configured TOML tables allow an appended section.
+            addition = '\n[mcp_servers.opena2a]\n' + '\n'.join(
+                f'{key} = {_toml_value(value)}' for key, value in registration.items()
+            ) + '\n'
+            candidate = text + '\n' + addition if text else addition.lstrip()
+            try:
+                tomllib.loads(candidate)
+            except tomllib.TOMLDecodeError:
+                pass  # An inline mcp_servers table can only be extended by re-serializing it.
+            else:
+                return candidate.encode('utf-8')
+        servers['opena2a'] = registration
+        if is_toml:
+            candidate = ''.join(f'{_toml_string(key)} = {_toml_value(value)}\n' for key, value in config.items())
+            tomllib.loads(candidate)
+            return candidate.encode('utf-8')
+        return json_bytes(config)
+    except (ValueError, RecursionError, OverflowError):
+        raise SetupError('mcp_config_invalid') from None
+
+
+def _unit_arg(value):
+    return _toml_string(value.replace('%', '%%'))
+
+
+def _ps_literal(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _windows_scripts(command, web, environment):
+    daemon = ' '.join(map(_ps_literal, [*command, 'daemon']))
+    web = ' '.join(map(_ps_literal, web))
+    assignments = '\n'.join(f'$env:{key} = {_ps_literal(value)}' for key, value in environment.items())
+    launch = f"""param([Parameter(Mandatory=$true)][ValidateSet('Daemon', 'Web')][string]$Mode)
+$ErrorActionPreference = 'Stop'
+{assignments}
+if ($Mode -eq 'Daemon') {{
+    & {daemon}
+}} else {{
+    & {web}
+}}
+exit $LASTEXITCODE
+"""
+    register = r"""$ErrorActionPreference = 'Stop'
+$User = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$Launcher = Join-Path $PSScriptRoot 'start-opena2a.ps1'
+$PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
+foreach ($Mode in @('Daemon', 'Web')) {
+    $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -Mode {1}' -f $Launcher, $Mode
+    $Action = New-ScheduledTaskAction -Execute $PowerShell -Argument $Arguments
+    Register-ScheduledTask -TaskName "OpenA2A-$Mode" -Action $Action -Trigger $Trigger -User $User -RunLevel Limited -Force
+}
+"""
+    return {'start-opena2a.ps1': launch.encode('utf-8-sig'), 'register-tasks.ps1': register.encode('utf-8-sig')}
+
+
+def _service_files(platform, home, config, data, command, service_dir):
+    environment = {'OPENA2A_CONFIG_DIR': str(config), 'OPENA2A_DATA_DIR': str(data)}
+    web = [*command, '--config', str(config / 'ao-directory.json'), '--no-open']
+    commands = {'opena2a': [*command, 'daemon'], 'opena2a-web': web}
+    target = Path(service_dir).absolute() if service_dir is not None else data / 'service'
+    steps = []
+
+    if platform.startswith('linux'):
+        user_systemd = home / '.config' / 'systemd' / 'user'
+        if service_dir is None:
+            target = user_systemd
+            runtime = os.environ.get('XDG_RUNTIME_DIR')
+            if not (target.is_dir() or Path('/run/systemd/system').is_dir()
+                    or (runtime and (Path(runtime) / 'systemd').is_dir())):
+                return {}, {'status': 'unavailable', 'reason': 'No user systemd directory or runtime was found.',
+                            'files': [], 'next_steps': []}
+        services = {}
+        for name, argv in commands.items():
+            file = f'{name}.service'
+            template = (_DATA / 'systemd' / file).read_text(encoding='utf-8')
+            env_lines = [f'Environment={_unit_arg(f"{key}={value}")}' for key, value in environment.items()]
+            # systemd disallows special characters in the executable token. Pass the path as a literal argument.
+            exec_line = 'ExecStart=:env -- ' + ' '.join(map(_unit_arg, argv))
+            services[file] = '\n'.join(
+                '\n'.join([*env_lines, exec_line]) if line.startswith('ExecStart=') else line
+                for line in template.splitlines()
+            ).encode('utf-8') + b'\n'
+        if target != user_systemd:
+            steps.append('systemctl --user link ' + ' '.join(shlex.quote(str(target / file)) for file in services))
+        steps.extend(('systemctl --user daemon-reload', 'systemctl --user enable --now ' + ' '.join(services)))
+    elif platform == 'win32':
+        services = _windows_scripts(command, web, environment)
+        register = _ps_literal(str(target / 'register-tasks.ps1'))
+        steps.append(f'powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File {register}')
+    elif platform == 'darwin':
+        services = {
+            f'{name}.plist': plistlib.dumps({
+                'Label': name, 'ProgramArguments': argv, 'EnvironmentVariables': environment, 'RunAtLoad': True,
+            })
+            for name, argv in commands.items()
+        }
+        steps.extend(f'launchctl bootstrap gui/$(id -u) {shlex.quote(str(target / file))}' for file in services)
+    else:
+        return {}, {'status': 'unavailable', 'reason': 'No service definitions are available for this platform.',
+                    'files': [], 'next_steps': []}
+
+    files = {target / name: content for name, content in services.items()}
+    return files, {'status': 'available', 'files': [str(path) for path in files], 'next_steps': steps}
+
+
+def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, init_config=True, bundle_path=None,
+                which=shutil.which, runner=run_command, home=None, platform=sys.platform, service_dir=None):
+    """Plan or apply setup, keeping existing starter files and service definitions."""
+    probe = probe_environment(which=which, runner=runner, home=home, platform=platform)
+    config, data = Path(probe['config_dir']), Path(probe['data_dir'])
+    user_home = (Path(home) if home is not None else Path.home()).absolute()
+    executable = which('opena2a') if register_mcp or install_service else None
+    command = [_executable_path(executable, platform)] if executable else [sys.executable, '-m', 'opena2a']
+    starters = {}
+    if init_config:
+        starters = {
+            config / 'accounts.toml': (_DATA / 'accounts.example.toml').read_bytes(),
+            config / 'ao-directory.json': directory_template(data),
+            config / 'daemon.toml': b'registry_config = "ao-directory.json"\nhuman_channel = "file"\n',
+        }
+    service = None
+    if install_service:
+        definitions, service = _service_files(platform, user_home, config, data, command, service_dir)
+        starters.update(definitions)
+
+    environment = config / 'environment.toml'
+    changes = {}
+    if register_mcp:
+        for paths in _mcp_paths(user_home).values():
+            for path in paths:
+                if not path.parent.is_dir():
+                    continue
+                original = path.read_bytes() if os.path.lexists(path) else None
+                content = _mcp_registration(path, original, [*command, 'mcp', '--serve'])
+                if content is not None:
+                    changes[path] = (original, content)
+
+    bundle = None
+    if bundle_path is not None:
+        from .bundle import BundleError, import_bundle
+
+        try:
+            bundle = import_bundle(bundle_path, config_root=config, data_root=data, apply=not dry_run)
+        except BundleError as error:
+            raise SetupError(error.code) from None
+
+    bundle_writes = bundle['would_write'] if bundle else []
+    skipped = list(bundle['skipped_existing']) if bundle else []
+    backups = list(bundle['backups']) if bundle else []
+    creates = {}
+    for path, content in starters.items():
+        if str(path) in bundle_writes:
+            continue
+        if os.path.lexists(path):
+            skipped.append(str(path))
+        else:
+            creates[path] = content
+
+    if not dry_run:
+        for root in (config, data):
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for path, value in creates.items():
+            try:
+                write_private(path, value, replace=False)
+            except FileExistsError:
+                skipped.append(str(path))
+        write_private(environment, _environment_toml(probe))
+        for path, (original, content) in changes.items():
+            if original is not None:
+                backups.append(str(backup_private(path, original)))
+            write_private(path, content, replace=original is not None)
+
+    return {
+        **probe, 'mode': 'dry-run' if dry_run else 'apply', 'applied': not dry_run,
+        'would_write': bundle_writes + [str(path) for path in (*creates, environment, *changes)
+                                       if str(path) not in skipped],
+        'skipped_existing': list(dict.fromkeys(skipped)), 'backups': backups, 'service': service, 'bundle': bundle,
+    }
