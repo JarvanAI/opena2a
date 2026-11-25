@@ -215,9 +215,14 @@ foreach ($Mode in @('Daemon', 'Web')) {
     return {'start-opena2a.ps1': launch.encode('utf-8-sig'), 'register-tasks.ps1': register.encode('utf-8-sig')}
 
 
-def _service_files(platform, home, config, data, command, service_dir):
+def _service_files(platform, home, config, data, command, service_dir, *, web_port=None):
     environment = {'OPENA2A_CONFIG_DIR': str(config), 'OPENA2A_DATA_DIR': str(data)}
-    web = [*command, '--config', str(config / 'ao-directory.json'), '--no-open']
+    web = [*command, '--config', str(config / 'ao-directory.json')]
+    if web_port is not None:
+        if type(web_port) is not int or not 1 <= web_port <= 65535:
+            raise SetupError('invalid_web_port')
+        web.extend(['--port', str(web_port)])
+    web.append('--no-open')
     commands = {'opena2a': [*command, 'daemon'], 'opena2a-web': web}
     target = Path(service_dir).absolute() if service_dir is not None else data / 'service'
     steps = []
@@ -266,7 +271,8 @@ def _service_files(platform, home, config, data, command, service_dir):
 
 
 def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, init_config=True, bundle_path=None,
-                which=shutil.which, runner=run_command, home=None, platform=sys.platform, service_dir=None):
+                web_port=None, which=shutil.which, runner=run_command, home=None, platform=sys.platform,
+                service_dir=None):
     """Plan or apply setup, keeping existing starter files and service definitions."""
     probe = probe_environment(which=which, runner=runner, home=home, platform=platform)
     config, data = Path(probe['config_dir']), Path(probe['data_dir'])
@@ -282,7 +288,8 @@ def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, ini
         }
     service = None
     if install_service:
-        definitions, service = _service_files(platform, user_home, config, data, command, service_dir)
+        definitions, service = _service_files(platform, user_home, config, data, command, service_dir,
+                                              web_port=web_port)
         starters.update(definitions)
 
     environment = config / 'environment.toml'

@@ -270,6 +270,15 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.claude.read_text(encoding='utf-8'), invalid)
         self.assertFalse(self.config.exists())
 
+    def test_windows_service_supports_custom_web_port(self):
+        result = apply_setup(**self.options, install_service=True, web_port=48765, platform='win32')
+        launch = (self.data / 'service' / 'start-opena2a.ps1').read_text(encoding='utf-8-sig')
+        self.assertIn("'--port' '48765' '--no-open'", launch)
+        self.assertEqual(result['service']['status'], 'available')
+        with self.assertRaises(SetupError) as raised:
+            apply_setup(**self.options, install_service=True, web_port=70000, platform='win32')
+        self.assertEqual(raised.exception.code, 'invalid_web_port')
+
     def test_linux_service_generates_both_units_without_dbus(self):
         systemd = self.home / '.config' / 'systemd' / 'user'
         systemd.mkdir(parents=True)

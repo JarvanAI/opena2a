@@ -15,6 +15,7 @@ def main(argv=None):
     parser.add_argument('--bundle', metavar='PATH', help='import a portable bundle before creating starter files')
     parser.add_argument('--register-mcp', action='store_true', help='register OpenA2A with local MCP clients on apply')
     parser.add_argument('--install-service', action='store_true', help='generate local service definitions on apply')
+    parser.add_argument('--web-port', type=int, metavar='PORT', help='listening port for the generated web service')
     parser.add_argument('--dry-run', action='store_true', help='preview --apply without writing files')
     parser.add_argument('--json', action='store_true', help='print the result as JSON')
     args = parser.parse_args(argv)
@@ -24,7 +25,8 @@ def main(argv=None):
     try:
         if args.apply:
             result = apply_setup(register_mcp=args.register_mcp, install_service=args.install_service,
-                                 dry_run=args.dry_run, init_config=not args.no_init_config, bundle_path=args.bundle)
+                                 dry_run=args.dry_run, init_config=not args.no_init_config, bundle_path=args.bundle,
+                                 web_port=args.web_port)
         else:
             result = probe_environment()
     except (SetupError, OSError) as error:

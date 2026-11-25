@@ -3,6 +3,8 @@
 param(
     [string] $WheelPath,
     [string] $SourcePath,
+    [string] $InstallDir,
+    [int] $WebPort,
     [switch] $Gui,
     [switch] $NonInteractive,
     [switch] $RegisterMcp,
@@ -58,7 +60,7 @@ function Find-SupportedPython {
 }
 
 $Uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($Uv) {
+if ($Uv -and -not $InstallDir) {
     $ToolDir = & $Uv.Source tool dir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $BinDir = & $Uv.Source tool dir --bin
@@ -67,7 +69,7 @@ if ($Uv) {
     Invoke-InstallCommand $Uv.Source @('tool', 'install', '--python', '>=3.11', '--force', $Artifact)
 } else {
     $Python = Find-SupportedPython
-    $Venv = Join-Path $env:LOCALAPPDATA 'opena2a\venv'
+    $Venv = if ($InstallDir) { Join-Path $InstallDir 'venv' } else { Join-Path $env:LOCALAPPDATA 'opena2a\venv' }
     $Scripts = Join-Path $Venv 'Scripts'
     $BinDir = $Scripts
     Invoke-InstallCommand $Python @('-m', 'venv', $Venv)
@@ -117,5 +119,6 @@ if ($NonInteractive) {
 }
 if ($RegisterMcp) { $SetupArguments += '--register-mcp' }
 if ($InstallService) { $SetupArguments += '--install-service' }
+if ($WebPort -gt 0) { $SetupArguments += @('--web-port', [string]$WebPort) }
 if ($BundlePath) { $SetupArguments += @('--bundle', $BundlePath) }
 Invoke-InstallCommand $SetupExecutable $SetupArguments
