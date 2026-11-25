@@ -21,12 +21,12 @@ class DeepSeekBalanceTests(unittest.TestCase):
         config = root / 'config'
         config.mkdir()
         (config / 'accounts.toml').write_text(
-            '[[account]]\nid = "<demo-dsh>"\nagent = "dsh"\ntracked = false\n'
+            '[[account]]\nid = "<demo-dsh>"\nagent = "dsh"\ntracked = false\n', encoding='utf-8'
         )
         dsh = root / '.dsh'
         dsh.mkdir()
         self.credentials = dsh / '.credentials.yaml'
-        self.credentials.write_text('version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-demo-balance\n')
+        self.credentials.write_text('version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-demo-balance\n', encoding='utf-8')
         self.credentials.chmod(0o600)
         self.enterContext(patch.dict(os.environ, {
             'OPENA2A_CONFIG_DIR': str(config), 'OPENA2A_DATA_DIR': str(root / 'data'),
@@ -91,6 +91,7 @@ class DeepSeekBalanceTests(unittest.TestCase):
         self.assertNotIn('sk-demo-balance', json.dumps(payload))
         self.assertIsNone(payload['rows'][0]['used_percent'])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX file permissions')
     def test_rejects_wide_credentials_without_an_api_call(self):
         self.credentials.chmod(0o644)
         result = self.collect()

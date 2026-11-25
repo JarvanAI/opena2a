@@ -13,6 +13,12 @@ NOW = '2026-09-09T12:00:00Z'
 
 
 class ResolveTests(unittest.TestCase):
+    def test_missing_home_does_not_break_orca_discovery(self):
+        with (patch.dict('os.environ', {}, clear=True),
+              patch('pathlib.Path.home', side_effect=RuntimeError('Could not determine home directory.')),
+              patch('shutil.which', return_value=None)):
+            self.assertIsNone(runner.resolve_orca())
+
     def test_resolves_orca_ide_in_user_install_without_login_path(self):
         with TemporaryDirectory() as home, patch.dict('os.environ', {'PATH': ''}, clear=True):
             target = Path(home) / '.config/orca/cli/bin/orca-ide'

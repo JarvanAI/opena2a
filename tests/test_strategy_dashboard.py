@@ -105,7 +105,7 @@ class StrategyDashboardTests(unittest.TestCase):
         legacy = self.config / 'legacy-rules.toml'
         legacy.write_text(re.sub(
             r'(?ms)^\[(?:a2aops|rules\.R-a2aops-route)\]\n.*?(?=^\[|\Z)', '',
-            RULES_PATH.read_text().replace('version = 9', 'version = 8', 1),
+            RULES_PATH.read_text(encoding='utf-8').replace('version = 9', 'version = 8', 1),
         ), encoding='utf-8')
         self.assertIsNone(load_route_rules(legacy).a2aops_model)
         with patch('opena2a.strategy.RULES_PATH', legacy):
@@ -147,13 +147,13 @@ class StrategyDashboardTests(unittest.TestCase):
             _save_run(conn, 'agy-auth', now, ParseResult(active={'antigravity': account}), None)
         before = save_snapshot(self.folder, 'baseline', audit(at=now))
         proposal = self.root.parent / 'rules.toml'
-        proposal.write_text(RULES_PATH.read_text().replace(
+        proposal.write_text(RULES_PATH.read_text(encoding='utf-8').replace(
             'specialty_models = ["antigravity/gemini-4-carbon"]', 'specialty_models = []',
         ).replace(', "antigravity/gemini-4-carbon/high"', ''
         ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }',
                   'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'), encoding='utf-8')
         self.assertEqual(load_route_rules(proposal).specialty_models, ())
-        self.expectations.write_text(self.expectations.read_text().replace(
+        self.expectations.write_text(self.expectations.read_text(encoding='utf-8').replace(
             'model = "antigravity/gemini-4-neon/xhigh"', 'model = "antigravity/gemini-4-neon/high"\nrequire_default = true',
         ), encoding='utf-8')
         with patch('opena2a.strategy.RULES_PATH', proposal):

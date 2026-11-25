@@ -22,7 +22,8 @@ import time
 from typing import Any, Dict, List, Optional
 
 from opena2a.handoff.search.base import RRF_K, SearchEnvelope, SearchHit, BaseSearchEngine
-from opena2a.runner import CommandError, run_command
+from opena2a.platform_compat import is_posix
+from opena2a.runner import CommandError, ThreadedPipeReader, run_command
 
 DEFAULT_PORT = 59090
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024
@@ -282,7 +283,10 @@ class AgentsViewAdapter(BaseSearchEngine):
             )
         except OSError as exc:
             raise AgentsViewError(str(exc)) from exc
+        pipe = None
         try:
+            if not is_posix():
+                pipe = ThreadedPipeReader(proc.stdout)
             self._mcp_send(
                 proc,
                 {
@@ -296,7 +300,7 @@ class AgentsViewAdapter(BaseSearchEngine):
                     },
                 },
             )
-            init = self._mcp_read_id(proc, 1)
+            init = self._mcp_read_id(proc, 1, pipe)
             if "error" in init:
                 raise AgentsViewError(f"mcp initialize failed: {init['error']}")
             self._mcp_send(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -315,7 +319,7 @@ class AgentsViewAdapter(BaseSearchEngine):
                         "params": {"name": tool_name, "arguments": arguments},
                     },
                 )
-                message = self._mcp_read_id(proc, call_id)
+                message = self._mcp_read_id(proc, call_id, pipe)
                 if "error" in message and _unknown_tool(message["error"]) and tool_name != _MCP_TOOLS[-1]:
                     last_error = str(message["error"])
                     continue
@@ -327,14 +331,16 @@ class AgentsViewAdapter(BaseSearchEngine):
                 return normalize_agentsview_payload(result, query=query, project=project, limit=limit)
             raise AgentsViewError(last_error)
         finally:
+            if pipe is not None:
+                pipe.close()
             if proc.poll() is None:
                 proc.kill()
             try:
                 proc.wait(timeout=2)
             finally:
-                for pipe in (proc.stdin, proc.stdout):
-                    if pipe is not None:
-                        pipe.close()
+                proc.stdin.close()
+                if pipe is None:
+                    proc.stdout.close()
 
     def _mcp_send(self, proc: subprocess.Popen, message: Dict[str, Any]) -> None:
         if proc.stdin is None:
@@ -346,11 +352,12 @@ class AgentsViewAdapter(BaseSearchEngine):
         except (BrokenPipeError, OSError) as exc:
             raise AgentsViewError("mcp stdin closed") from exc
 
-    def _mcp_read_id(self, proc: subprocess.Popen, expected: int) -> Dict[str, Any]:
+    def _mcp_read_id(self, proc: subprocess.Popen, expected: int, pipe) -> Dict[str, Any]:
         if proc.stdout is None:
             raise AgentsViewError("mcp stdout is closed")
-        fd = proc.stdout.fileno()
-        os.set_blocking(fd, False)
+        if pipe is None:
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
         buf = b""
         received = 0
         deadline = time.monotonic() + self.timeout
@@ -368,15 +375,23 @@ class AgentsViewAdapter(BaseSearchEngine):
                 if message.get("id") == expected:
                     return message
                 continue
-            ready, _, _ = select.select([proc.stdout], [], [], 0.2)
-            if not ready:
-                if proc.poll() is not None:
-                    raise AgentsViewError("agentsview mcp exited")
-                continue
-            try:
-                chunk = os.read(fd, min(65536, _MAX_OUTPUT_BYTES + 1 - received))
-            except BlockingIOError:
-                continue
+            if pipe is None:
+                ready, _, _ = select.select([proc.stdout], [], [], 0.2)
+                if not ready:
+                    if proc.poll() is not None:
+                        raise AgentsViewError("agentsview mcp exited")
+                    continue
+                try:
+                    chunk = os.read(fd, min(65536, _MAX_OUTPUT_BYTES + 1 - received))
+                except BlockingIOError:
+                    continue
+            else:
+                try:
+                    chunk = pipe.read(max(0, deadline - time.monotonic()))
+                except TimeoutError:
+                    raise AgentsViewError("agentsview mcp timed out") from None
+                except OSError:
+                    raise AgentsViewError("agentsview mcp closed the pipe") from None
             if not chunk:
                 raise AgentsViewError("agentsview mcp closed the pipe")
             received += len(chunk)

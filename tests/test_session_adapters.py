@@ -127,7 +127,7 @@ class TestAdapters(unittest.TestCase):
         cursor_dir.mkdir()
         db_path = cursor_dir / "store.db"
         meta_path = cursor_dir / "meta.json"
-        meta_path.write_text(json.dumps({"title": "Test Chat", "createdAtMs": 1789446464000}))
+        meta_path.write_text(json.dumps({"title": "Test Chat", "createdAtMs": 1789446464000}), encoding='utf-8')
 
         # Create sqlite db
         conn = sqlite3.connect(db_path)
@@ -200,12 +200,12 @@ class TestRelocationAdapter(unittest.TestCase):
             project = project_dir(config, source)
             config.mkdir(mode=0o700)
             project.mkdir(parents=True)
-            (config / 'history.jsonl').write_text('{}\n')
+            (config / 'history.jsonl').write_text('{}\n', encoding='utf-8')
             adapter = get_adapter('claude')
             with self.assertRaisesRegex(RelocationError, 'session_unverified'):
                 adapter.relocation(config, source, target, session_id, ('claude',))
             transcript = project / (session_id + '.jsonl')
-            transcript.write_text(json.dumps({'sessionId': session_id, 'type': 'user'}) + '\n')
+            transcript.write_text(json.dumps({'sessionId': session_id, 'type': 'user'}) + '\n', encoding='utf-8')
             initial = transcript.read_bytes()
             plan = adapter.relocation(config, source, target, session_id, ('claude', '--effort', 'high'))
             self.assertEqual(plan.source, transcript)
@@ -214,7 +214,7 @@ class TestRelocationAdapter(unittest.TestCase):
             self.assertEqual(transcript.read_bytes(), initial)
             self.assertIsNone(get_adapter('codex').relocation(config, source, target, session_id, ('codex',)))
             plan.destination.parent.mkdir()
-            plan.destination.write_text('synthetic collision')
+            plan.destination.write_text('synthetic collision', encoding='utf-8')
             with self.assertRaisesRegex(RelocationError, 'destination_conflict'):
                 adapter.relocation(config, source, target, session_id, ('claude',))
 
@@ -232,7 +232,7 @@ class TestRelocationAdapter(unittest.TestCase):
             project.mkdir(parents=True)
             transcript = project / (sid + '.jsonl')
             initial = json.dumps({'sessionId': sid}) + '\n'
-            transcript.write_text(initial)
+            transcript.write_text(initial, encoding='utf-8')
             adapter = get_adapter('claude')
             plan = adapter.relocation(config, source, target, sid, ('claude', '-r', sid, '--effort', 'high'))
             self.assertEqual(plan.base_argv, ('claude', '--effort', 'high'))
@@ -253,7 +253,7 @@ class TestRelocationAdapter(unittest.TestCase):
                 adapter.relocation(config, source, linked, sid, ('claude',))
             duplicate = config / 'projects' / 'other' / transcript.name
             duplicate.parent.mkdir()
-            duplicate.write_text(initial)
+            duplicate.write_text(initial, encoding='utf-8')
             with self.assertRaisesRegex(RelocationError, 'session_unverified'):
                 adapter.relocation(config, source, target, sid, ('claude',))
             duplicate.unlink()
@@ -279,7 +279,7 @@ class TestRelocationAdapter(unittest.TestCase):
             sid = '00000000-0000-4000-8000-000000000002'
             project = project_dir(config, source)
             project.mkdir(parents=True)
-            (project / (sid + '.jsonl')).write_text(json.dumps({'sessionId': sid}) + '\n')
+            (project / (sid + '.jsonl')).write_text(json.dumps({'sessionId': sid}) + '\n', encoding='utf-8')
             adapter = get_adapter('claude')
             for prompt in (('Fixture prompt\nspanning lines',), ('--', '--literal-prompt')):
                 with self.subTest(prompt=prompt):

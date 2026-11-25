@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import selectors
 import shutil
 import subprocess
+from threading import Event, Thread
 import time
 
 from .platform_compat import is_linux, is_macos, is_posix, is_windows, terminate_process
@@ -28,6 +30,51 @@ class CommandError(Exception):
         super().__init__(self.code)
 
 
+class ThreadedPipeReader:
+    """Read a blocking pipe with a deadline and at most one queued chunk."""
+
+    def __init__(self, pipe):
+        self._chunks = Queue(maxsize=1)
+        self._closed = Event()
+        Thread(target=self._pump, args=(pipe,), daemon=True).start()
+
+    def _pump(self, pipe):
+        # Keep ownership of the pipe here. Closing it from the caller could block
+        # on an active read if a child of the subprocess still holds stdout open.
+        with pipe:
+            while not self._closed.is_set():
+                try:
+                    chunk = pipe.read1(65536)
+                except OSError as error:
+                    self._chunks.put(error)
+                    return
+                self._chunks.put(chunk)
+                if not chunk:
+                    return
+
+    def read(self, timeout):
+        try:
+            chunk = self._chunks.get(timeout=timeout)
+        except Empty:
+            raise TimeoutError from None
+        if isinstance(chunk, OSError):
+            raise chunk
+        return chunk
+
+    def close(self):
+        self._closed.set()
+        # Release the producer if it was waiting to enqueue a chunk.
+        try:
+            self._chunks.get_nowait()
+        except Empty:
+            pass
+
+
+def is_gnome_orca(executable):
+    paths = ('/usr/bin/orca', '/bin/orca')
+    return (os.name == 'nt' and executable in paths) or os.path.realpath(executable) in paths
+
+
 def resolve_orca() -> str | None:
     """Resolve Orca IDE in both interactive and user-service environments."""
     override = os.environ.get('ORCA_CLI_COMMAND')
@@ -36,16 +83,21 @@ def resolve_orca() -> str | None:
             return None
         executable = shutil.which(override)
     else:
-        executable = shutil.which('orca-ide') or shutil.which(
-            str(Path.home() / '.config/orca/cli/bin/orca-ide')
-        )
+        executable = shutil.which('orca-ide')
+        if executable is None:
+            try:
+                home = Path.home()
+            except RuntimeError:
+                home = None
+            if home is not None:
+                executable = shutil.which(str(home / '.config/orca/cli/bin/orca-ide'))
         if executable is None and is_windows():
             executable = shutil.which('orca.exe') or shutil.which('orca.cmd')
         if executable is None and is_macos():
             executable = shutil.which('orca')
     if executable is None:
         return None
-    if is_linux() and os.path.realpath(executable) in ('/usr/bin/orca', '/bin/orca'):
+    if is_linux() and is_gnome_orca(executable):
         return None
     return os.path.abspath(executable)
 

@@ -287,7 +287,7 @@ class RecommendTests(unittest.TestCase):
         })
 
     def test_plan_model_exclusions_apply_by_task_to_every_role(self):
-        self.configure(RULES_PATH.read_text() + """
+        self.configure(RULES_PATH.read_text(encoding='utf-8') + """
 [plans.codex.prolite]
 exclude_models = ["codex/gpt-6.2-sol/medium"]
 [plans.codex.prolite.task_exclude_models]

@@ -120,9 +120,9 @@ class BundleTest(unittest.TestCase):
         response = self.restore(apply=True)
         self.assertTrue(response['applied'])
         self.assertEqual(response['mode'], 'apply')
-        self.assertEqual(existing.read_text(), '# existing account')
+        self.assertEqual(existing.read_text(encoding='utf-8'), '# existing account')
         decision = self.target_data / 'strategy/decisions/example.md'
-        self.assertEqual(decision.read_text(), 'a decision')
+        self.assertEqual(decision.read_text(encoding='utf-8'), 'a decision')
         directory = self.target_config / 'ao-directory.json'
         source, = load_config(directory)['sources']
         self.assertEqual(source['db'], str(self.target_data / 'registry/scope-local/scope-default.sqlite3'))
@@ -130,9 +130,9 @@ class BundleTest(unittest.TestCase):
         self.assert_private(decision)
 
         response = self.restore(apply=True, overwrite=True)
-        self.assertEqual(existing.read_text(), '# imported account')
+        self.assertEqual(existing.read_text(encoding='utf-8'), '# imported account')
         backup, = existing.parent.glob('accounts.toml.bak-*')
-        self.assertEqual(backup.read_text(), '# existing account')
+        self.assertEqual(backup.read_text(encoding='utf-8'), '# existing account')
         self.assert_private(backup)
         self.assert_private(existing)
         self.assertEqual(load_config(directory)['sources'], [source])

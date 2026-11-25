@@ -28,7 +28,7 @@ class CliAccountsTests(unittest.TestCase):
         return code, output.getvalue(), errors.getvalue()
 
     def test_accounts_show_projects_next_reset_when_source_fails(self):
-        self.config.write_text('[[account]]\nid = "<fixture-codex>"\nagent = "codex"\n')
+        self.config.write_text('[[account]]\nid = "<fixture-codex>"\nagent = "codex"\n', encoding='utf-8')
         with closing(open_db()) as conn, conn:
             for period, observed, reset, used in (
                 ('5h', '2031-04-30T23:00:00Z', '2031-05-01T00:00:00Z', 60),
@@ -69,7 +69,7 @@ class CliAccountsTests(unittest.TestCase):
             f'codex_profile = "{source_value}"\nexpires = 2099-05-01\nrenews_on = 2099-04-30\n'
             '[[account]]\nid = "<fixture-agy>"\nagent = "antigravity"\nplan = "pro"\n'
             f'agy_account = "{source_value}"\nagyw_profile = "{profile_value}"\n'
-            'paused_until = "2099-05-01"\nreserved_pools = ["gemini"]\n'
+            'paused_until = "2099-05-01"\nreserved_pools = ["gemini"]\n', encoding='utf-8'
         )
         with closing(open_db()) as conn, conn:
             run = conn.execute('INSERT INTO quota_runs (source, started_at, ok, warnings) VALUES (?, ?, 1, ?)',
@@ -99,7 +99,7 @@ class CliAccountsTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(time, 'tzset'), 'requires process-local timezone configuration')
     def test_accounts_show_uses_local_text_times_and_keeps_json_utc(self):
-        self.config.write_text('[[account]]\nid = "<fixture-codex>"\nagent = "codex"\n')
+        self.config.write_text('[[account]]\nid = "<fixture-codex>"\nagent = "codex"\n', encoding='utf-8')
         observed, reset, expires = '2031-05-01T11:58:00Z', '2031-05-01T18:00:00Z', '2031-05-02T16:00:00Z'
         with closing(open_db()) as conn, conn:
             run = conn.execute('INSERT INTO quota_runs (source, started_at, ok) VALUES (?, ?, 1)',

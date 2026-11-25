@@ -82,11 +82,12 @@ class SetupTest(unittest.TestCase):
     def test_orca_alias_and_linux_screen_reader(self):
         for platform, path, installed in (
             ('linux', '/opt/bin/orca', True), ('darwin', '/opt/bin/orca', True),
-            ('linux', '/usr/bin/orca', False)
+            ('linux', '/usr/bin/orca', False), ('win32', r'C:\Tools\orca.exe', True),
         ):
             with self.subTest(platform=platform, path=path):
                 result = probe_environment(home=self.home, which={'orca': path}.get, platform=platform)
                 self.assertEqual(result['tools']['orca']['installed'], installed)
+                self.assertEqual(result['tools']['orca']['path'], path if installed else None)
 
     def test_apply_is_idempotent_and_refreshes_environment(self):
         apply_setup(**self.options, platform='linux')
@@ -98,19 +99,19 @@ class SetupTest(unittest.TestCase):
         environment = self.config / 'environment.toml'
         for path in (accounts, directory, daemon, environment):
             self.assert_mode(path, 0o600)
-        self.assertIn('account', tomllib.loads(accounts.read_text()))
+        self.assertIn('account', tomllib.loads(accounts.read_text(encoding='utf-8')))
         self.assertEqual(load_daemon_config(daemon).environment, 'local')
         config = load_config(directory)
         self.assertEqual(config['schema_version'], 2)
         self.assertEqual(config['sources'][0]['db'],
                          str(self.data / 'registry' / 'scope-local' / 'scope-default.sqlite3'))
-        accounts.write_text('# Existing private settings')
+        accounts.write_text('# Existing private settings', encoding='utf-8')
         original = {path: path.read_bytes() for path in (accounts, directory, daemon)}
         found = {'codex': str(self.home / 'installed' / 'codex')}
         result = apply_setup(home=self.home, which=found.get, platform='darwin')
         self.assertTrue(result['applied'])
         self.assertEqual(original, {path: path.read_bytes() for path in original})
-        saved = tomllib.loads(environment.read_text())
+        saved = tomllib.loads(environment.read_text(encoding='utf-8'))
         self.assertEqual(saved['platform'], 'darwin')
         self.assertEqual(saved['tools']['codex']['path'], found['codex'])
         self.assertTrue(saved['tools']['codex']['reusable'])
@@ -157,7 +158,7 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(main([*command, '--no-init-config']), 0)
             result = json.loads(output.getvalue())
         self.assertTrue(result['bundle']['applied'])
-        self.assertEqual(accounts.read_text(), portable_accounts)
+        self.assertEqual(accounts.read_text(encoding='utf-8'), portable_accounts)
         self.assertFalse((self.config / 'daemon.toml').exists())
         self.assertTrue((self.config / 'environment.toml').is_file())
         self.assertTrue((self.config / 'ao-directory.json').is_file())
@@ -169,7 +170,7 @@ class SetupTest(unittest.TestCase):
         export_bundle(archive, config_root=source, data_root=self.home / 'old-data')
 
         result = apply_setup(**self.options, bundle_path=archive)
-        self.assertEqual((self.config / 'accounts.toml').read_text(), '# Migrated account settings')
+        self.assertEqual((self.config / 'accounts.toml').read_text(encoding='utf-8'), '# Migrated account settings')
         self.assertTrue((self.config / 'daemon.toml').is_file())
         self.assertTrue(result['bundle']['applied'])
 
@@ -189,7 +190,7 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(result['applied'])
         self.assertIn(str(self.claude), result['would_write'])
         self.assertIn(str(self.data / 'service' / 'start-opena2a.ps1'), result['would_write'])
-        self.assertEqual(self.claude.read_text(), '{"mcpServers":{}}')
+        self.assertEqual(self.claude.read_text(encoding='utf-8'), '{"mcpServers":{}}')
         self.assertFalse(self.config.exists())
         self.assertFalse(self.data.exists())
         self.assertEqual(list(self.home.glob('*.bak-*')), [])
@@ -204,10 +205,10 @@ class SetupTest(unittest.TestCase):
         for target in (self.claude, self.codex, self.agy, self.isolated_agy):
             original = toml_text if target == self.codex else json_text
             backup, = target.parent.glob(target.name + '.bak-*')
-            self.assertEqual(backup.read_text(), original)
+            self.assertEqual(backup.read_text(encoding='utf-8'), original)
             self.assert_mode(backup, 0o600)
             self.assert_mode(target, 0o600)
-            content = target.read_text()
+            content = target.read_text(encoding='utf-8')
             if target == self.codex:
                 self.assertTrue(content.startswith(toml_text))
                 servers = tomllib.loads(content)['mcp_servers']
@@ -230,13 +231,13 @@ class SetupTest(unittest.TestCase):
             self.assertTrue(path.is_file())
             self.assertEqual(list(path.parent.glob(path.name + '.bak-*')), [])
         self.assertFalse(self.agy.parent.exists())
-        registration = json.loads(self.claude.read_text())['mcpServers']['opena2a']
+        registration = json.loads(self.claude.read_text(encoding='utf-8'))['mcpServers']['opena2a']
         self.assertEqual(registration, {'command': sys.executable, 'args': ['-m', 'opena2a', 'mcp', '--serve']})
 
     def test_register_mcp_updates_inline_toml_server_and_preserves_settings(self):
         self.write(self.codex, 'mcp_servers = {openA2A = {command = "other"}, opena2a = {command = "old", enabled = true}}\n')
         apply_setup(**self.options, register_mcp=True)
-        servers = tomllib.loads(self.codex.read_text())['mcp_servers']
+        servers = tomllib.loads(self.codex.read_text(encoding='utf-8'))['mcp_servers']
         self.assertEqual(servers['openA2A'], {'command': 'other'})
         self.assertEqual(servers['opena2a'], {'command': self.executable, 'args': ['mcp', '--serve'],
                                              'enabled': True})
@@ -249,8 +250,8 @@ class SetupTest(unittest.TestCase):
             apply_setup(**self.options, register_mcp=True)
         self.assertEqual(raised.exception.code, 'mcp_config_invalid')
         self.assertNotIn(invalid, str(raised.exception))
-        self.assertEqual(self.codex.read_text(), invalid)
-        self.assertEqual(self.claude.read_text(), '{}')
+        self.assertEqual(self.codex.read_text(encoding='utf-8'), invalid)
+        self.assertEqual(self.claude.read_text(encoding='utf-8'), '{}')
         self.assertFalse(self.config.exists())
 
     def test_register_mcp_refuses_duplicate_json_keys(self):
@@ -259,20 +260,20 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(SetupError) as raised:
             apply_setup(**self.options, register_mcp=True)
         self.assertEqual(raised.exception.code, 'mcp_config_invalid')
-        self.assertEqual(self.claude.read_text(), invalid)
+        self.assertEqual(self.claude.read_text(encoding='utf-8'), invalid)
         self.assertFalse(self.config.exists())
 
     def test_linux_service_generates_both_units_without_dbus(self):
         systemd = self.home / '.config' / 'systemd' / 'user'
         systemd.mkdir(parents=True)
         result = apply_setup(**self.options, install_service=True, platform='linux')
-        daemon = (systemd / 'opena2a.service').read_text()
-        web = (systemd / 'opena2a-web.service').read_text()
-        executable = self.executable.replace('%', '%%')
-        self.assertIn('ExecStart=:env -- "' + executable + '" "daemon"', daemon)
+        daemon = (systemd / 'opena2a.service').read_text(encoding='utf-8')
+        web = (systemd / 'opena2a-web.service').read_text(encoding='utf-8')
+        executable = json.dumps(self.executable.replace('%', '%%'), ensure_ascii=False)
+        self.assertIn(f'ExecStart=:env -- {executable} "daemon"', daemon)
         self.assertIn(executable, web)
         self.assertIn('daemon', daemon)
-        self.assertIn(str(self.config / 'ao-directory.json'), web)
+        self.assertIn(json.dumps(str(self.config / 'ao-directory.json'), ensure_ascii=False), web)
         self.assertIn('--no-open', web)
         self.assertIn('systemctl --user enable --now opena2a.service opena2a-web.service',
                       result['service']['next_steps'])

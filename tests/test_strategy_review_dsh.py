@@ -31,11 +31,12 @@ class DshTests(unittest.TestCase):
         self.env = self.enterContext(patch.dict(os.environ, {
             'UNRELATED_TEST_VAR': 'fixture', 'OPENA2A_CONFIG_DIR': str(self.config), 'HOME': str(self.home),
         }))
+        self.enterContext(patch('pathlib.Path.home', return_value=self.home))
         self.env.pop('DEEPSEEK_API_KEY', None)
         self.secrets = self.config / 'secrets.env'
         self.dsh_credentials = self.home / '.dsh' / '.credentials.yaml'
         self.dsh_credentials.parent.mkdir(parents=True)
-        self.dsh_credentials.write_text('refs:\n  DEEPSEEK_API_KEY: fixture-dsh\n')
+        self.dsh_credentials.write_text('refs:\n  DEEPSEEK_API_KEY: fixture-dsh\n', encoding='utf-8')
         self.dsh_credentials.chmod(0o600)
         self.turns = []
         self.runner_failure = None
@@ -47,7 +48,8 @@ class DshTests(unittest.TestCase):
         turn = Path(env['DSH_HOME'])
         self.assertEqual(env['HOME'], str(turn))
         self.assertEqual(env['DSH_TELEMETRY_MODE'], 'OFF')
-        self.assertEqual(stat.S_IMODE(turn.stat().st_mode), 0o700)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(turn.stat().st_mode), 0o700)
         self.assertNotIn('UNRELATED_TEST_VAR', env)
         self.assertEqual(turn.parent, self.root / 'strategy' / 'review-dsh')
         if argv == ['dsh', '--version']:
@@ -56,27 +58,28 @@ class DshTests(unittest.TestCase):
         self.turns.append((turn, env.copy()))
         self.assertEqual(argv, ['dsh', '--profile', 'headless', '--patch', str(turn / 'patch.yml'),
                                 '--json', 'opena2a-strategy-review'])
-        self.assertEqual(stat.S_IMODE((turn / 'input.json').stat().st_mode), 0o600)
-        self.assertIn('deepseek-v4-pro', (turn / 'patch.yml').read_text())
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE((turn / 'input.json').stat().st_mode), 0o600)
+        self.assertIn('deepseek-v4-pro', (turn / 'patch.yml').read_text(encoding='utf-8'))
         if self.runner_failure != 'no-proof' and (not isinstance(self.runner_failure, CommandError) or self.prove_on_error):
             self.write(turn / 'session.json', {'ready': True, 'session_id': SESSION})
         if isinstance(self.runner_failure, CommandError):
             raise self.runner_failure
         if env.get('OPENA2A_STRATEGY_REVIEW_PROBE') != '1' and self.runner_failure != 'no-result':
-            self.assertEqual(json.loads((turn / 'input.json').read_text()), self.payload)
+            self.assertEqual(json.loads((turn / 'input.json').read_text(encoding='utf-8')), self.payload)
             self.assertEqual(timeout, 45)
             self.write(turn / 'review.json', GOOD)
         return 'unused output'
 
     def write(self, path, value):
-        path.write_text(json.dumps(value))
+        path.write_text(json.dumps(value), encoding='utf-8')
         path.chmod(0o600)
 
     def reviewer(self):
         return DshStrategyReviewer(self.root, 'deepseek-v4-pro', runner=self.runner)
 
     def test_credential_priority_and_per_turn_disposal(self):
-        self.secrets.write_text('export DEEPSEEK_API_KEY="fixture-file" # fixture\n')
+        self.secrets.write_text('export DEEPSEEK_API_KEY="fixture-file" # fixture\n', encoding='utf-8')
         self.secrets.chmod(0o600)
         self.env['DEEPSEEK_API_KEY'] = '  fixture-env  '
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
@@ -84,6 +87,8 @@ class DshTests(unittest.TestCase):
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
         self.secrets.chmod(0o400)
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
+        if os.name == 'nt':
+            self.secrets.chmod(0o600)
         self.secrets.unlink()
         self.assertEqual(self.reviewer().review(PAYLOAD, timeout=45), GOOD)
         self.assertEqual([env['DEEPSEEK_API_KEY'] for _, env in self.turns],
@@ -95,17 +100,19 @@ class DshTests(unittest.TestCase):
     def test_unsafe_secrets_file_is_rejected_without_falling_back(self):
         runner = Mock()
         reviewer = DshStrategyReviewer(self.root, 'deepseek-flash', runner=runner)
-        self.secrets.write_text('DEEPSEEK_API_KEY=fixture-file\n')
-        for mode in (0o644, 0o700):
-            self.secrets.chmod(mode)
-            with self.subTest(mode=mode), self.assertRaisesRegex(ReviewError, 'review_credential_missing') as raised:
-                reviewer.review(PAYLOAD, timeout=45)
-            self.assertFalse(raised.exception.attempted)
+        self.secrets.write_text('DEEPSEEK_API_KEY=fixture-file\n', encoding='utf-8')
+        if os.name == 'posix':
+            for mode in (0o644, 0o700):
+                self.secrets.chmod(mode)
+                with self.subTest(mode=mode), self.assertRaisesRegex(ReviewError, 'review_credential_missing') as raised:
+                    reviewer.review(PAYLOAD, timeout=45)
+                self.assertFalse(raised.exception.attempted)
         target = self.config / 'fixture-target'
         self.secrets.rename(target)
         target.chmod(0o600)
         self.secrets.symlink_to(target)
-        for state in ('linked', 'dangling', 'fifo'):
+        states = ('linked', 'dangling', 'fifo') if os.name == 'posix' else ('linked', 'dangling')
+        for state in states:
             if state == 'dangling':
                 target.unlink()
             elif state == 'fifo':
@@ -166,7 +173,7 @@ class DshTests(unittest.TestCase):
             result = run_review(folder, diff, settings, provider, stop=stop)
             with self.subTest(proof=proof):
                 self.assertEqual((result['status'], result['error_code']), ('skipped', 'review_stopped'))
-                state = json.loads(index.read_text())
+                state = json.loads(index.read_text(encoding='utf-8'))
                 self.assertEqual(state['failures'], {})
                 self.assertEqual(state['in_flight'], {})
                 self.assertEqual(sum(state['daily_calls'].values()), int(proof))
@@ -183,7 +190,7 @@ class DshTests(unittest.TestCase):
         patch_file = Path(__file__).resolve().parents[1] / 'opena2a/data/strategy_review/patch.yml'
         for plugin in ('deepseek-account', 'credentials'):
             with self.subTest(plugin=plugin):
-                self.assertIn(f'- id: {plugin}\n  disabled: true\n', patch_file.read_text())
+                self.assertIn(f'- id: {plugin}\n  disabled: true\n', patch_file.read_text(encoding='utf-8'))
 
     def test_wheel_contract_requires_shared_dsh_module(self):
         from check_package import CheckFailure, REPO_ROOT, _check_playbooks
@@ -200,7 +207,7 @@ class DshTests(unittest.TestCase):
         harness = Path(__file__).resolve().parents[1] / 'opena2a' / 'data' / 'strategy_review' / 'harness.mjs'
         script = '''
 import assert from 'node:assert/strict';
-const {apply} = await import(process.argv[1]);
+const {apply} = await import(process.argv[2]);
 const blocked = ['bash', 'read_file', 'run_code', 'subagent', 'credentials'];
 const registry = new Map(blocked.map(name => [name, {name}]));
 let created, allow, task;
@@ -215,7 +222,7 @@ apply({
   provide(name, value) { assert.equal(name, 'opena2aStrategyReview'); task = value.task; }
 });
 assert.ok(task.includes('diff-content-fixture'));
-const agent = {id: process.argv[2], ctx: {tools: {restrict(policy) { allow = policy.allow; }}}};
+const agent = {id: process.argv[3], ctx: {tools: {restrict(policy) { allow = policy.allow; }}}};
 await created({agent});
 assert.deepEqual(allow, ['submit_strategy_review']);
 const tool = registry.get('submit_strategy_review');
@@ -233,16 +240,17 @@ await assert.rejects(() => tool.execute(result), /opena2a_scope_denied/);
                 env = {'OPENA2A_STRATEGY_REVIEW_TURN': str(self.root)}
                 if probe:
                     env['OPENA2A_STRATEGY_REVIEW_PROBE'] = '1'
-                command = [which('node'), '--input-type=module', '-e', script, harness.as_uri(), SESSION]
-                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+                command = [which('node'), '--input-type=module', '-', harness.as_uri(), SESSION]
+                result = subprocess.run(command, input=script, env=env, capture_output=True, encoding='utf-8', timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 proof = self.root / 'session.json'
-                self.assertEqual(json.loads(proof.read_text()), {'ready': True, 'session_id': SESSION})
+                self.assertEqual(json.loads(proof.read_text(encoding='utf-8')), {'ready': True, 'session_id': SESSION})
                 proof.unlink()
                 output = self.root / 'review.json'
                 if probe:
                     self.assertFalse(output.exists())
                 else:
-                    self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
-                    self.assertEqual(json.loads(output.read_text())['verdict'], 'ok')
+                    if os.name == 'posix':
+                        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+                    self.assertEqual(json.loads(output.read_text(encoding='utf-8'))['verdict'], 'ok')
                     output.unlink()

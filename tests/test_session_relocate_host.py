@@ -9,6 +9,7 @@ import stat
 from struct import pack
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -110,13 +111,14 @@ class FakeRuntime:
             return json.dumps(self.registry)
         if 'observe' in command:
             self.writes.append(('registry', 'observe'))
-            observation = json.loads(Path(command[-1]).read_text())
+            observation = json.loads(Path(command[-1]).read_text(encoding='utf-8'))
             if self.verify_registry:
                 self.registry = dict(self.registry, **observation)
             return json.dumps({'result': 'REGISTERED', 'readBackVerified': True})
         raise AssertionError(command)
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
 class NativeRelocationTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -133,15 +135,15 @@ class NativeRelocationTests(unittest.TestCase):
         project = project_dir(self.config, self.source)
         self.transcript = project / (SID + '.jsonl')
         (project / 'memory').mkdir(parents=True)
-        (project / 'memory' / 'scope.md').write_text('Synthetic memory')
+        (project / 'memory' / 'scope.md').write_text('Synthetic memory', encoding='utf-8')
         self.initial = json.dumps({'sessionId': SID, 'type': 'user'}) + '\n'
-        self.transcript.write_text(self.initial)
+        self.transcript.write_text(self.initial, encoding='utf-8')
         self.retained = [self.config / 'file-history' / SID, self.config / 'session-env' / SID,
                          self.config / 'history.jsonl']
         for path in self.retained[:2]:
             path.mkdir(parents=True)
-            (path / 'marker').write_text('Synthetic retained file')
-        self.retained[2].write_text('Synthetic index')
+            (path / 'marker').write_text('Synthetic retained file', encoding='utf-8')
+        self.retained[2].write_text('Synthetic index', encoding='utf-8')
         self.runtime = FakeRuntime(self)
         self.install_terminal('source', self.source, 100, claude=True)
         source = self.runtime.terminal_rows['term_source']
@@ -149,7 +151,7 @@ class NativeRelocationTests(unittest.TestCase):
                                      brand='claude', role='rootorc', view='current-diagnostic',
                                      binding_diagnostics=self.diagnostics(source))
         bindings = self.root / 'bindings.json'
-        bindings.write_text(json.dumps(dict(schema_version=1, projects=[], runs=[], tasks=[], assignments=[])))
+        bindings.write_text(json.dumps(dict(schema_version=1, projects=[], runs=[], tasks=[], assignments=[])), encoding='utf-8')
         directory = dict(schema_version=1, ao_cli='fixture-ao', current_host_id='fixture-host',
                          sources=[dict(authority_id=IDENTITY[0], profile_id=IDENTITY[1],
                                        db=None, host_map={}, local_only=True)], bindings_file=str(bindings))
@@ -180,7 +182,7 @@ class NativeRelocationTests(unittest.TestCase):
         fields = ['S', str(parent if parent is not None else shell if pid != shell else 0),
                   str(group if group is not None else pid), str(shell), str(shell + 5), str(foreground)]
         fields.extend(['0'] * 13 + [str(pid)])
-        (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+        (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n", encoding='utf-8')
         values = {'HOME': str(self.root), 'PATH': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config),
                   'ORCA_TERMINAL_HANDLE': row['handle'], 'ORCA_PANE_KEY': row['tabId'] + ':' + row['leafId']}
         if plugin:
@@ -194,7 +196,7 @@ class NativeRelocationTests(unittest.TestCase):
                 command.extend(('--plugin-dir', self.plugin))
             (folder / 'cmdline').write_bytes(b'\0'.join(arg.encode() for arg in command) + b'\0')
             (self.config / 'sessions' / f'{pid}.json').write_text(json.dumps(
-                dict(pid=pid, cwd=str(path), sessionId=SID, status='idle')))
+                dict(pid=pid, cwd=str(path), sessionId=SID, status='idle')), encoding='utf-8')
 
     def exit_source(self):
         from shutil import rmtree
@@ -246,7 +248,7 @@ class NativeRelocationTests(unittest.TestCase):
         exe.unlink()
         exe.symlink_to(native.with_name('claude.exe (deleted)') if deleted else native)
         stat = self.proc / '101' / 'stat'
-        stat.write_text(stat.read_text().replace('(claude)', '(claude.exe)'))
+        stat.write_text(stat.read_text(encoding='utf-8').replace('(claude)', '(claude.exe)'), encoding='utf-8')
         return native
 
     def wrapped_claude(self, label, source, shell):
@@ -308,13 +310,13 @@ class NativeRelocationTests(unittest.TestCase):
     def test_registry_identity_reports_unresolved_assignments_for_backup(self):
         _, endpoint = self.host.endpoint(self.runtime, 'term_source')
         bindings = Path(self.host.config.directory['bindings_file'])
-        data = json.loads(bindings.read_text())
+        data = json.loads(bindings.read_text(encoding='utf-8'))
         data['projects'].append({'project_id': 'fixture-project', 'name': 'Fixture'})
         data['assignments'].append(dict(
             agent=dict(authority_id=IDENTITY[0], profile_id=IDENTITY[1], agent_name='absent-agent'),
             project_id='fixture-project', run=None, task_id=None, worktree_path=None, origin_ref='fixture-ref',
         ))
-        bindings.write_text(json.dumps(data))
+        bindings.write_text(json.dumps(data), encoding='utf-8')
         with self.assertRaisesRegex(RelocateError, '^registry_unverified$') as caught:
             self.host.registry_identity(self.runtime, endpoint, run=RUN)
         self.assertEqual(caught.exception.reason, 'unresolved_assignments')
@@ -623,13 +625,13 @@ class NativeRelocationTests(unittest.TestCase):
         self.host.inspect('term_source', 'fixture-target')
 
         session = self.config / 'sessions' / '101.json'
-        idle = json.loads(session.read_text())
+        idle = json.loads(session.read_text(encoding='utf-8'))
         for evidence in ({'status': 'running'}, {'activeTool': 'fixture-tool'}, {'backgroundTasks': ['fixture-task']}):
             with self.subTest(evidence=evidence):
-                session.write_text(json.dumps(dict(idle, **evidence)))
+                session.write_text(json.dumps(dict(idle, **evidence)), encoding='utf-8')
                 with self.assertRaisesRegex(RelocateError, 'session_busy'):
                     self.host.inspect('term_source', 'fixture-target')
-        session.write_text(json.dumps(idle))
+        session.write_text(json.dumps(idle), encoding='utf-8')
         self.runtime.tail = ['❯', 'esc to interrupt']
         with self.assertRaisesRegex(RelocateError, 'session_busy'):
             self.host.inspect('term_source', 'fixture-target')
@@ -769,7 +771,7 @@ class NativeRelocationTests(unittest.TestCase):
     def test_host_dry_run_validates_proc_versions_splits_memory_and_title(self):
         target_memory = project_dir(self.config, self.target) / 'memory'
         target_memory.mkdir(parents=True)
-        (target_memory / 'scope.md').write_text('Synthetic collision')
+        (target_memory / 'scope.md').write_text('Synthetic collision', encoding='utf-8')
         spec = self.host.inspect('term_source', 'fixture-target')
         self.assertEqual(spec['plugin_dir'], self.plugin)
         self.assertEqual(spec['base_argv'], [str(self.executable), '--effort', 'high'])
@@ -804,11 +806,11 @@ class NativeRelocationTests(unittest.TestCase):
             execute(self.store, plan, self.host, pid=101)
         self.assertEqual(self.runtime.writes, [])
         self.assertEqual(execute(self.store, plan, self.host, pid=301), 'waiting_for_resume')
-        self.assertEqual((self.store.root / (plan + '.pre-exit')).read_text(), self.initial)
-        self.assertEqual((self.store.root / (plan + '.post-exit')).read_text(), self.initial * 2)
+        self.assertEqual((self.store.root / (plan + '.pre-exit')).read_text(encoding='utf-8'), self.initial)
+        self.assertEqual((self.store.root / (plan + '.post-exit')).read_text(encoding='utf-8'), self.initial * 2)
         for path in self.retained[:2]:
-            self.assertEqual((path / 'marker').read_text(), 'Synthetic retained file')
-        self.assertEqual(self.retained[2].read_text(), 'Synthetic index')
+            self.assertEqual((path / 'marker').read_text(encoding='utf-8'), 'Synthetic retained file')
+        self.assertEqual(self.retained[2].read_text(encoding='utf-8'), 'Synthetic index')
         with patch('opena2a.ops.session_relocate.Path.cwd', return_value=self.target), patch('os.execve') as launch:
             resume(self.store, plan, self.host, pid=200)
         executable, argv, env = launch.call_args.args
@@ -824,7 +826,7 @@ class NativeRelocationTests(unittest.TestCase):
         self.assertEqual(self.runtime.run_state['coordinator_handle'], row['handle'])
         self.assertEqual(self.runtime.registry['binding_diagnostics'], self.diagnostics(row))
         self.assertEqual(self.runtime.registry['agent_name'], IDENTITY[-1])
-        self.assertEqual(Path(spec['destination']).read_text(), self.initial * 2)
+        self.assertEqual(Path(spec['destination']).read_text(encoding='utf-8'), self.initial * 2)
 
     def test_native_relocation_rebinds_sqlite_without_ao(self):
         directory = self.host.config.directory

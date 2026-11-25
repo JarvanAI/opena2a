@@ -58,6 +58,7 @@ class AgentInitTest(unittest.TestCase):
         return AgentRegistry(self.db, read_only=True).get_agent(self.scope, name)
 
     def test_collect_register_read_back_and_rename(self):
+        self.enterContext(patch('opena2a.registry.collect.sys.platform', 'linux'))
         receipt = self.invoke('example-agent', '--description', '工作说明', '--alias', 'helper',
                               '--alias', 'second', '--environment', 'local')
         record = receipt['record']

@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cli_fixture import python_cli
 from opena2a.__main__ import main
 from opena2a.quota import usage
+from opena2a.runner import run_command
 from opena2a.store import MIGRATIONS, open_db, open_db_readonly
 from opena2a.timeutil import format_utc, utc_now
 
@@ -237,11 +239,17 @@ class QuotaUsageTests(unittest.TestCase):
             f'    print({json.dumps(dict(sessions=[session("empty", "cursor")]))!r})\n'
             'else:\n'
             f'    print({json.dumps(report("empty"))!r})\n'
-            '    raise SystemExit(3)\n'
+            '    raise SystemExit(3)\n', encoding='utf-8'
         )
         executable.chmod(0o700)
+        launcher = python_cli(executable, directory=archive)
         with patch.dict(os.environ, {'PATH': str(archive)}):
-            self.assertEqual(usage.sync_usage(conn), {'status': 'ok', 'sessions': 1})
+            if os.name == 'nt':
+                result = usage.sync_usage(conn, runner=lambda argv, **options:
+                                          run_command([launcher, *argv[1:]], **options))
+            else:
+                result = usage.sync_usage(conn)
+        self.assertEqual(result, {'status': 'ok', 'sessions': 1})
         stored = conn.execute('SELECT model, output_tokens, tokens_per_second FROM usage_sessions').fetchone()
         self.assertEqual(tuple(stored), ('unknown', 0, None))
 

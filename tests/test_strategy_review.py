@@ -37,10 +37,10 @@ class ReviewTests(unittest.TestCase):
         return review.run_review(self.root, diff or self.diff(), self.settings, self.provider, now=now, **options)
 
     def index(self):
-        return json.loads((self.root / 'review-index.json').read_text())
+        return json.loads((self.root / 'review-index.json').read_text(encoding='utf-8'))
 
     def test_validates_every_output_field_and_does_not_persist_raw_invalid_output(self):
-        (self.root.parent / 'private-markers.txt').write_text('private-marker-fixture\n')
+        (self.root.parent / 'private-markers.txt').write_text('private-marker-fixture\n', encoding='utf-8')
         invalid = [
             {**GOOD, 'verdict': []}, {**GOOD, 'extra': True},
             *({**GOOD, 'summary': summary} for summary in ('', 'x' * 161, 'line\nbreak', 'private-marker-fixture')),
@@ -54,7 +54,7 @@ class ReviewTests(unittest.TestCase):
             self.provider.review.return_value = result
             self.assertEqual(self.run_review(refresh=True, ignore_limit=True)['error_code'], 'review_invalid_output')
         self.assertFalse(list((self.root / 'reviews').glob('*.json')))
-        self.assertNotIn('private-marker-fixture', (self.root / 'review-index.json').read_text())
+        self.assertNotIn('private-marker-fixture', (self.root / 'review-index.json').read_text(encoding='utf-8'))
 
     def test_cache_hit_uses_no_quota_and_writes_only_private_json(self):
         self.assertIsNone(review.cached_review(self.root, self.diff(), self.settings))
@@ -66,9 +66,11 @@ class ReviewTests(unittest.TestCase):
         self.provider.review.assert_called_once()
         self.assertEqual(sum(self.index()['daily_calls'].values()), 1)
         for directory in (self.root, self.root / 'reviews'):
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            if os.name == 'posix':
+                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
         for path in [*(self.root / 'reviews').iterdir(), self.root / 'review-index.json', self.root / 'review.lock']:
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            if os.name == 'posix':
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_limits_follow_local_days_and_skip_local_failures(self):
         self.settings = replace(self.settings, max_daily_calls=1)

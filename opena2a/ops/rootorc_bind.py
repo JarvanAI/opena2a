@@ -10,7 +10,7 @@ import stat
 from ..daemon.delivery import atomic_private_text
 from ..daemon.service import private_lock
 from ..directory import apply_bindings, filter_agents, read_directory
-from ..platform_compat import open_nofollow
+from ..platform_compat import is_posix, open_nofollow
 from ..runner import CommandError
 from .operation_plan import PlanError
 
@@ -105,7 +105,7 @@ def bind_membership(host, handle, *, project_id, project_name=None, run_title=No
         view = dict(code='preview', project_id=project_id, run_id=run_id, agent=list(identity), changed=changed)
         if dry_run:
             return view
-        if changed or mode != 0o600:
+        if changed or (is_posix() and mode != 0o600):
             atomic_private_text(path, json.dumps(data, indent=2) + '\n')
         readback = read_directory(config, runner=reader.run, private_binding=True)
         verified = host._registry_agent(reader, endpoint, readback, require_rootorc=True)

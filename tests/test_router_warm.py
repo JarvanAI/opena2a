@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -147,6 +148,7 @@ class WarmTests(unittest.TestCase):
         shell.joinpath('environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_older\0ORCA_PANE_KEY=tab-a:leaf-term_older\0')
         return proc, proc_process(proc, 101, 100, 101, 101, ['agy', '--model', 'fixture-model-high'], start=11)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
     def test_isolated_home_is_verified_on_the_foreground_process(self):
         self.add_worker(brand='antigravity')
         proc, agy = self.agy_process()
@@ -178,7 +180,7 @@ class WarmTests(unittest.TestCase):
 
     def test_generic_antigravity_requires_reported_default_home_away_from_local_linux(self):
         terminal = self.add_worker(brand='antigravity')
-        directory = json.loads(self.directory.read_text())
+        directory = json.loads(self.directory.read_text(encoding='utf-8'))
         for environment, host, platform in (
             ('local', 'remote-fixture', 'linux'), ('local', 'local', 'darwin'),
             ('remote-runtime', 'local', 'linux'),

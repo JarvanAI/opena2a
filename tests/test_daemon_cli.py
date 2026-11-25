@@ -66,7 +66,7 @@ class DaemonCliTests(unittest.TestCase):
         from opena2a.daemon.delivery import HumanChannel
 
         config = self.root / 'summary.toml'
-        config.write_text('human_channel = "auto"\n')
+        config.write_text('human_channel = "auto"\n', encoding='utf-8')
         config.chmod(0o600)
         summary = {'type': 'daily_summary', 'day': '2031-05-01', 'at': NOW,
                    'automatic_completed': 1, 'ongoing_failures': 2, 'human_required': 3}
@@ -88,9 +88,9 @@ class DaemonCliTests(unittest.TestCase):
         codex = self.root / 'synthetic-codex'
         profile = codex / 'accounts' / 'profiles' / 'fixture-codex'
         profile.mkdir(parents=True)
-        (codex / 'accounts' / 'current_profile').write_text('fixture-codex')
-        (profile / 'usage.json').write_text((fixture / 'codex-auth-usage.json').read_text()
-                                          .replace('2026-09-09T10:00:00+08:00', at))
+        (codex / 'accounts' / 'current_profile').write_text('fixture-codex', encoding='utf-8')
+        (profile / 'usage.json').write_text((fixture / 'codex-auth-usage.json').read_text(encoding='utf-8')
+                                          .replace('2026-09-09T10:00:00+08:00', at), encoding='utf-8')
         (codex / 'sessions').mkdir()
         (codex / 'sessions' / 'synthetic.jsonl').write_bytes((fixture / 'codex-session-new.jsonl').read_bytes())
         (self.config / 'accounts.toml').write_text("""
@@ -109,9 +109,9 @@ agy_account = "fixture-agy-a"
 id = "<grok-a>"
 agent = "grok"
 grok_account = "fixture-grok-id"
-""")
+""", encoding='utf-8')
         config = self.root / 'daemon-fixture.toml'
-        config.write_text('human_channel = "file"\n[[recipients]]\nname = "fixture-rootorc"\nmailbox = "run:run-1"\n')
+        config.write_text('human_channel = "file"\n[[recipients]]\nname = "fixture-rootorc"\nmailbox = "run:run-1"\n', encoding='utf-8')
         config.chmod(0o600)
         runtime = SyntheticRuntime()
         runtime.terminals[-1]['lastOutputAt'] = '2026-09-09T12:00:00Z'
@@ -120,7 +120,7 @@ grok_account = "fixture-grok-id"
         def command(argv, *, timeout):
             if argv[1:] == ['account', 'list', '--json']:
                 quota_calls.append('orca')
-                return (fixture / 'orca-account-list.json').read_text()
+                return (fixture / 'orca-account-list.json').read_text(encoding='utf-8')
             if argv[0] == 'grok-switch':
                 self.assertEqual(argv, ['grok-switch', 'list', '--json', '--offline'])
                 quota_calls.append('grok-switch')
@@ -128,7 +128,7 @@ grok_account = "fixture-grok-id"
             if argv[0] == 'agy-auth':
                 self.assertEqual(argv, ['agy-auth', 'usage', '--all', '--json'])
                 quota_calls.append('agy-auth')
-                return (fixture / 'agy-auth-usage.json').read_text()
+                return (fixture / 'agy-auth-usage.json').read_text(encoding='utf-8')
             if argv[0] == '/fixture/orca-ide':
                 return runtime(argv, timeout=timeout)
             self.fail('unexpected external command')
@@ -159,7 +159,7 @@ grok_account = "fixture-grok-id"
     def test_unit_limits_restarts_and_skips_config_errors(self):
         unit = Path(__file__).resolve().parents[1] / 'opena2a/data/systemd/opena2a.service'
         sections = {section.split(']', 1)[0]: section.splitlines()[1:]
-                    for section in unit.read_text().split('[') if section}
+                    for section in unit.read_text(encoding='utf-8').split('[') if section}
         self.assertIn('Restart=on-failure', sections['Service'])
         self.assertIn('RestartSec=60', sections['Service'])
         self.assertIn('RestartPreventExitStatus=2', sections['Service'])
@@ -170,23 +170,25 @@ grok_account = "fixture-grok-id"
         from opena2a.daemon.service import health
         from opena2a.runner import resolve_orca
         unit = Path(__file__).resolve().parents[1] / 'opena2a/data/systemd/opena2a.service'
-        source = unit.read_text()
+        source = unit.read_text(encoding='utf-8')
         for directive in ('Type=simple', 'ExecStart=%h/.local/bin/opena2a daemon', 'Restart=on-failure',
                           'UMask=0077', 'KillMode=control-group'):
             self.assertIn(directive, source)
         for sensitive in ('ORCA_TERMINAL_HANDLE', 'ORCA_CLI_COMMAND', '/home/', 'fixture@example.com'):
             self.assertNotIn(sensitive, source)
         target = self.root / '.config/orca/cli/bin/orca-ide'
+        if os.name == 'nt':
+            target = target.with_suffix('.exe')
         target.parent.mkdir(parents=True)
         target.touch(mode=0o700)
-        with patch.dict(os.environ, {'HOME': str(self.root), 'PATH': ''}, clear=True):
+        with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root), 'PATH': ''}, clear=True):
             self.assertEqual(resolve_orca(), str(target))
         self.data.mkdir()
         (self.data / 'daemon-health.json').write_text(json.dumps({
             'mode': 'continuous', 'last_iteration_at': NOW, 'unexpected': 'fixture@example.com',
             'sources': {'orca': {'at': NOW, 'status': 'fixture@example.com'}},
             'degraded': ['registry_unconfigured', 'fixture@example.com'],
-        }))
+        }), encoding='utf-8')
         status, payload = health(self.data, now='2031-05-01T12:02:59Z')
         self.assertEqual(status, 0)
         self.assertEqual(payload['sources']['orca']['status'], 'unknown')

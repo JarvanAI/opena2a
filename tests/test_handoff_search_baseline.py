@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from cli_fixture import python_cli
 from opena2a.handoff.cli import distill_main, handoff_main, main, search_main, session_main
 from opena2a.handoff.search import agentsview as agentsview_mod
 from opena2a.handoff.search.agentsview import (
@@ -300,13 +301,15 @@ class SearchBaselineTests(unittest.TestCase):
         script.chmod(0o755)
         from opena2a.runner import run_command
 
-        mcp_adapter = AgentsViewAdapter(command=str(script), timeout=5)
-        with patch.object(agentsview_mod, "run_command", run_command):
-            fallback = mcp_adapter.search("BaseSessionAdapter", project=None)
-        assert fallback.engine == "agentsview"
-        assert fallback.results[0].session_id == "grok:abc"
-        assert fallback.results[0].matched_turns == [7]
-        assert "<b>BaseSessionAdapter</b>" in fallback.results[0].snippet
+        mcp_adapter = AgentsViewAdapter(command=python_cli(script, directory=tmp_path), timeout=5)
+        for posix in (True, False) if os.name == "posix" else (False,):
+            with (self.subTest(posix=posix), patch.object(agentsview_mod, "run_command", run_command),
+                  patch.object(agentsview_mod, "is_posix", return_value=posix)):
+                fallback = mcp_adapter.search("BaseSessionAdapter", project=None)
+                assert fallback.engine == "agentsview"
+                assert fallback.results[0].session_id == "grok:abc"
+                assert fallback.results[0].matched_turns == [7]
+                assert "<b>BaseSessionAdapter</b>" in fallback.results[0].snippet
 
 
     def test_service_probe_uses_tcp(self) -> None:
@@ -577,7 +580,7 @@ class SearchBaselineTests(unittest.TestCase):
                         "import sys\n"
                         "if sys.argv[1] == 'mcp':\n"
                         "    sys.stdin.readline()\n"
-                        "sys.stdout.write('x' * (3 * 1024 * 1024))\n")
+                        "sys.stdout.write('x' * (3 * 1024 * 1024))\n", encoding='utf-8')
         tool.chmod(0o700)
         adapter = AgentsViewAdapter(command=str(tool), timeout=3)
         for method in (adapter.search_cli, adapter.search_mcp):

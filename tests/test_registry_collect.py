@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -71,7 +72,7 @@ def proc_process(proc, pid, parent, group, fg, cmd, *, start=10, tty=7, session=
     path = proc / str(pid)
     path.mkdir(exist_ok=True)
     fields = ['S', parent, group, session, tty, fg, *([0] * 13), start]
-    (path / 'stat').write_text(f"{pid} ({cmd[0]}) " + ' '.join(map(str, fields)))
+    (path / 'stat').write_text(f"{pid} ({cmd[0]}) " + ' '.join(map(str, fields)), encoding='utf-8')
     (path / 'cmdline').write_bytes(b'\0'.join(value.encode() for value in cmd) + b'\0')
     return path
 
@@ -130,6 +131,7 @@ class CollectorTest(unittest.TestCase):
             self.collector(changed).collect_terminal('term_old')
 
     def test_antigravity_uses_valid_orca_title_header_when_no_cmdline_model(self):
+        self.enterContext(patch('opena2a.registry.collect.sys.platform', 'linux'))
         terminal = live_terminal(agentIdentity='agy', ptyPid=100, title='[Gemini 4 Neon (High)] Terminal')
         agent = dict(kind='terminal', paneKey='tab-a:leaf-term_old', worktreeId='tree-a', agent='agy')
         cases = [
@@ -153,9 +155,10 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual((data['model'], data['effort']), (None, None))
 
     def test_codex_config_fills_only_missing_cmdline_metadata(self):
+        self.enterContext(patch('opena2a.registry.collect.sys.platform', 'linux'))
         config = self.home / '.codex' / 'config.toml'
         config.parent.mkdir()
-        config.write_text('model = "fixture-config"\nmodel_reasoning_effort = "xhigh"\n')
+        config.write_text('model = "fixture-config"\nmodel_reasoning_effort = "xhigh"\n', encoding='utf-8')
         terminal = live_terminal(ptyPid=100)
         cases = (
             (('codex', None, None), ('fixture-config', 'xhigh', 'config', 'config')),
@@ -181,7 +184,7 @@ class CollectorTest(unittest.TestCase):
     def test_claude_config_fallback_and_invalid_provider_config(self):
         config = self.home / '.claude' / 'settings.json'
         config.parent.mkdir()
-        config.write_text('{"model": "fixture-claude", "effort": "high"}')
+        config.write_text('{"model": "fixture-claude", "effort": "high"}', encoding='utf-8')
         terminal = live_terminal(agentIdentity='claude')
         data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'], include_sources=True)
         self.assertEqual((data['model'], data['effort'], data['collected_sources']['model']),
@@ -194,7 +197,7 @@ class CollectorTest(unittest.TestCase):
                 ('codex', codex_config, ('model = [', 'model = 3\nmodel_reasoning_effort = "unknown"'))):
             for invalid in invalid_values:
                 with self.subTest(brand=brand, invalid=invalid):
-                    path.write_text(invalid)
+                    path.write_text(invalid, encoding='utf-8')
                     terminal = live_terminal(agentIdentity=brand)
                     data = self.collector(Topology([terminal])).collect_terminal(terminal['handle'])
                     self.assertEqual((data['model'], data['effort']), (None, None))
@@ -239,6 +242,7 @@ class CollectorTest(unittest.TestCase):
             with self.subTest(provider=args[0]):
                 self.assertEqual(parse_agent_argv(args), result)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
     def test_process_collection_checks_tty_uid_foreground_and_pid_stability(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
@@ -261,6 +265,7 @@ class CollectorTest(unittest.TestCase):
             (agent / 'stat').unlink()
             self.assertEqual(read_pane_metadata(100, 'codex', proc=proc), (None, None, None))
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
     def test_caller_in_nested_pty_uses_outer_orca_session(self):
         terminal = live_terminal()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
@@ -274,6 +279,7 @@ class CollectorTest(unittest.TestCase):
             proc_process(proc, 201, 200, 200, 200, ['python'], start=13, session=200, tty=8)
             self.assertEqual(_caller_pane_pid(terminal, proc=proc), 100)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
     def test_absent_orca_pid_uses_unique_same_uid_session_markers(self):
         terminal = live_terminal()
         topology = Topology([terminal])
@@ -315,6 +321,7 @@ class CollectorTest(unittest.TestCase):
                 read.assert_not_called()
 
     def test_local_pane_pid_must_match_both_orca_observations(self):
+        self.enterContext(patch('opena2a.registry.collect.sys.platform', 'linux'))
         terminal = live_terminal(ptyPid=1234)
         for listed_pid, calls in ((1234, 1), (5678, 0)):
             with self.subTest(listed_pid=listed_pid), patch('opena2a.registry.collect.read_pane_metadata',
@@ -325,6 +332,7 @@ class CollectorTest(unittest.TestCase):
                 self.assertEqual(data['model'], 'fixture-model' if calls else None)
 
     def test_pane_change_during_proc_read_rejects_collection(self):
+        self.enterContext(patch('opena2a.registry.collect.sys.platform', 'linux'))
         row = live_terminal(ptyPid=120)
         topology = Topology([row])
 

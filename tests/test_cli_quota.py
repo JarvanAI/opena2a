@@ -38,7 +38,7 @@ class CliQuotaTests(unittest.TestCase):
         )
 
     def write_accounts(self, content):
-        (self.config / 'accounts.toml').write_text(content)
+        (self.config / 'accounts.toml').write_text(content, encoding='utf-8')
 
     def invoke(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -130,7 +130,7 @@ class CliQuotaTests(unittest.TestCase):
         self.assertTrue(all(row['at'] < format_utc(now) for source, row in sources.items() if source != 'agy-auth'))
 
     def test_switch_completion_refreshes_only_the_agents_sources_and_throttles(self):
-        self.write_accounts((self.config / 'accounts.toml').read_text()
+        self.write_accounts((self.config / 'accounts.toml').read_text(encoding='utf-8')
                             + '\n[[account]]\nid = "<grok>"\nagent = "grok"\ngrok_account = "fixture-grok"\n')
         for agent, account, sources in (
             ('codex', '<codex>', {'orca', 'codex-auth', 'codex-log'}),
@@ -198,7 +198,7 @@ class CliQuotaTests(unittest.TestCase):
         self.assertIn('accounts_missing: copy opena2a/data/accounts.example.toml', err)
 
     def test_show_json_only_placeholders(self):
-        text = (FIXTURES / 'agy-auth-usage.json').read_text().replace('fixture-agy-a', 'realalias')
+        text = (FIXTURES / 'agy-auth-usage.json').read_text(encoding='utf-8').replace('fixture-agy-a', 'realalias')
 
         def runner(argv, *, timeout):
             if argv[0] == 'agy-auth':
@@ -213,7 +213,7 @@ class CliQuotaTests(unittest.TestCase):
             self.assertNotIn(private, out + err)
 
     def test_refresh_exit_codes(self):
-        sample = (FIXTURES / 'grok-switch-list.json').read_text()
+        sample = (FIXTURES / 'grok-switch-list.json').read_text(encoding='utf-8')
         with patch('opena2a.cli_quota.run_command', return_value=sample):
             code, out, _ = self.invoke('refresh', '--source', 'grok-switch')
         self.assertEqual(code, 0)
@@ -232,7 +232,7 @@ class CliQuotaTests(unittest.TestCase):
                       ' '.join(out.getvalue().split()))
 
     def test_cache_table_footer(self):
-        sample = (FIXTURES / 'agentsview-daily.json').read_text()
+        sample = (FIXTURES / 'agentsview-daily.json').read_text(encoding='utf-8')
         with patch('opena2a.cli_quota.run_command', return_value=sample):
             code, out, err = self.invoke('cache')
         self.assertEqual((code, err), (0, ''))

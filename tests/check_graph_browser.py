@@ -122,7 +122,7 @@ def main():
         status = subprocess.run(['remote-browser', 'status'], capture_output=True, text=True, timeout=120)
         if status.returncode or not json.loads(status.stdout).get('ok'):
             raise RuntimeError('未验收：Windows browser bridge unavailable: ' + status.stdout + status.stderr)
-        fixture = json.loads((ROOT / 'tests/fixtures/graph_snapshot.json').read_text())
+        fixture = json.loads((ROOT / 'tests/fixtures/graph_snapshot.json').read_text(encoding='utf-8'))
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT / 'opena2a/web'))
         for port in (29005, 29006, 29007):
             try:
@@ -137,7 +137,7 @@ def main():
         opened = True
         script = SCRIPT.replace('const results = [];', 'const fixture = ' + json.dumps(fixture) + ';\nconst url = ' + json.dumps(f'http://127.0.0.1:{server.server_port}/') + ';\nconst results = [];', 1)
         output = browser('run-code', script)
-        (EVIDENCE / 'browser-output.txt').write_text(output)
+        (EVIDENCE / 'browser-output.txt').write_text(output, encoding='utf-8')
         # Playwright CLI prints its returned JSON between result and code sections.
         start = output.find('### Result')
         end = output.find('### Ran Playwright code', start)
@@ -156,7 +156,7 @@ def main():
         print(str(error))
         return 1
     finally:
-        (EVIDENCE / 'browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        (EVIDENCE / 'browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         if opened:
             try:
                 subprocess.run(['remote-browser', '--session', session, 'close'], capture_output=True, text=True, timeout=120)

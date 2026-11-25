@@ -206,21 +206,23 @@ class DeliveryTests(unittest.TestCase):
         calls = []
         channel = HumanChannel(self.root / 'private', env={'DISPLAY': ':77'},
                                runner=lambda argv, **kwargs: calls.append(argv))
-        self.assertEqual(channel.notify(self.event, START), 'recorded')
+        with patch('opena2a.daemon.delivery.is_linux', return_value=True):
+            self.assertEqual(channel.notify(self.event, START), 'recorded')
         self.assertEqual(calls, [['notify-send', 'OpenA2A runtime alert', self.event.id]])
-        self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(channel.path.parent.stat().st_mode), 0o700)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(channel.path.parent.stat().st_mode), 0o700)
 
     def test_feishu_channel_signs_and_never_logs_url(self):
         from opena2a.daemon.delivery import HumanChannel, OrcaTransport, advance_delivery
         from opena2a.daemon.service import load_daemon_config
 
         config = self.root / 'daemon.toml'
-        config.write_text('human_channel = "feishu"\ntransport = "webhook"\n')
+        config.write_text('human_channel = "feishu"\ntransport = "webhook"\n', encoding='utf-8')
         config.chmod(0o600)
         url = 'https://bot.invalid/fixture-webhook'
         secret = 'fixture-signing-value'
-        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\nFEISHU_SECRET={secret}\n')
+        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\nFEISHU_SECRET={secret}\n', encoding='utf-8')
         event = replace(self.event, severity='human', account='<fixture-codex>')
         snapshot = RuntimeSnapshot('active', True, SCOPE, ())
         with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),
@@ -264,7 +266,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn('\n派活记录合规率 75.0% (3/4)', json.loads(partner.request.call_args.args[2])['content']['text'])
         for private in (url, secret):
             self.assertTrue(private not in '\n'.join(self.conn.iterdump()))
-            self.assertTrue(private not in channel.path.read_text())
+            self.assertTrue(private not in channel.path.read_text(encoding='utf-8'))
 
     def test_feishu_failure_falls_back_to_file(self):
         from opena2a.daemon.delivery import HumanChannel, OrcaTransport, advance_delivery
@@ -272,7 +274,7 @@ class DeliveryTests(unittest.TestCase):
 
         url = 'https://bot.invalid/fixture-fallback'
         secret = 'fixture-fallback-value'
-        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\nFEISHU_SECRET={secret}\n')
+        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\nFEISHU_SECRET={secret}\n', encoding='utf-8')
         event = replace(self.event, severity='human')
         snapshot = RuntimeSnapshot('active', True, SCOPE, ())
         with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),
@@ -285,15 +287,16 @@ class DeliveryTests(unittest.TestCase):
             advance_delivery(self.conn, event, (), now=AFTER_15, transport=transport, notify_only=True)
             self.assertEqual(https.call_count, 1)
         self.assertTrue(len(captured.records) == 1 and captured.records[0].getMessage() == 'human_channel_feishu_failed')
-        record = json.loads(channel.path.read_text())
+        record = json.loads(channel.path.read_text(encoding='utf-8'))
         self.assertEqual(record['event_id'], event.id)
         self.assertEqual(self.ack(record['receipt_id'], AFTER_15).status, 'acknowledged')
-        self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
         for private in (url, secret):
             self.assertTrue(private not in '\n'.join((*captured.output, *self.conn.iterdump())))
-            self.assertTrue(private not in channel.path.read_text())
+            self.assertTrue(private not in channel.path.read_text(encoding='utf-8'))
 
-        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\n')
+        (self.root / 'secrets.env').write_text(f'FEISHU_WEBHOOK_URL={url}\n', encoding='utf-8')
         with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),
               patch('http.client.HTTPSConnection') as https,
               self.assertLogs(level='WARNING')):
@@ -313,7 +316,7 @@ class DeliveryTests(unittest.TestCase):
 
         recipient, message_id, token = (prefix + uuid4().hex for prefix in ('ou_', 'om_', 'fixture-token-'))
         secrets = self.root / 'secrets.env'
-        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n')
+        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n', encoding='utf-8')
         secrets.chmod(0o600)
         event = replace(self.event, severity='human')
         snapshot = RuntimeSnapshot('active', True, SCOPE, ())
@@ -357,7 +360,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(_daily_summary(self.conn, channel, AFTER_15), 'recorded')
             self.assertEqual(popen.call_count, 2)
         self.assertEqual(channel.latest_summary()['type'], 'daily_summary')
-        public = '\n'.join((output.getvalue(), errors.getvalue(), channel.path.read_text(), *self.conn.iterdump()))
+        public = '\n'.join((output.getvalue(), errors.getvalue(), channel.path.read_text(encoding='utf-8'), *self.conn.iterdump()))
         for private in (recipient, token, message_id, ' '.join(argv), ' '.join(summary_argv)):
             self.assertTrue(private not in public, 'send details leaked')
 
@@ -367,7 +370,7 @@ class DeliveryTests(unittest.TestCase):
 
         recipient, message_id, token = (prefix + uuid4().hex for prefix in ('ou_', 'om_', 'fixture-token-'))
         secrets = self.root / 'secrets.env'
-        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n')
+        secrets.write_text(f'FEISHU_USER_OPEN_ID={recipient}\n', encoding='utf-8')
         secrets.chmod(0o600)
         error_text = f'{recipient} {token} {message_id}'
         responses = (
@@ -405,9 +408,10 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 0)
         warnings = [record.getMessage() for record in captured.records]
         self.assertTrue(warnings == ['human_channel_feishu_failed'] * (len(responses) + 1), 'unexpected warning')
-        fallback = channel.path.read_text()
+        fallback = channel.path.read_text(encoding='utf-8')
         self.assertEqual(len(fallback.splitlines()), len(responses) + 1)
-        self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(channel.path.stat().st_mode), 0o600)
         public = '\n'.join((output.getvalue(), errors.getvalue(), fallback, *captured.output))
         for private in (recipient, token, message_id, '--user-id'):
             self.assertTrue(private not in public, 'send details leaked')
@@ -418,7 +422,7 @@ class DeliveryTests(unittest.TestCase):
             channel = HumanChannel(self.root / 'private', mode='file', env={'WAYLAND_DISPLAY': 'fixture'},
                                    runner=lambda *args, **kwargs: self.fail('desktop call'))
             self.assertEqual(channel.notify(self.event, now), 'recorded')
-        rows = channel.path.read_text().splitlines()
+        rows = channel.path.read_text(encoding='utf-8').splitlines()
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0]), {'event_id': self.event.id, 'code': 'confirmation_wait',
                                                'at': START, 'scope': 'session'})
@@ -429,18 +433,20 @@ class DeliveryTests(unittest.TestCase):
         from opena2a.daemon.delivery import HumanChannel
         channel = HumanChannel(self.root, mode='file')
         self.assertEqual(channel.notify(self.event, START), 'recorded')
-        combined = channel.path.read_text() + 'null\n{"partial"'
-        channel.path.write_text(combined)
+        combined = channel.path.read_text(encoding='utf-8') + 'null\n{"partial"'
+        channel.path.write_text(combined, encoding='utf-8')
         next_event = replace(self.event, id='evt_' + 'b' * 32)
         original = channel.path.stat()
-        self.assertEqual(stat.S_IMODE(original.st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(original.st_mode), 0o600)
         self.assertEqual(channel.notify(next_event, AFTER_15), 'recorded')
         self.assertEqual(channel.notify(next_event, AFTER_30), 'recorded')
         updated = channel.path.stat()
         self.assertEqual(updated.st_ino, original.st_ino)
-        self.assertEqual(stat.S_IMODE(updated.st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(updated.st_mode), 0o600)
         prefix = combined + '\n'
-        content = channel.path.read_text()
+        content = channel.path.read_text(encoding='utf-8')
         self.assertTrue(content.startswith(prefix))
         self.assertEqual(json.loads(content[len(prefix):]),
                          {'event_id': next_event.id, 'code': 'confirmation_wait',

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -27,6 +28,7 @@ def composer_screen(pane, *body, prefix=(), suffix=('? [fixture]',), **updates):
             'tailRows': [{'wrapped': False, 'trailingSpaces': 0} for _ in lines], **updates}
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
 class AgySwitchTests(unittest.TestCase):
     def test_public_command_is_available_and_invalid_values_are_redacted(self):
         out, err = io.StringIO(), io.StringIO()
@@ -116,7 +118,7 @@ class AgySwitchTests(unittest.TestCase):
             self.assertNotIn('fixture-requester', json.dumps(receipt))
             path = local.root / (plan.id + '.json')
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(record['approval']['terminal'], 'fixture-requester')
             self.assertEqual(record['approval']['asked_at'], asked_at)
             self.assertEqual(plan.request('exit', pid=10, tab='tab-1')['code'], 'operator_required')
@@ -173,7 +175,7 @@ class AgySwitchTests(unittest.TestCase):
             home = Path(directory)
             host = LocalHost(home=home, proc=home / 'proc', account_path=home / 'accounts.toml')
             host.account_path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n'
-                                         'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n')
+                                         'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n', encoding='utf-8')
             row = dict(terminal('default', 'antigravity'), tabId='tab-1', leafId='leaf-1')
             shell = Process(100, 50, 100, 100, 15, 102, 80, 'shell')
             default = Process(101, 100, 101, 100, 15, 102, 81, 'agy')
@@ -1037,7 +1039,7 @@ class AgySwitchTests(unittest.TestCase):
             script.write_text("const fs = require('fs');\n"
                               "if (fs.readFileSync('/proc/self/cmdline').includes('fixture private draft')) "
                               "process.exit(2);\n"
-                              "process.stdout.write(process.argv[process.argv.indexOf('--text') + 1]);\n")
+                              "process.stdout.write(process.argv[process.argv.indexOf('--text') + 1]);\n", encoding='utf-8')
             completed = run([node, '--import', PRELOAD, str(script), 'terminal', 'send',
                              '--terminal', 'fixture-tab', '--text', '@stdin', '--environment', 'local', '--json'],
                             text=True, input=payload, capture_output=True, check=True)
@@ -1085,7 +1087,7 @@ class AgySwitchTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': directory}):
             home = Path(directory)
             host = LocalHost(home=home, proc=home / 'proc', account_path=home / 'accounts.toml')
-            host.account_path.write_text('')
+            host.account_path.write_text('', encoding='utf-8')
             process = Process(101, 50, 101, 101, 0, -1, 81, 'agy')
             reader = SimpleNamespace(runtime_id='fixture-runtime',
                                      query=Mock(return_value={'truncated': False, 'agents': []}))
@@ -1256,10 +1258,10 @@ class AgySwitchTests(unittest.TestCase):
             home = Path(root)
             config = home / 'accounts.toml'
             config.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n'
-                              'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n')
+                              'agy_account = "fixture-free"\nagyw_profile = "fixture-free"\n', encoding='utf-8')
             path = home / '.agyw/homes/fixture-free/.gemini/antigravity-cli/antigravity-oauth-token'
             path.parent.mkdir(parents=True)
-            path.write_text('fixture only')
+            path.write_text('fixture only', encoding='utf-8')
             path.chmod(0o600)
             before = {'fixture-free-id': {'id': 'fixture-free-id', 'alias': 'fixture-free'}}
             calls = []
@@ -1627,7 +1629,7 @@ class AgySwitchTests(unittest.TestCase):
                   '[[account]]\nid = "<agy-ultra>"\nagent = "antigravity"\nagyw_profile = "fixture-other"\n')
         with TemporaryDirectory() as root:
             path = Path(root) / 'accounts.toml'
-            path.write_text(source)
+            path.write_text(source, encoding='utf-8')
             routing = AgyRouting(path, now=lambda: datetime(2030, 1, 1, tzinfo=timezone.utc))
             revision = sha256(path.read_bytes()).hexdigest()
             changes = routing.preview('<agy-free>', date(2030, 1, 3), revision)
@@ -1638,9 +1640,9 @@ class AgySwitchTests(unittest.TestCase):
             self.assertFalse(old.is_paused(date(2030, 1, 3)))
             self.assertEqual(old.agyw_profile, 'fixture-old')
             self.assertEqual(other.paused_until, date(2030, 1, 3))
-            self.assertIn('  # original pause', path.read_text())
+            self.assertIn('  # original pause', path.read_text(encoding='utf-8'))
             routing.apply(changes, post_revision, rollback=True)
-            self.assertEqual(path.read_text(), source)
+            self.assertEqual(path.read_text(encoding='utf-8'), source)
 
     def test_route_edit_refuses_concurrent_config_change(self):
         from opena2a.ops.agy_switch import SwitchError
@@ -1649,14 +1651,14 @@ class AgySwitchTests(unittest.TestCase):
 
         with TemporaryDirectory() as root:
             path = Path(root) / 'accounts.toml'
-            path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n')
+            path.write_text('[[account]]\nid = "<agy-free>"\nagent = "antigravity"\n', encoding='utf-8')
             routing = AgyRouting(path)
             revision = sha256(path.read_bytes()).hexdigest()
             changes = routing.preview('<agy-free>', date(2090, 1, 2), revision)
-            path.write_text(path.read_text() + '# concurrent\n')
+            path.write_text(path.read_text(encoding='utf-8') + '# concurrent\n', encoding='utf-8')
             with self.assertRaisesRegex(SwitchError, '^inventory_changed$'):
                 routing.apply(changes, revision)
-            self.assertTrue(path.read_text().endswith('# concurrent\n'))
+            self.assertTrue(path.read_text(encoding='utf-8').endswith('# concurrent\n'))
 
     def test_observation_requires_a_full_hour_without_sampling_gaps(self):
         from opena2a.ops.agy_switch_watch import CredentialWatch

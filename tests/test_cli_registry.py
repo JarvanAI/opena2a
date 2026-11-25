@@ -65,9 +65,9 @@ class RegistryCliTest(unittest.TestCase):
 
     def test_prune_applies_with_configured_environment_and_pinned_runtime(self):
         source = {'authority_id': 'local', 'profile_id': 'test', 'db': str(self.db)}
-        (self.config / 'ao-directory.json').write_text(json.dumps({'schema_version': 2, 'sources': [source]}))
+        (self.config / 'ao-directory.json').write_text(json.dumps({'schema_version': 2, 'sources': [source]}), encoding='utf-8')
         (self.config / 'daemon.toml').write_text(
-            'orca_environment = "fixture-environment"\nruntime_id = "wrong-runtime"\n')
+            'orca_environment = "fixture-environment"\nruntime_id = "wrong-runtime"\n', encoding='utf-8')
         status, _ = self.invoke('observe', '--input', '-', stdin=json.dumps(self.obs))
         self.assertEqual(status, 0)
         topology = Topology(listed=[])
@@ -133,12 +133,12 @@ class RegistryCliTest(unittest.TestCase):
     def test_scope_inference_direct_single_source_and_ambiguous_error(self):
         path = self.config / 'ao-directory.json'
         source = {'authority_id': 'local', 'profile_id': 'test', 'db': str(self.db)}
-        path.write_text(json.dumps({'schema_version': 2, 'sources': [source]}))
+        path.write_text(json.dumps({'schema_version': 2, 'sources': [source]}), encoding='utf-8')
         status, output = self.invoke('observe', '--input', '-', stdin=json.dumps(self.obs))
         self.assertEqual(status, 0)
         self.assertTrue(self.db.is_file())
 
-        path.write_text(json.dumps({'schema_version': 2, 'sources': [source, dict(source, profile_id='other')]}))
+        path.write_text(json.dumps({'schema_version': 2, 'sources': [source, dict(source, profile_id='other')]}), encoding='utf-8')
         status, output = self.invoke('list', '--authority', 'local', '--json')
         self.assertNotEqual(status, 0)
         self.assertEqual(json.loads(output)['error'], 'scope_required')
@@ -150,8 +150,8 @@ class RegistryCliTest(unittest.TestCase):
         old = self.root / 'version-one.sqlite'
         make_v1(old)
         directory.write_text(json.dumps({'schema_version': 1, 'sources': [
-            {'authority_id': 'local', 'profile_id': 'test', 'db': str(old)}]}))
-        (self.config / 'daemon.toml').write_text('registry_config = "source.json"\n')
+            {'authority_id': 'local', 'profile_id': 'test', 'db': str(old)}]}), encoding='utf-8')
+        (self.config / 'daemon.toml').write_text('registry_config = "source.json"\n', encoding='utf-8')
         status, output = self.invoke('observe', '--input', '-', stdin=json.dumps(self.obs))
         self.assertEqual(status, 0)
         self.assertEqual(Path(json.loads(output)['database']), default_database_path(AuthorityScope('local', 'test')))

@@ -3,6 +3,7 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 import unittest
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ class HandoffCliTests(unittest.TestCase):
                 {'type': 'tool_use', 'name': 'fixture', 'input': {'hidden': 'synthetic internal'}}]}},
             {'type': 'assistant', 'uuid': 'fixture-answer', 'message': {'content': 'Synthetic public result'}},
         ]
-        self.log.write_text(''.join(json.dumps(item) + '\n' for item in records))
+        self.log.write_text(''.join(json.dumps(item) + '\n' for item in records), encoding='utf-8')
 
     def invoke(self, entry, *args):
         out, err = StringIO(), StringIO()
@@ -71,7 +72,8 @@ class HandoffCliTests(unittest.TestCase):
         self.assertEqual(found.total_hits, 1)
         self.assertEqual(found.engine, 'embedded_fts5')
         index = self.root / 'data' / 'handoff' / 'index.sqlite'
-        self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual(index.stat().st_mode & 0o777, 0o600)
         explicit = self.root / 'explicit.sqlite'
         search_sessions('Synthetic checkpoint', paths=[self.log], db_path=explicit, engine='embedded')
         self.assertTrue(explicit.exists())
@@ -82,12 +84,12 @@ class HandoffCliTests(unittest.TestCase):
             {'type': 'reasoning', 'text': 'private reasoning'},
             {'type': 'tool_result', 'content': 'private output'},
             {'type': 'text', 'text': 'public reply'},
-        ]}]))
+        ]}]), encoding='utf-8')
         codex = self.root / 'rollout-fixture.jsonl'
         rows = [{'type': 'response_item', 'payload': {'type': 'message', 'role': role,
                  'content': [{'type': 'output_text', 'text': message}]}}
                 for role, message in [('system', 'private system'), ('assistant', 'public reply')]]
-        codex.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        codex.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
         for provider, path in [('cursor', cursor), ('codex', codex)]:
             code, out, err = self.invoke(main, 'handoff', 'continue', '--from', provider, '--file', str(path))
             self.assertEqual((code, err), (0, ''))
@@ -96,14 +98,14 @@ class HandoffCliTests(unittest.TestCase):
 
     def test_continue_reports_corruption_and_recovers_cursor_prompt_history(self):
         malformed = self.root / 'corrupted.jsonl'
-        malformed.write_text('{invalid\n')
+        malformed.write_text('{invalid\n', encoding='utf-8')
         cursor = self.root / 'store.db'
-        cursor.write_text('invalid sqlite')
+        cursor.write_text('invalid sqlite', encoding='utf-8')
         for provider, path in [('claude', malformed), ('cursor', cursor)]:
             code, out, err = self.invoke(main, 'handoff', 'continue', '--from', provider, '--file', str(path))
             self.assertEqual((code, out), (2, ''))
             self.assertIn('corrupted_', err)
-        (self.root / 'prompt_history.json').write_text(json.dumps(['Synthetic prompt']))
+        (self.root / 'prompt_history.json').write_text(json.dumps(['Synthetic prompt']), encoding='utf-8')
         self.assertIn('Synthetic prompt', self.invoke(main, 'handoff', 'continue',
                       '--from', 'cursor', '--file', str(cursor))[1])
 
@@ -126,7 +128,7 @@ class HandoffCliTests(unittest.TestCase):
 
         missing = self.root / 'missing'
         invalid = self.root / 'invalid.sqlite'
-        invalid.write_text('not a sqlite database')
+        invalid.write_text('not a sqlite database', encoding='utf-8')
         link = self.root / 'link.sqlite'
         link.symlink_to(invalid)
         for path in (missing, invalid, link):
@@ -150,8 +152,9 @@ class HandoffCliTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 destination = self.root / flag[2:] / 'output'
                 self.assertEqual(self.invoke(entry, *base, flag, str(destination))[0], 0)
-                self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-                self.assertEqual(destination.parent.stat().st_mode & 0o777, 0o700)
+                if os.name == 'posix':
+                    self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(destination.parent.stat().st_mode & 0o777, 0o700)
                 code, out, err = self.invoke(entry, *base, flag, str(destination.parent))
                 self.assertEqual((code, out), (2, ''))
                 self.assertEqual(err, 'Error: output_write_failed\n')
@@ -164,7 +167,8 @@ class HandoffCliTests(unittest.TestCase):
         parent.chmod(0o755)
         args = ['Synthetic checkpoint', '--path', str(self.log), '--engine', 'embedded']
         self.assertEqual(self.invoke(cli.search_main, *args)[0], 0)
-        self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
+        if os.name == 'posix':
+            self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
         parent.rename(parent.with_name('existing'))
         parent.symlink_to(parent.with_name('existing'), target_is_directory=True)
         self.assertEqual(self.invoke(cli.search_main, *args)[0], 2)

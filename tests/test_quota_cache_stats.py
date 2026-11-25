@@ -18,13 +18,13 @@ class CacheStatsTests(unittest.TestCase):
         self.assertIsNone(hit_rate(0, 0, 0))
 
     def test_parse_ignores_projects_and_machines(self):
-        rows = parse_daily(json.loads(FIXTURE.read_text()))
+        rows = parse_daily(json.loads(FIXTURE.read_text(encoding='utf-8')))
         self.assertEqual(len(rows), 3)
         self.assertNotIn('secret-project', repr(rows))
         self.assertNotIn('secret-machine', repr(rows))
 
     def test_upsert_same_day_replaces(self):
-        sample = FIXTURE.read_text()
+        sample = FIXTURE.read_text(encoding='utf-8')
         calls = []
         now = '2026-09-10T12:00:00Z'
         since = datetime.fromisoformat(now).astimezone().date() - timedelta(days=1)
@@ -48,7 +48,7 @@ class CacheStatsTests(unittest.TestCase):
         ))
 
     def test_summarize_sorted_by_input(self):
-        summary = summarize(parse_daily(json.loads(FIXTURE.read_text())))
+        summary = summarize(parse_daily(json.loads(FIXTURE.read_text(encoding='utf-8'))))
         self.assertEqual([row['model'] for row in summary], ['fixture-alpha', 'fixture-beta'])
         self.assertEqual(summary[0], {
             'model': 'fixture-alpha', 'input_tokens': 14, 'cache_read_tokens': 130,

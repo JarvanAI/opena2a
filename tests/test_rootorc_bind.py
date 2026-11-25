@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -86,21 +87,23 @@ class RootorcBindTests(unittest.TestCase):
         return status, json.loads(output.getvalue())
 
     def read(self):
-        return json.loads(self.bindings.read_text())
+        return json.loads(self.bindings.read_text(encoding='utf-8'))
 
     def test_preview_then_bind_creates_private_file_and_registry_membership(self):
         fields = dict(project_id='fixture-project', run_id=RUN, agent=IDENTITY, changed=True)
         self.assertEqual(self.invoke('--dry-run'), (0, dict(code='preview', **fields)))
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(self.invoke(), (0, dict(code='bound', unresolved_assignments=0, **fields)))
-        self.assertEqual(self.bindings.stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual(self.bindings.stat().st_mode & 0o777, 0o600)
         data = self.read()
         self.assertEqual(data['projects'], [{'project_id': 'fixture-project', 'name': 'fixture-project'}])
         self.assertEqual(data['runs'][0]['title'], 'Synthetic objective')
         self.assertEqual(data['runs'][0]['origin_ref'], f'orca:run:{RUN}')
         self.assertEqual(self.host.registry_identity(self.reader, self.endpoint, run=RUN), IDENTITY)
         before = self.bindings.stat().st_ino
-        self.assertFalse(self.invoke()[1]['changed'])
+        with patch('opena2a.ops.rootorc_bind.atomic_private_text', side_effect=AssertionError('unexpected rewrite')):
+            self.assertFalse(self.invoke()[1]['changed'])
         self.assertEqual(self.bindings.stat().st_ino, before)
         self.assertEqual(self.read(), data)
 
@@ -182,7 +185,7 @@ class RootorcBindTests(unittest.TestCase):
                                                  agent_name='absent-agent'),
                                       project_id='other', run=old_run, task_id='other-task',
                                       worktree_path=None, origin_ref='fixture-ref')])
-        self.bindings.write_text(json.dumps(data))
+        self.bindings.write_text(json.dumps(data), encoding='utf-8')
         status, view = self.invoke('--project-name', 'Fixture Project')
         self.assertEqual((status, view['unresolved_assignments']), (0, 1))
         merged = self.read()
@@ -200,15 +203,15 @@ class RootorcBindTests(unittest.TestCase):
     def test_invalid_bindings_and_symlinks_are_never_written(self):
         for content in ('{ invalid', '{"schema_version": 2}'):
             with self.subTest(content=content):
-                self.bindings.write_text(content)
+                self.bindings.write_text(content, encoding='utf-8')
                 self.assertEqual(self.invoke(), (2, {'code': 'bindings_invalid'}))
-                self.assertEqual(self.bindings.read_text(), content)
+                self.assertEqual(self.bindings.read_text(encoding='utf-8'), content)
         original = self.root / 'original.json'
         self.bindings.rename(original)
         self.bindings.symlink_to(original)
         self.assertEqual(self.invoke(), (2, {'code': 'bindings_invalid'}))
         self.assertTrue(self.bindings.is_symlink())
-        self.assertEqual(original.read_text(), '{"schema_version": 2}')
+        self.assertEqual(original.read_text(encoding='utf-8'), '{"schema_version": 2}')
 
     def test_missing_bindings_config_is_rejected(self):
         self.directory['bindings_file'] = None

@@ -39,9 +39,9 @@ class CollectTests(unittest.TestCase):
     def cache(self, account, at):
         path = self.home / 'accounts' / 'profiles' / account.source_key / 'usage.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        sample = (FIXTURES / 'codex-auth-usage.json').read_text()
-        path.write_text(sample.replace('2026-09-09T10:00:00+08:00', at))
-        (self.home / 'accounts' / 'current_profile').write_text(account.source_key)
+        sample = (FIXTURES / 'codex-auth-usage.json').read_text(encoding='utf-8')
+        path.write_text(sample.replace('2026-09-09T10:00:00+08:00', at), encoding='utf-8')
+        (self.home / 'accounts' / 'current_profile').write_text(account.source_key, encoding='utf-8')
 
     def run_command(self, argv, *, timeout):
         self.assertEqual(timeout, 120)
@@ -53,7 +53,7 @@ class CollectTests(unittest.TestCase):
         if argv[0] == 'grok-switch':
             self.assertEqual(argv, ['grok-switch', 'list', '--json', '--offline'])
             return '{"activeAccountId":"fixture-grok-id","quotas":{}}'
-        return (FIXTURES / 'orca-account-list.json').read_text()
+        return (FIXTURES / 'orca-account-list.json').read_text(encoding='utf-8')
 
     def run_collect(self, accounts, sources=None):
         return collect.collect_quota(
@@ -98,7 +98,7 @@ class CollectTests(unittest.TestCase):
 
         current = self.home / 'accounts' / 'current_profile'
         current.parent.mkdir(parents=True)
-        current.write_text(CODEX.source_key)
+        current.write_text(CODEX.source_key, encoding='utf-8')
         result = self.run_collect(accounts, ['codex-auth', 'grok-switch'])
         self.assertEqual(result.statuses['codex-auth'], 'no_data')
         newer_quota = self.observe('codex-auth', NOW, 19, account=CODEX_B)
@@ -150,7 +150,7 @@ class CollectTests(unittest.TestCase):
     def test_grok_offline_collection_uses_only_active_metadata(self):
         def runner(argv, *, timeout):
             self.assertEqual(argv, ['grok-switch', 'list', '--json', '--offline'])
-            return (FIXTURES / 'grok-switch-list.json').read_text()
+            return (FIXTURES / 'grok-switch-list.json').read_text(encoding='utf-8')
 
         result = collect.collect_quota(
             self.conn, accounts=[GROK], runner=runner, now=NOW,

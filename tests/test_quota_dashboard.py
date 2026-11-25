@@ -23,7 +23,7 @@ class QuotaDashboardTests(unittest.TestCase):
         config.mkdir()
         (config / 'accounts.toml').write_text(
             '[[account]]\nid = "<demo-codex>"\nagent = "codex"\ncodex_profile = "demo-local-profile"\n'
-            '[[account]]\nid = "<demo-grok>"\nagent = "grok"\ngrok_account = "demo-local-profile"\n'
+            '[[account]]\nid = "<demo-grok>"\nagent = "grok"\ngrok_account = "demo-local-profile"\n', encoding='utf-8'
         )
         (config / 'account-labels.toml').write_text(
             '[labels]\n"<demo-codex>" = "fixture@example.com"\n"<unconfigured>" = "fixture-hidden"\n',

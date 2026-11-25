@@ -66,7 +66,7 @@ class EventsTests(unittest.TestCase):
         runtime.workers[0].update(terminalState='released', dispatchStatus='failed',
                                   projection={'liveness': {'verdict': 'exited'}})
         marker = 'fixture-private-profile'
-        (self.root / 'private-markers.txt').write_text(marker + '\n')
+        (self.root / 'private-markers.txt').write_text(marker + '\n', encoding='utf-8')
         config = orca.RegistryConfig(None, 'local', 'runtime-test', b'x' * 32, (('root', 'run:run-1'),))
         references = {'dispatch_id': 'dispatch-test', 'task_id': 'task-test',
                       'task_title': runtime.task_title, 'terminal_handle': 'term_worker'}
@@ -85,7 +85,7 @@ class EventsTests(unittest.TestCase):
             local = HumanChannel(self.root, mode='auto', env={'DISPLAY': ':77'},
                                  runner=lambda args, **kwargs: calls.append(args[-1]))
             self.assertEqual(local.notify(event, START), 'recorded')
-            record = local.path.read_text()
+            record = local.path.read_text(encoding='utf-8')
             feishu = HumanChannel(self.root, mode='feishu')
             with patch('opena2a.daemon.delivery._post_feishu', side_effect=lambda body: calls.append(body) or True):
                 self.assertEqual(feishu.notify(event, START, receipt=receipt), 'recorded')
@@ -144,14 +144,14 @@ class EventsTests(unittest.TestCase):
     def bind_resolver(self, runner):
         secret = b'x' * 32
         key_file = self.root / 'daemon-key'
-        key_file.write_text(secret.hex())
+        key_file.write_text(secret.hex(), encoding='utf-8')
         key_file.chmod(0o600)
         config = self.root / 'daemon.toml'
         config.write_text('''runtime_id = "runtime-test"
 [[recipients]]
 name = "fixture-root"
 mailbox = "run:run-1"
-''')
+''', encoding='utf-8')
         config.chmod(0o600)
         self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_owner-1'}))
         self.enterContext(patch('opena2a.daemon.orca.resolve_orca', return_value='/fiction/orca-ide'))
@@ -258,7 +258,7 @@ mailbox = "run:run-1"
                                      notify_only=True)
                     self.assertEqual([call.args[0] for call in mail.call_args_list], [SECOND])
                     if mode == 'file':
-                        records = [json.loads(line) for line in channel.path.read_text().splitlines()]
+                        records = [json.loads(line) for line in channel.path.read_text(encoding='utf-8').splitlines()]
                         self.assertEqual([row.get('stage', 'alert') for row in records], ['alert', 'resolution'])
                     else:
                         self.assertEqual(len(messages), 2)

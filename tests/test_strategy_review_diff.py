@@ -30,7 +30,7 @@ class DiffTests(unittest.TestCase):
 
     def test_v1_settings_and_strict_optional_table(self):
         path = self.config / 'rsi.toml'
-        path.write_text('version = 1\n')
+        path.write_text('version = 1\n', encoding='utf-8')
         path.chmod(0o600)
         settings = load_settings().llm_review
         self.assertEqual((settings.enabled, settings.provider, settings.model), (False, 'dsh', 'deepseek-flash'))
@@ -43,17 +43,18 @@ class DiffTests(unittest.TestCase):
                       'notify_on = ["needs_human", "suspect_regression"]',
                       'notify_on = ["suspect_regression", "suspect_regression"]'):
             with self.subTest(field=field), self.assertRaisesRegex(RouteRulesError, 'strategy_rsi_invalid'):
-                path.write_text('version = 1\n[llm_review]\n' + field)
+                path.write_text('version = 1\n[llm_review]\n' + field, encoding='utf-8')
                 load_settings()
-        path.write_text('version = 1\nllm_review = false\n')
+        path.write_text('version = 1\nllm_review = false\n', encoding='utf-8')
         with self.assertRaisesRegex(RouteRulesError, 'strategy_rsi_invalid'):
             load_settings()
-        path.write_text('version = 1\n[llm_review]\nenabled = true\nnotify_on = []\n')
+        path.write_text('version = 1\n[llm_review]\nenabled = true\nnotify_on = []\n', encoding='utf-8')
         self.assertTrue(load_settings().llm_review.enabled)
         self.assertEqual(load_settings().llm_review.notify_on, ())
-        path.chmod(0o644)
-        with self.assertRaisesRegex(RouteRulesError, 'strategy_config_permissions'):
-            load_settings()
+        if os.name == 'posix':
+            path.chmod(0o644)
+            with self.assertRaisesRegex(RouteRulesError, 'strategy_config_permissions'):
+                load_settings()
 
     def test_comment_only_and_first_snapshot(self):
         original = snapshot([route('design')], rules_digest='old')
@@ -117,7 +118,7 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(payload['truncated'], {'omitted_groups': 9 - kept, 'omitted_items': 63 - 6 * kept})
 
     def test_privacy_guard_rejects_markers_and_sensitive_patterns(self):
-        (self.config / 'private-markers.txt').write_text('# fixture\nprivate-marker-fixture\n')
+        (self.config / 'private-markers.txt').write_text('# fixture\nprivate-marker-fixture\n', encoding='utf-8')
         for value in ('fixture' + '@example.com', 'sk-' + 'z' * 24, 'aa_' + 'z' * 32,
                       'ghp_' + 'z' * 36, '/' + 'home/fixture', '/' + 'Users/fixture',
                       'C:' + chr(92) + 'fixture', 'PRIVATE-MARKER-FIXTURE', '<fixture-account>'):

@@ -11,12 +11,11 @@ import time
 import unittest
 from unittest.mock import patch
 
+from cli_fixture import python_cli
 from opena2a.directory import read_directory
 from opena2a.__main__ import main
 from opena2a.server import create_server
-from test_directory import PUBLIC_AGENT_KEYS, PUBLIC_METADATA, native_directory, seed_native
-
-CLI = str(Path(__file__).parent / 'fixtures' / 'fake_ao.py')
+from test_directory import CLI, PUBLIC_AGENT_KEYS, PUBLIC_METADATA, native_directory, seed_native
 
 
 class ServerTests(unittest.TestCase):
@@ -36,7 +35,8 @@ class ServerTests(unittest.TestCase):
             (self.web / name).write_text(content, encoding='utf-8')
         self.db = self.root / 'db.json'
         self.write_db({'view': 'current-diagnostic', 'agents': [self.agent()]})
-        self.config = {'schema_version': 1, 'ao_cli': CLI, 'current_host_id': 'machine', 'sources': [
+        self.config = {'schema_version': 1, 'ao_cli': python_cli(CLI, directory=self.root),
+                       'current_host_id': 'machine', 'sources': [
             {'authority_id': 'auth', 'profile_id': 'profile', 'db': str(self.db), 'host_map': {'here': 'machine'}, 'local_only': False}], 'bindings_file': None}
 
     def agent(self):

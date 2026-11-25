@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from opena2a.ops.agy_switch_host import LocalHost
 from test_daemon_orca import SyntheticRuntime
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
 class CallerIdentityTests(unittest.TestCase):
     def setUp(self):
         self.proc = Path(self.enterContext(TemporaryDirectory()))
@@ -31,7 +33,7 @@ class CallerIdentityTests(unittest.TestCase):
         folder = self.proc / str(pid)
         folder.mkdir(exist_ok=True)
         fields = ['S', str(parent), str(pid), str(session), str(tty), str(pid), *(['0'] * 13), str(start or pid)]
-        (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+        (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n", encoding='utf-8')
         selected = self.row if row is True else row
         env = '' if selected is None else (
             f"ORCA_TERMINAL_HANDLE={selected['handle']}\0{pane_var}={selected['tabId']}:{selected['leafId']}\0")
