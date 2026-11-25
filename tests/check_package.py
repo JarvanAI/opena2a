@@ -550,7 +550,8 @@ def check_package():
             _run([str(executable), '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'handoff', command, '--help'], cwd=temp, env=env, timeout=15)
             _run([str(entrypoint), 'session', command, '--help'], cwd=temp, env=env, timeout=15)
-        for command in (('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
+        for command in (('setup',), ('bundle', 'export'), ('bundle', 'import'),
+                        ('session', 'inspect'), ('session', 'read'), ('session', 'relocate'),
                         ('agent', 'init'), ('agent', 'send'), ('agent', 'check'), ('agent', 'reply'),
                         ('registry', 'rebind'), ('registry', 'remove'), ('registry', 'prune'),
                         ('rootorc', 'backup'), ('rootorc', 'takeover'),
