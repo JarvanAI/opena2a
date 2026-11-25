@@ -52,4 +52,5 @@ opena2a = [
   "data/strategy_review/patch.yml",
   "data/strategy_review/harness.mjs",
   "data/systemd/*.service",
+  "data/launchd/*.plist",
 ]
