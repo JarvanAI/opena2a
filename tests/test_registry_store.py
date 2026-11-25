@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import sqlite3
 import stat
 import tempfile
@@ -76,8 +77,9 @@ class RegistryStoreTest(unittest.TestCase):
 
     def test_private_delete_journal_and_schema(self):
         store = registry.AgentRegistry(self.db)
-        self.assertEqual(stat.S_IMODE(self.db.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(self.db.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(self.db.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(self.db.stat().st_mode), 0o600)
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
             self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
@@ -197,7 +199,6 @@ class RegistryStoreTest(unittest.TestCase):
 
     def test_new_target_publication_does_not_clobber_concurrent_creation(self):
         from unittest.mock import patch
-        import os
 
         source = self.root / 'version-one.sqlite'
         make_v1(source)

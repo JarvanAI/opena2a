@@ -13,8 +13,10 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
+from cli_fixture import python_cli
+from test_directory import CLI
+
 REPO = Path(__file__).resolve().parents[1]
-CLI = str(REPO / 'tests' / 'fixtures' / 'fake_ao.py')
 
 
 class DemoPreviewTests(unittest.TestCase):
@@ -202,7 +204,8 @@ class DemoPreviewTests(unittest.TestCase):
             'role': None, 'description': None, 'task_ref': None, 'task_title': None,
             'last_observed_at': '2026-09-30T00:00:00Z',
             'binding_diagnostics': {'worktreePath': '/work/worker', 'executionHostId': 'here'}}]}}), encoding='utf-8')
-        config = {'schema_version': 1, 'ao_cli': CLI, 'current_host_id': 'machine', 'sources': [
+        config = {'schema_version': 1, 'ao_cli': python_cli(CLI, directory=self.root),
+                  'current_host_id': 'machine', 'sources': [
             {'authority_id': 'auth', 'profile_id': 'profile', 'db': str(db), 'host_map': {'here': 'machine'}, 'local_only': False}],
             'bindings_file': None}
         from opena2a.directory import read_directory
@@ -223,8 +226,15 @@ class DemoPreviewTests(unittest.TestCase):
         root.mkdir()
         (root / 'config.json').write_text('{', encoding='utf-8')
         marker = root / 'ao-was-launched'
-        (root / 'ao').write_text(f'#!/bin/sh\necho launched > "{marker}"\nexit 99\n', encoding='utf-8')
-        os.chmod(root / 'ao', 0o755)
+        if os.name == 'nt':
+            script = root / 'ao.py'
+            script.write_text(f'from pathlib import Path\nPath({str(marker)!r}).touch()\nraise SystemExit(99)\n',
+                              encoding='utf-8')
+            python_cli(script, directory=root)
+        else:
+            script = root / 'ao'
+            script.write_text(f'#!/bin/sh\necho launched > "{marker}"\nexit 99\n', encoding='utf-8')
+            script.chmod(0o755)
         env = os.environ.copy()
         env['PYTHONPATH'] = str(REPO)
         env['PATH'] = f'{root}{os.pathsep}/usr/bin{os.pathsep}/bin'

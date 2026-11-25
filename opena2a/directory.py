@@ -1,12 +1,15 @@
 """Read configured AO scopes and explicit execution associations."""
 
+from contextlib import nullcontext
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import selectors
 import subprocess
 import time
 from datetime import datetime, timezone
+
+from .platform_compat import is_posix
 
 SOURCE_TIMEOUT = 10
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -34,7 +37,10 @@ def _absolute(value):
 
 
 def _worktree_absolute(value):
-    return value is None or (_text(value) and (os.path.isabs(value) or PureWindowsPath(value).is_absolute()))
+    return value is None or (
+        _text(value) and (os.path.isabs(value) or PurePosixPath(value).is_absolute()
+                          or PureWindowsPath(value).is_absolute())
+    )
 
 
 def _keys(value, expected):
@@ -87,12 +93,13 @@ def _now():
 
 
 def _read_source(config, source, *, runner=None, private_binding=False):
+    from .runner import CommandError, ThreadedPipeReader
+
     argv = [config['ao_cli'], 'agent-registry', '--authority', source['authority_id'], '--profile', source['profile_id']]
     if source['db'] is not None:
         argv.extend(('--db', source['db']))
     argv.append('list')
     if runner is not None:
-        from .runner import CommandError
         try:
             data = json.loads(runner(argv, timeout=5))
         except CommandError as error:
@@ -106,17 +113,23 @@ def _read_source(config, source, *, runner=None, private_binding=False):
         return None, 'source_unavailable'
     output = bytearray()
     deadline = time.monotonic() + SOURCE_TIMEOUT
+    pipe = None
     try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
+        with selectors.DefaultSelector() if is_posix() else nullcontext() as selector:
+            if selector is None:
+                pipe = ThreadedPipeReader(process.stdout)
+            else:
+                selector.register(process.stdout, selectors.EVENT_READ)
             while True:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None, 'source_timeout'
-                events = selector.select(left)
-                if not events:
-                    return None, 'source_timeout'
-                chunk = os.read(process.stdout.fileno(), min(65536, MAX_SOURCE_BYTES + 1 - len(output)))
+                if pipe is None:
+                    if not selector.select(left):
+                        return None, 'source_timeout'
+                    chunk = os.read(process.stdout.fileno(), min(65536, MAX_SOURCE_BYTES + 1 - len(output)))
+                else:
+                    chunk = pipe.read(left)
                 if not chunk:
                     break
                 output.extend(chunk)
@@ -132,11 +145,18 @@ def _read_source(config, source, *, runner=None, private_binding=False):
         except (ValueError, UnicodeError, RecursionError):
             return None, 'source_invalid'
         return _project_source(data, source, config['current_host_id'], native=False, private_binding=private_binding)
+    except TimeoutError:
+        return None, 'source_timeout'
+    except OSError:
+        return None, 'source_unavailable'
     finally:
+        if pipe is not None:
+            pipe.close()
         if process.poll() is None:
             process.kill()
             process.wait()
-        process.stdout.close()
+        if pipe is None:
+            process.stdout.close()
 
 
 def native_registry_location(source):

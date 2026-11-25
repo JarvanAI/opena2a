@@ -153,7 +153,7 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
             uv = work / 'uv'
-            uv.write_text('#!/bin/sh\n[ "$*" = "tool dir --bin" ] || exit 2\nprintf "%s\\n" "$TEST_BIN"\n')
+            uv.write_text('#!/bin/sh\n[ "$*" = "tool dir --bin" ] || exit 2\nprintf "%s\\n" "$TEST_BIN"\n', encoding='utf-8')
             uv.chmod(0o755)
             wheel = work / 'release files' / 'opena2a-1.0-py3-none-any.whl'
             wheel.parent.mkdir()

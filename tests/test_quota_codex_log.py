@@ -40,6 +40,6 @@ class CodexLogTests(unittest.TestCase):
         self.assertIsNone(latest_codex_log_limits(self.sessions, NOW))
 
     def test_codex_log_bad_lines_skipped(self):
-        self.newest.write_text('not json\n[]\n{"type":"event_msg","payload":9}\n')
+        self.newest.write_text('not json\n[]\n{"type":"event_msg","payload":9}\n', encoding='utf-8')
         result = latest_codex_log_limits(self.sessions, NOW)
         self.assertEqual(result.windows, [('5h', 53.0, None)])

@@ -106,7 +106,8 @@ class StrategyLifecycleTests(unittest.TestCase):
                 'stage': 'A', 'streak': count, 'eligible_for_stage_b': count == 10,
             })
         path = self.folder / 'approval-streaks.json'
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         record_approval_event(self.folder, rule_id=RULE, outcome='overridden')
         self.assertEqual(approval_streaks(self.folder)[RULE], {
             'stage': 'A', 'streak': 0, 'eligible_for_stage_b': False,

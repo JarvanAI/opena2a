@@ -121,7 +121,7 @@ summary = "Fixture private policy"
             self.assertIn('核对策略', body)
             for private in ('Fixture', 'fixture', 'claude', '<', '%', '2030', '12:00'):
                 self.assertNotIn(private, body)
-        stored = json.loads(self.snapshots()[-1].read_text())
+        stored = json.loads(self.snapshots()[-1].read_text(encoding='utf-8'))
         self.assertFalse(stored['preview'])
 
     def enable_reviews(self, extra=''):
@@ -129,7 +129,7 @@ summary = "Fixture private policy"
 
     def pending_notice(self):
         path = self.root / 'strategy' / 'rsi-watch.json'
-        return json.loads(path.read_text()).get('pending_notice')
+        return json.loads(path.read_text(encoding='utf-8')).get('pending_notice')
 
     def test_first_violation_defers_and_then_merges_only_fixed_review_details(self):
         self.assert_first_violation_merges(45, '2030-01-01T12:01:01Z')
@@ -321,13 +321,13 @@ summary = "Fixture private policy"
             (expectations, 'Fixture private policy', 'Fixture updated policy'),
         ):
             with self.subTest(path=path.name):
-                body = path.read_text()
+                body = path.read_text(encoding='utf-8')
                 self.assertIn(old, body)
-                path.write_text(body.replace(old, new))
+                path.write_text(body.replace(old, new), encoding='utf-8')
                 schedule.reset_mock()
                 self.assertEqual(self.watch(schedule_review=schedule), ())
                 schedule.assert_called_once()
-                path.write_text(body)
+                path.write_text(body, encoding='utf-8')
 
         self.accounts('fixture-unreviewed')
         schedule.reset_mock()
@@ -347,7 +347,7 @@ summary = "Fixture private policy"
         )):
             future = Future()
             self.write_config('strategy-expectations.toml', f'# Fixture {index}\n' +
-                              (self.config / 'strategy-expectations.toml').read_text())
+                              (self.config / 'strategy-expectations.toml').read_text(encoding='utf-8'))
             with patch('opena2a.daemon.strategy.build_diff') as build:
                 build.return_value.has_substantive_changes = True
                 build.return_value.cache_key.return_value = 'f' * 64
@@ -365,7 +365,7 @@ summary = "Fixture private policy"
         self.watch()
         self.sender.assert_called_once()
         expectations = self.config / 'strategy-expectations.toml'
-        self.write_config(expectations.name, '# Fixture comment\n' + expectations.read_text())
+        self.write_config(expectations.name, '# Fixture comment\n' + expectations.read_text(encoding='utf-8'))
         future, jobs = Future(), {}
         self.watch('2030-01-01T12:00:50Z', schedule_review=lambda *args: future, review_jobs=jobs)
         future.set_result({'status': 'ok', 'result': {'verdict': 'suspect_regression', 'findings': []}})

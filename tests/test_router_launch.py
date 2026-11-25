@@ -9,6 +9,7 @@ import shlex
 import stat
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,7 @@ class LaunchTests(unittest.TestCase):
         execute.assert_called_once()
         return err.getvalue()
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_copies_display_settings_before_exec(self):
         agyw_home = self.home / 'fixture-launch-home'
         target, shared, _ = self._status_settings(agyw_home=agyw_home)
@@ -105,6 +107,7 @@ class LaunchTests(unittest.TestCase):
         with patch.dict(os.environ, {'HOME': str(agyw_home)}):
             self.assertEqual(self._launch_with_settings(before_exec=check_settings), '')
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_creates_private_settings_when_absent(self):
         target, shared, _ = self._status_settings()
         self.assertEqual(self._launch_with_settings(), '')
@@ -112,6 +115,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text(encoding='utf-8')), shared)
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_keeps_existing_display_settings(self):
         target, shared, _ = self._status_settings()
         target.write_text('{"statusLine": null}', encoding='utf-8')
@@ -123,6 +127,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(self._launch_with_settings(), '')
         self.assertEqual(target.read_bytes(), original)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_skips_unsafe_source_commands(self):
         target, _, command = self._status_settings()
         original = b'{"trustedWorkspaces": {}}\n'
@@ -133,6 +138,7 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
                 self.assertEqual(target.read_bytes(), original)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_copies_safe_key_when_other_command_is_invalid(self):
         target, shared, command = self._status_settings()
         source = self.home / '.gemini/antigravity-cli/settings.json'
@@ -149,6 +155,7 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
                 self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'statusLine': shared['statusLine']})
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_refuses_symlink_and_nonregular_settings(self):
         target, _, _ = self._status_settings()
         other = self.home / 'fixture-other-settings'

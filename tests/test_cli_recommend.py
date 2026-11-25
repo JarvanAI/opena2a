@@ -69,7 +69,7 @@ class CliRecommendTests(unittest.TestCase):
         self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=Path(temp)))
         (self.config / 'accounts.toml').write_text(CONFIG, encoding='utf-8')
         (self.config / 'labels.toml').write_text(LABELS, encoding='utf-8')
-        (self.config / 'advice.toml').write_text(f'[[advice]]\nid = "A-01"\ntext = "{SECRET}"\n')
+        (self.config / 'advice.toml').write_text(f'[[advice]]\nid = "A-01"\ntext = "{SECRET}"\n', encoding='utf-8')
         unexpected_collect = self.enterContext(patch.object(
             cli_recommend, 'collect_quota', side_effect=AssertionError('use a fixture for quota collection'),
         ))
@@ -137,7 +137,7 @@ class CliRecommendTests(unittest.TestCase):
         self.observation(self.conn, 'weekly', NOW, 92)
         self.observation(self.conn, '5h', NOW, 93)
         heartbeat = Path(os.environ['OPENA2A_DATA_DIR']) / 'daemon-health.json'
-        heartbeat.write_text(json.dumps({'mode': 'continuous', 'last_iteration_at': NOW}))
+        heartbeat.write_text(json.dumps({'mode': 'continuous', 'last_iteration_at': NOW}), encoding='utf-8')
         route = self.read_route()
         self.assertIsNotNone(route['primary'])
         row = self.conn.execute('SELECT kind, account FROM quota_refresh_requests').fetchone()
@@ -410,6 +410,7 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(first, self.report(route, 'finish', '--status', 'completed', '--cached'))
         self.assertEqual(self.report(route, 'finish', '--status', 'failed', '--cached')[0], 2)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_dispatch_records_the_selected_candidate_or_deviation(self):
         self.prepare()
         (self.config / 'accounts.toml').write_text(CONFIG + CONFIG.replace(ACCOUNT, '<alternate>')
@@ -548,6 +549,7 @@ class CliRecommendTests(unittest.TestCase):
         self.assertNotIn('worktree_path', json.dumps(before))
         self.assertEqual(self.invoke('strategy', 'version'), version)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_warm_dispatch_omits_worktree_and_reconciles_primary_and_fallback(self):
         self.prepare()
         (self.config / 'accounts.toml').write_text(CONFIG + CONFIG.replace(ACCOUNT, '<alternate>')
@@ -636,6 +638,7 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(tuple(row), ('ctx_backfill', 'run_fixture', route['route_id'], 'c-1'))
         self.assertEqual(self.conn.execute('SELECT count(*) FROM outcomes').fetchone()[0], 1)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_launch_script_only_emits_receipt_fields(self):
         self.prepare()
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
@@ -701,11 +704,12 @@ class CliRecommendTests(unittest.TestCase):
             "orca orchestration worker-start --terminal '<terminal>' --spec-file '<spec-file>'",
         ])
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_pause_fences_a_previously_recommended_isolated_account(self):
         self.prepare()
         _save_run(self.conn, 'agy-auth', NOW, ParseResult(), 'no_data')
         route = self.read_route()
-        (self.config / 'accounts.toml').write_text(CONFIG + '\npaused_until = "2099-12-31"\n')
+        (self.config / 'accounts.toml').write_text(CONFIG + '\npaused_until = "2099-12-31"\n', encoding='utf-8')
         entry = runpy.run_path(str(LAUNCH_SCRIPT))['main']
         out, err = io.StringIO(), io.StringIO()
         with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),

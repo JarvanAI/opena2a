@@ -17,7 +17,7 @@ NOW = '2026-09-09T12:00:00Z'
 
 
 def fixture(name):
-    return json.loads((FIXTURES / name).read_text())
+    return json.loads((FIXTURES / name).read_text(encoding='utf-8'))
 
 
 class SwitchToolTests(unittest.TestCase):
@@ -48,10 +48,10 @@ class SwitchToolTests(unittest.TestCase):
             home = Path(temp)
             profile = home / 'accounts' / 'profiles' / CODEX.source_key
             profile.mkdir(parents=True)
-            (home / 'accounts' / 'current_profile').write_text(CODEX.source_key + '\n')
+            (home / 'accounts' / 'current_profile').write_text(CODEX.source_key + '\n', encoding='utf-8')
             for name in ('auth.json', 'meta.json'):
-                (profile / name).write_text('fixture')
-            (profile / 'usage.json').write_text('{}')
+                (profile / name).write_text('fixture', encoding='utf-8')
+            (profile / 'usage.json').write_text('{}', encoding='utf-8')
             link_profile = profile.with_name('fixture-symlink')
             link_profile.mkdir()
             (link_profile / 'usage.json').symlink_to(profile / 'auth.json')

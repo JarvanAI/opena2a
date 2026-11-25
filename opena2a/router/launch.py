@@ -147,7 +147,7 @@ def call_orca(argv, *, timeout=120):
         raise LaunchError('launch_orca_unavailable')
     try:
         proc = subprocess.run([executable, *argv[1:]], stdin=None if '-' in argv else subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout, check=False)
+                              capture_output=True, encoding='utf-8', timeout=timeout, check=False)
         reply = json.loads(proc.stdout)
     except subprocess.TimeoutExpired:
         raise LaunchError('launch_outcome_unknown') from None

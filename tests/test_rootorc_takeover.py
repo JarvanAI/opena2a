@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,7 @@ IDENTITY = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
 APPROVED = ('--approved-by', 'human', '--asked-at', NOW)
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
 class TakeoverTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -45,10 +47,10 @@ class TakeoverTests(unittest.TestCase):
         self.source = project / (SID + '.jsonl')
         self.write_dialogue()
         self.accounts = self.root / 'accounts.toml'
-        self.accounts.write_text('[[account]]\nid = "<claude-test>"\nagent = "claude"\ntracked = true\n')
+        self.accounts.write_text('[[account]]\nid = "<claude-test>"\nagent = "claude"\ntracked = true\n', encoding='utf-8')
         profile = self.root / '.codex' / 'accounts'
         profile.mkdir(parents=True)
-        (profile / 'current_profile').write_text('fixture-codex\n')
+        (profile / 'current_profile').write_text('fixture-codex\n', encoding='utf-8')
         self.spec = {'runtime': RUNTIME, 'run': RUN, 'registry': IDENTITY,
                      'handle': 'term_source', 'incarnation': 'inc-source', 'workspace': 'fixture-worktree',
                      'worktree': str(self.worktree), 'session': SID, 'config': str(config), 'account': '<claude-test>'}
@@ -95,7 +97,7 @@ class TakeoverTests(unittest.TestCase):
             tasks=[], assignments=[dict(agent={k: v for k, v in zip(
                 ('authority_id', 'profile_id', 'agent_name'), IDENTITY)},
                 project_id='fixture', run=key, task_id=None, worktree_path=str(self.worktree),
-                origin_ref='fixture') for key in keys])))
+                origin_ref='fixture') for key in keys])), encoding='utf-8')
 
     def write_dialogue(self, anchor=True):
         lines = [('fixture-old', 'Synthetic earlier context')]
@@ -103,7 +105,7 @@ class TakeoverTests(unittest.TestCase):
             lines.append(('fixture-anchor', 'Synthetic checkpoint'))
         lines.append(('fixture-followup', 'Synthetic public continuation after the checkpoint'))
         self.source.write_text(''.join(json.dumps({'sessionId': SID, 'uuid': turn_id, 'type': 'user',
-                                                   'message': {'content': text}}) + '\n' for turn_id, text in lines))
+                                                   'message': {'content': text}}) + '\n' for turn_id, text in lines), encoding='utf-8')
 
     def make_terminal(self, name, agent, shell, title):
         handle = 'term_' + name
@@ -115,7 +117,7 @@ class TakeoverTests(unittest.TestCase):
             folder = self.proc / str(pid)
             folder.mkdir()
             fields = ['S', str(parent), str(pid), str(shell), str(shell + 5), str(shell + 2), *(['0'] * 13), str(pid)]
-            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n", encoding='utf-8')
             env = {'ORCA_TERMINAL_HANDLE': handle, 'ORCA_PANE_KEY': row['tabId'] + ':' + row['leafId']}
             (folder / 'environ').write_bytes(b'\0'.join(f'{key}={value}'.encode() for key, value in env.items()))
             (folder / 'cmdline').write_bytes(f'{name}\0--model\0gpt-6.2-astra\0'.encode())
@@ -162,7 +164,7 @@ class TakeoverTests(unittest.TestCase):
             self.writes.append(('registry', 'observe'))
             if self.registry_fails:
                 raise CommandError('timeout')
-            observed = json.loads(Path(command[-1]).read_text())
+            observed = json.loads(Path(command[-1]).read_text(encoding='utf-8'))
             self.registry = dict(self.registry, **observed)
             return json.dumps({'result': 'REGISTERED', 'readBackVerified': True})
         raise AssertionError(command)
@@ -171,7 +173,7 @@ class TakeoverTests(unittest.TestCase):
         folder = self.root / 'private-handoff'
         folder.mkdir(mode=0o700)
         path = folder / 'envelope.json'
-        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}))
+        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}), encoding='utf-8')
         path.chmod(0o600)
         return path
 
@@ -242,7 +244,7 @@ class TakeoverTests(unittest.TestCase):
 
     def test_prepare_attaches_markdown_once_before_predecessor_dialogue(self):
         path = self.envelope()
-        path.write_text('# Synthetic handoff\n\nContinue the task.')
+        path.write_text('# Synthetic handoff\n\nContinue the task.', encoding='utf-8')
         args = ('takeover', '--plan-id', self.plan, '--prepare', '--handoff-file', str(path))
         code, receipt = self.invoke(202, *args)
         self.assertEqual((code, receipt['code'], receipt['handoff_source'], receipt['handoff_missing']),
@@ -263,7 +265,7 @@ class TakeoverTests(unittest.TestCase):
         path.chmod(0o644)
         self.assertEqual(self.invoke(202, *args, *attachment), (2, {'code': 'handoff_file_unverified'}))
         path.chmod(0o600)
-        content = path.read_text()
+        content = path.read_text(encoding='utf-8')
         for invalid in (b'  \n', b'\xff', b'{"protocol": "A2A-Handoff-v1", "summary": " "}'):
             path.write_bytes(invalid)
             self.assertEqual(self.invoke(202, *args, *attachment), (2, {'code': 'handoff_envelope_invalid'}))
@@ -271,7 +273,7 @@ class TakeoverTests(unittest.TestCase):
         link.symlink_to(path)
         self.assertEqual(self.invoke(202, *args, '--prepare', '--handoff-file', str(link)),
                          (2, {'code': 'handoff_file_unverified'}))
-        path.write_text(content)
+        path.write_text(content, encoding='utf-8')
         receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
         self.assertEqual(receipt['handoff_source'], 'attached_file')
         self.assertEqual(json.loads(self.pages(receipt).split('\n\n', 1)[0]), json.loads(content))
@@ -282,13 +284,13 @@ class TakeoverTests(unittest.TestCase):
             receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
         self.assertTrue(receipt['handoff_missing'])
         self.assertEqual(receipt['coverage'], 'history_unavailable')
-        self.assertEqual(json.loads(self.pages(receipt)), json.loads(path.read_text()))
+        self.assertEqual(json.loads(self.pages(receipt)), json.loads(path.read_text(encoding='utf-8')))
 
     def test_prepare_accepts_plain_text_starting_with_a_brace(self):
         path = self.envelope()
-        path.write_text('{placeholder} is the synthetic argument.')
+        path.write_text('{placeholder} is the synthetic argument.', encoding='utf-8')
         receipt = prepare_takeover(self.store, self.plan, self.host, pid=202, handoff_file=path)
-        self.assertTrue(self.pages(receipt).startswith(path.read_text() + '\n\n'))
+        self.assertTrue(self.pages(receipt).startswith(path.read_text(encoding='utf-8') + '\n\n'))
 
     def test_partial_transfer_journals_both_sides_and_replays_without_rebinding_run(self):
         self.prepared()
@@ -582,14 +584,14 @@ class TakeoverTests(unittest.TestCase):
         path.chmod(0o644)
         self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_file_unverified')
         path.chmod(0o600)
-        path.write_text('{ malformed envelope')
+        path.write_text('{ malformed envelope', encoding='utf-8')
         self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_envelope_invalid')
-        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}))
+        path.write_text(json.dumps({'protocol': 'A2A-Handoff-v1', 'summary': 'Synthetic handoff'}), encoding='utf-8')
         self.assertEqual(self.invoke(102, *args[:-1], 'bad-anchor')[1]['code'], 'handoff_anchor_unverified')
         self.assertEqual(self.invoke(102, *args)[1]['code'], 'handoff_recorded')
         _, ready = self.invoke(202, 'takeover', '--plan-id', self.plan, '--prepare')
         cache = self.store.root / (self.plan + '.dialogue')
-        cache.write_text('synthetic changed digest')
+        cache.write_text('synthetic changed digest', encoding='utf-8')
         code, result = self.invoke(202, 'takeover', '--plan-id', self.plan, '--read', '--digest', ready['digest'])
         self.assertEqual((code, result['code']), (2, 'handoff_digest_changed'))
         self.assertEqual(self.writes, [])
@@ -620,7 +622,7 @@ class TakeoverTests(unittest.TestCase):
             self.assertEqual(targets, ())
             advance_delivery(conn, event, targets, now=NOW, transport=OrcaTransport(snapshot, channel, budget=0),
                              notify_only=True)
-        self.assertIn('rootorc_handoff_missing', channel.path.read_text())
+        self.assertIn('rootorc_handoff_missing', channel.path.read_text(encoding='utf-8'))
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
 
     def test_bad_saved_anchor_and_ambiguous_branch_fall_back_to_dialogue_adapter(self):
@@ -708,7 +710,7 @@ class TakeoverTests(unittest.TestCase):
     def test_nested_agy_caller_requires_the_approved_isolated_home(self):
         self.rows['term_backup']['agentIdentity'] = 'antigravity'
         process = self.proc / '201'
-        (process / 'stat').write_text((process / 'stat').read_text().replace('(codex)', '(agy)'))
+        (process / 'stat').write_text((process / 'stat').read_text(encoding='utf-8').replace('(codex)', '(agy)'), encoding='utf-8')
         (process / 'cmdline').write_bytes(b'agy\0--model\0gemini-4-carbon-high\0')
         with self.store.locked(self.plan) as record:
             record['route'] = {'agent': 'antigravity', 'cli_model': 'gemini-4-carbon-high', 'profile': 'fixture-agy'}
@@ -719,7 +721,7 @@ class TakeoverTests(unittest.TestCase):
             folder = self.proc / str(pid)
             folder.mkdir()
             fields = ['S', str(parent), str(pid), '203', '206', '205', *(['0'] * 13), str(pid)]
-            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n")
+            (folder / 'stat').write_text(f"{pid} ({name}) {' '.join(fields)}\n", encoding='utf-8')
             (folder / 'environ').write_bytes(evidence)
         (process / 'environ').write_bytes(evidence + b'\0HOME=' + str(self.root).encode())
         with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
@@ -732,15 +734,16 @@ class TakeoverTests(unittest.TestCase):
 
     def test_codex_takeover_caller_can_run_without_a_tty(self):
         tool = self.proc / '202' / 'stat'
-        tool.write_text(tool.read_text().replace('201 202 200 205 202', '201 202 202 0 -1'))
+        tool.write_text(tool.read_text(encoding='utf-8').replace('201 202 200 205 202', '201 202 202 0 -1'), encoding='utf-8')
         record = self.store.read(self.plan)
         self.assertEqual(self.host.backup_caller(record, 202).handle, 'term_backup')
         self.assertEqual(self.host.takeover_caller(record, 202).handle, 'term_backup')
-        tool.write_text(tool.read_text().replace('201 202 202 0 -1', '200 202 202 0 -1'))
+        tool.write_text(tool.read_text(encoding='utf-8').replace('201 202 202 0 -1', '200 202 202 0 -1'), encoding='utf-8')
         with self.assertRaisesRegex(PlanError, 'backup_start_unverified'):
             self.host.backup_caller(record, 202)
 
 
+@unittest.skipUnless(os.name == 'posix', 'POSIX passwd lookup')
 class RootorcHomeTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()

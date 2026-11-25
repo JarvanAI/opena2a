@@ -216,7 +216,7 @@ class ServiceTests(unittest.TestCase):
             try:
                 self.assertTrue(entered.wait(2))
                 self.assertTrue(delivered.wait(2))
-                self.assertEqual(json.loads((root / 'daemon-health.json').read_text())['mode'], 'continuous')
+                self.assertEqual(json.loads((root / 'daemon-health.json').read_text(encoding='utf-8'))['mode'], 'continuous')
             finally:
                 stop.set()
                 thread.join(4)
@@ -265,7 +265,7 @@ class ServiceTests(unittest.TestCase):
             run_cycle(self.conn, **options)
             with closing(open_db(self.path)) as restarted:
                 run_cycle(restarted, **options)
-        rows = [json.loads(line) for line in channel.path.read_text().splitlines()]
+        rows = [json.loads(line) for line in channel.path.read_text(encoding='utf-8').splitlines()]
         self.assertEqual(sum(row.get('type') == 'daily_summary' for row in rows), 1)
         summary = next(row for row in rows if row.get('type') == 'daily_summary')
         self.assertEqual(summary['human_required'], 1)
@@ -276,10 +276,10 @@ class ServiceTests(unittest.TestCase):
         from opena2a.daemon.service import DaemonRules, load_daemon_config, serve
 
         config = self.root / 'daemon.toml'
-        config.write_text('human_channel = "feishu"\ntransport = "lark-cli"\n')
+        config.write_text('human_channel = "feishu"\ntransport = "lark-cli"\n', encoding='utf-8')
         config.chmod(0o600)
         secrets = self.root / 'secrets.env'
-        secrets.write_text('FEISHU_USER_OPEN_ID=fixture-recipient\n')
+        secrets.write_text('FEISHU_USER_OPEN_ID=fixture-recipient\n', encoding='utf-8')
         secrets.chmod(0o600)
         with closing(open_db(self.root / 'opena2a.sqlite')) as conn, conn:
             _open(conn, 'reset_card_available', 'local', KEY, 'verified_reset_credit', NOW, severity='human')
@@ -316,7 +316,7 @@ class ServiceTests(unittest.TestCase):
         config = self.root / 'daemon.toml'
         config.touch(mode=0o600)
         for value in ('"invalid"', 'true', '[]'):
-            config.write_text(f'human_channel = "feishu"\ntransport = {value}\n')
+            config.write_text(f'human_channel = "feishu"\ntransport = {value}\n', encoding='utf-8')
             with self.assertRaisesRegex(DaemonError, '^config_invalid$'):
                 load_daemon_config(config)
 
@@ -433,7 +433,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('cycle_failed:invalid_data', states[0])
         self.assertTrue(any('quota_collection_failed' in state for state in states[1:-1]))
         self.assertNotIn('quota_collection_failed', states[-1])
-        self.assertNotIn('fixture@example.com', (self.root / 'daemon-health.json').read_text())
+        self.assertNotIn('fixture@example.com', (self.root / 'daemon-health.json').read_text(encoding='utf-8'))
 
     def test_package_fingerprint_tracks_source_and_data_metadata(self):
         from opena2a.daemon import service
@@ -442,9 +442,9 @@ class ServiceTests(unittest.TestCase):
         (package / 'daemon').mkdir(parents=True)
         (package / 'data').mkdir()
         source = package / 'daemon' / 'module.py'
-        source.write_text('enabled = True')
+        source.write_text('enabled = True', encoding='utf-8')
         data = package / 'data' / 'resource.toml'
-        data.write_text('enabled = true')
+        data.write_text('enabled = true', encoding='utf-8')
         with patch.object(service, '_PACKAGE', package, create=True):
             loaded = service._package_fingerprint()
             (package / 'daemon' / 'ignored.pyc').touch()
@@ -465,7 +465,7 @@ class ServiceTests(unittest.TestCase):
         data = package / 'data' / 'nested'
         data.mkdir(parents=True)
         resource = data / 'resource.toml'
-        resource.write_text('enabled = true')
+        resource.write_text('enabled = true', encoding='utf-8')
         snapshots = []
         transport = Transport()
         snapshot = replace(self.snapshot, recipients=(Recipient(KEY, ('fixture',), 'run:fixture'),))
@@ -475,7 +475,7 @@ class ServiceTests(unittest.TestCase):
 
         class ObserveHeartbeat(Event):
             def wait(stop, timeout=None):
-                state = json.loads((self.root / 'daemon-health.json').read_text())
+                state = json.loads((self.root / 'daemon-health.json').read_text(encoding='utf-8'))
                 snapshots.append(state)
                 if len(snapshots) == 1:
                     mtime = resource.stat().st_mtime_ns + 1_000_000_000
@@ -530,7 +530,7 @@ class ServiceTests(unittest.TestCase):
                 self.assertTrue(entered.wait(3))
                 self.assertFalse(future.done())
             else:
-                heartbeat = json.loads((self.root / 'daemon-health.json').read_text())
+                heartbeat = json.loads((self.root / 'daemon-health.json').read_text(encoding='utf-8'))
                 self.assertEqual(heartbeat['mode'], 'continuous')
                 stop.set()
                 release.set()

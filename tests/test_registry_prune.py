@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import tempfile
+import os
 import unittest
 from unittest.mock import patch
 
@@ -71,7 +72,8 @@ class RegistryPruneTest(unittest.TestCase):
         path = Path(report['backupPath'])
         self.assertEqual(self.backups(), [path])
         self.assertRegex(path.name, r'^agents\.sqlite\.bak-\d{8}T\d{6}Z$')
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         snapshot = AgentRegistry(path, read_only=True)
         self.assertEqual(snapshot.get_agent(self.scope, 'agent-one'), target)
         self.assertTrue(snapshot.resolve_alias(self.scope, 'alias-agent-one').candidates)
@@ -348,7 +350,8 @@ class RegistryPruneTest(unittest.TestCase):
         self.assertTrue(report['doctor']['healthy'])
         self.assertEqual(self.store.list_agents(self.scope), [survivor])
         backup = Path(report['backupPath'])
-        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
         self.assertEqual(AgentRegistry(backup, read_only=True).doctor(self.scope)['agentCount'], 3)
 
     def test_apply_rejects_unhealthy_doctor(self):

@@ -139,7 +139,7 @@ class WakeTests(unittest.TestCase):
                       quota_rules=load_quota_rules(), now=NOW, transport=transport, runner=Mock())
             self.assertEqual({row[0] for row in conn.execute('SELECT code FROM daemon_events')},
                              {'rootorc_backup_ready', 'rootorc_takeover_due'})
-            self.assertIn('rootorc_takeover_due', channel.path.read_text())
+            self.assertIn('rootorc_takeover_due', channel.path.read_text(encoding='utf-8'))
         notify_backup(self.store, self.plan, self.host)
         self.assertEqual(self.store.read(self.plan)['activation_notice'], 'human')
         self.assertEqual(len(self.writes()), 1)

@@ -8,10 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cli_fixture import python_cli
 from opena2a.directory import filter_agents, load_config, read_directory
 from opena2a.registry import AgentObservation, AgentRegistry, AliasObservation, AuthorityScope
 
-CLI = str(Path(__file__).parent / 'fixtures' / 'fake_ao.py')
+CLI = Path(__file__).resolve().parent / 'fixtures' / 'fake_ao.py'
 PUBLIC_METADATA = dict(project='Fixture Project', workspace='Fixture Workspace', branch='feature/sample',
                        model='gpt-6.2-sol', effort='high', binding_state='live')
 PUBLIC_AGENT_KEYS = {'key', 'name', 'brand', 'role', 'description', 'observed_at', 'worktree_path',
@@ -61,7 +62,19 @@ class DirectoryTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.rows = [self.agent('a', host='here', path='/work/a'), self.agent('b', host='away', path='/work/b'), self.agent('c', host=None, path='/work/c')]
         self.db = self.write('db.json', {'data': {'view': 'current-diagnostic', 'agents': self.rows}})
-        self.config = {'schema_version': 1, 'ao_cli': CLI, 'current_host_id': 'machine', 'sources': [self.source(self.db)], 'bindings_file': None}
+        self.config = {'schema_version': 1, 'ao_cli': python_cli(CLI, directory=self.root),
+                       'current_host_id': 'machine', 'sources': [self.source(self.db)], 'bindings_file': None}
+
+    def test_external_source_reads_pipes_without_a_selector_on_windows(self):
+        with (patch('opena2a.directory.is_posix', return_value=False),
+              patch('opena2a.directory.selectors.DefaultSelector', side_effect=AssertionError('pipe selector'))):
+            snapshot = read_directory(self.config)
+            self.assertEqual(snapshot['counts']['local_registered'], 1)
+            with patch('opena2a.directory.MAX_SOURCE_BYTES', 16):
+                self.assertEqual(read_directory(self.config)['sources'][0]['error_code'], 'source_invalid')
+            self.write('db.json', {'mode': 'sleep'})
+            with patch('opena2a.directory.SOURCE_TIMEOUT', 0.05):
+                self.assertEqual(read_directory(self.config)['sources'][0]['error_code'], 'source_timeout')
 
     def write(self, name, value):
         path = self.root / name
@@ -145,7 +158,7 @@ class DirectoryTests(unittest.TestCase):
             self.assertEqual(set(stale['agents'][0]), PUBLIC_AGENT_KEYS)
             self.assertEqual(stale['agents'][0]['model'], PUBLIC_METADATA['model'])
             self.assertFalse(db.exists())
-            db.write_text('invalid database')
+            db.write_text('invalid database', encoding='utf-8')
             self.assertEqual(read_directory(config)['sources'][0]['error_code'], 'source_invalid')
 
     def test_v2_config_rejects_ao_cli_and_backend_keys(self):

@@ -21,7 +21,7 @@ class RouteRulesTests(unittest.TestCase):
         return path
 
     def rules_without_task_models_or_defaults(self):
-        return ''.join(line for line in routing.RULES_PATH.read_text().splitlines(keepends=True)
+        return ''.join(line for line in routing.RULES_PATH.read_text(encoding='utf-8').splitlines(keepends=True)
                        if not line.startswith(('task_models = ', 'task_defaults = ')))
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
@@ -79,7 +79,7 @@ text = "unnumbered record"
 """)
         self.assertEqual(routing.load_advice_ids(advice), {'A-012'})
         self.assertEqual(routing.load_advice_ids(self.root / 'missing.toml'), set())
-        contents = routing.RULES_PATH.read_text().replace(
+        contents = routing.RULES_PATH.read_text(encoding='utf-8').replace(
             '[rules.R-worker-order]', '[rules.R-worker-order]\nadvice_ids = ["A-012"]',
         )
         rules_file = self.write('rules.toml', contents)
@@ -94,7 +94,7 @@ text = "unnumbered record"
             self.assertEqual(caught.exception.code, 'advice_reference')
 
     def test_invalid_rules_return_safe_code(self):
-        contents = routing.RULES_PATH.read_text()
+        contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
             ('version = 9', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
@@ -208,7 +208,7 @@ text = "unnumbered record"
             ('implement', 'antigravity/gemini-4-neon/high', 'combination'),
         ):
             with self.subTest(task=task):
-                path = self.write('preview.toml', routing.RULES_PATH.read_text() +
+                path = self.write('preview.toml', routing.RULES_PATH.read_text(encoding='utf-8') +
                                   f'\n[plans.codex.plus]\ntask_exclude_models = {{ {task} = ["{selector}"] }}\n')
                 with self.assertRaises(routing.RouteRulesError) as caught:
                     routing.load_route_rules(path)

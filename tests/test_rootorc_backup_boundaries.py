@@ -150,7 +150,7 @@ class BackupBoundaries(unittest.TestCase):
                   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n')
         cache = self.root / 'models.json'
         cache.write_text(json.dumps({'models': [{'slug': 'gpt-6.2-astra', 'visibility': 'list',
-                                                'supported_reasoning_levels': ['high', 'xhigh']}]}))
+                                                'supported_reasoning_levels': ['high', 'xhigh']}]}), encoding='utf-8')
         collect(self.conn, agents=['antigravity', 'codex', 'claude'], runner=lambda argv: output, now=NOW,
                 codex_cache_path=cache)
         routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
@@ -523,7 +523,7 @@ class BackupBoundaries(unittest.TestCase):
             record['last_review'] = last_review
             store.save(record)
         (root / 'daemon-health.json').write_text(json.dumps(dict(
-            mode='continuous', last_iteration_at='2020-01-01T00:00:00Z', degraded=['daemon_code_stale'])))
+            mode='continuous', last_iteration_at='2020-01-01T00:00:00Z', degraded=['daemon_code_stale'])), encoding='utf-8')
         secret = _service_secret(root)
         runtime = _key(secret, spec['runtime'], 'runtime')
         terminal = _key(secret, spec['runtime'], 'terminal', spec['handle'], spec['incarnation'])

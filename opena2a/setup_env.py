@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import plistlib
+import posixpath
 import shlex
 import shutil
 import sys
@@ -15,7 +16,7 @@ import tomllib
 
 from ._setup_files import backup_private, directory_template, json_bytes, load_json, write_private
 from .paths import config_dir, data_dir, use_path_home
-from .runner import run_command
+from .runner import is_gnome_orca, run_command
 
 
 _DATA = Path(__file__).parent / 'data'
@@ -64,6 +65,8 @@ def _mcp_paths(home: Path):
 def _executable_path(path, platform):
     if platform == 'win32' and PureWindowsPath(path).is_absolute():
         return os.fspath(path)
+    if platform != 'win32' and posixpath.isabs(path):
+        return posixpath.abspath(path)
     return os.path.abspath(path)
 
 
@@ -80,7 +83,7 @@ def probe_environment(*, which=shutil.which, runner=run_command, home=None, plat
         elif name == 'orca':
             path = which('orca-ide') or which(str(user_home / '.config' / 'orca' / 'cli' / 'bin' / 'orca-ide'))
             path = path or which('orca')
-            if path and platform.startswith('linux') and os.path.realpath(path) in ('/usr/bin/orca', '/bin/orca'):
+            if path and platform.startswith('linux') and is_gnome_orca(path):
                 path = None
         else:
             path = which(name)

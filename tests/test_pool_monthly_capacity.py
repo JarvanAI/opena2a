@@ -167,20 +167,22 @@ class MonthlyCapacityTests(unittest.TestCase):
         (self.config / 'accounts.toml').write_text(
             '[[account]]\nid = "<codex-test>"\nagent = "codex"\nplan = "plus"\n'
             '[[account]]\nid = "<claude-test>"\nagent = "claude"\nplan = "pro"\n',
+            encoding='utf-8',
         )
         expectations = self.config / 'strategy-expectations.toml'
         expectations.write_text(
             'version = 1\n[[expectation]]\nid = "fixture-pro-model"\nkind = "exclude"\nrole = "rootorc"\n'
             'task = "design"\nmodel = "claude/fable"\nplan = "pro"\norigin = "Human 2030-01-01"\n'
             'summary = "Fixture rule"\n',
+            encoding='utf-8',
         )
         expectations.chmod(0o600)
         before = self.snapshot('legacy')
         folder = before.parent
-        legacy = json.loads(before.read_text())
+        legacy = json.loads(before.read_text(encoding='utf-8'))
         legacy.pop('quota_context', None)
         lifecycle = legacy.pop('rule_lifecycle')
-        before.write_text(json.dumps(legacy))
+        before.write_text(json.dumps(legacy), encoding='utf-8')
         self.assertIsNone(strategy_view(folder).get('quota_context'))
         self.assertEqual(self.invoke('strategy', 'confirm', '--snapshot', before.name), (0, before.name + '\n', ''))
         code, out, err = self.invoke('strategy', 'check', '--json')
@@ -198,7 +200,7 @@ class MonthlyCapacityTests(unittest.TestCase):
         self.observation(NOW, 20, account='<claude-test>', agent='claude', reset='2030-03-12T14:00:00Z')
 
         after = self.snapshot('current')
-        current = json.loads(after.read_text())
+        current = json.loads(after.read_text(encoding='utf-8'))
         self.assertIn('quota_context', current)
         context = current['quota_context']
         forecasts = {row['account']: row for row in context['forecasts']}

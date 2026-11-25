@@ -12,7 +12,7 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'quota' / 'orca-account-list.json
 
 class QuotaOrcaTests(unittest.TestCase):
     def setUp(self):
-        self.payload = json.loads(FIXTURE.read_text())
+        self.payload = json.loads(FIXTURE.read_text(encoding='utf-8'))
         self.limits = self.payload['result']['rateLimits']
         self.accounts = [
             Account(f'<{agent}>', agent, None, None, None, True)

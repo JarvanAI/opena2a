@@ -122,7 +122,7 @@ def main():
             raise RuntimeError(raw_status.get('error') or raw_status.get('detail') or status_proc.stderr or status_proc.stdout or 'remote-browser bridge unavailable')
     except Exception as err:
         report['reason'] = f'remote-browser bridge unavailable: {err}'
-        (EVIDENCE / 'demo-browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        (EVIDENCE / 'demo-browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         print(f"未验收 (exit 2)：{report['reason']}")
         return 2
 
@@ -151,7 +151,7 @@ def main():
         url = f'http://127.0.0.1:{server.server_port}/'
         script = SCRIPT.replace('const results = [];', f'const snapshot = {json.dumps(snapshot)};\n  const url = {json.dumps(url)};\n  const results = [];', 1)
         output = browser('run-code', script)
-        (EVIDENCE / 'demo-browser-output.txt').write_text(output)
+        (EVIDENCE / 'demo-browser-output.txt').write_text(output, encoding='utf-8')
 
         start = output.find('### Result')
         end = output.find('### Ran Playwright code', start)
@@ -183,7 +183,7 @@ def main():
         print(f"Browser acceptance failed: {error}")
         return 1
     finally:
-        (EVIDENCE / 'demo-browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        (EVIDENCE / 'demo-browser-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         if opened:
             try:
                 subprocess.run(['remote-browser', '--session', session, 'close'], capture_output=True, text=True, timeout=10)

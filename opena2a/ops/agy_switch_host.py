@@ -85,7 +85,7 @@ class PaneBinding:
 
 
 def read_process(path):
-    lead, _, rest = (path / 'stat').read_text(errors='surrogateescape').rpartition(') ')
+    lead, _, rest = (path / 'stat').read_text(encoding='utf-8', errors='surrogateescape').rpartition(') ')
     pid, _, name = lead.partition(' (')
     fields = rest.split()
     return Process(int(pid), *(int(value) for value in fields[1:6]), int(fields[19]), name)
@@ -172,7 +172,7 @@ def _locked_conversation(process_path, home, pid):
             if not target.is_relative_to(root) or target.suffix != '.lock':
                 continue
             conversation = str(UUID(target.stem))
-            info = (process_path / 'fdinfo' / entry.name).read_text()
+            info = (process_path / 'fdinfo' / entry.name).read_text(encoding='utf-8')
             if re.search(rf'^lock:\s+\d+:\s+(?:FLOCK|POSIX)\s+ADVISORY\s+WRITE\s+{pid}\b', info, re.M):
                 found.add(conversation)
         except (FileNotFoundError, ValueError):

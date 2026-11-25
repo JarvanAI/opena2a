@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 from shutil import which
 import stat
@@ -34,6 +35,7 @@ class A2AOpsTests(unittest.TestCase):
         with closing(open_db(self.database)) as conn:
             return run_event(conn, self.root, event, now=START, harness=runner)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_first_turn_creates_session_and_restart_adopts_it(self):
         calls = []
 
@@ -49,8 +51,9 @@ class A2AOpsTests(unittest.TestCase):
         self.assertNotIn('deliveries', calls[0][0])
         sid = self.root / 'a2aops-session'
         self.assertEqual(stat.S_IMODE(sid.stat().st_mode), 0o600)
-        self.assertEqual(sid.read_text().strip(), SESSION)
+        self.assertEqual(sid.read_text(encoding='utf-8').strip(), SESSION)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_only_one_persistent_turn_runs_at_a_time(self):
         from threading import Event
 
@@ -71,6 +74,7 @@ class A2AOpsTests(unittest.TestCase):
                 release.set()
             self.assertEqual(active.result(), 'resolved')
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_scope_rejects_other_events_files_shell_and_free_text(self):
         from opena2a.ops.a2aops import authorize_intent
 
@@ -90,6 +94,7 @@ class A2AOpsTests(unittest.TestCase):
         status = self.run_agent(first, lambda view, sess, req: (SESSION, ['events', 'resolve', other, '--code', 'verified']))
         self.assertEqual(status, 'a2aops_invalid_intent')
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_crash_or_timeout_retains_known_session_for_next_event(self):
         self.assertEqual(self.run_agent(self.event(), lambda *args: (SESSION, None)), 'a2aops_no_result')
         for cause in ('timeout', 'exit_1', 'session_missing'):
@@ -100,8 +105,9 @@ class A2AOpsTests(unittest.TestCase):
             expected = {'timeout': 'a2aops_timeout', 'exit_1': 'a2aops_failed',
                         'session_missing': 'a2aops_session_unknown'}[cause]
             self.assertEqual(self.run_agent(self.event(), failure), expected)
-        self.assertEqual((self.root / 'a2aops-session').read_text().strip(), SESSION)
+        self.assertEqual((self.root / 'a2aops-session').read_text(encoding='utf-8').strip(), SESSION)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_failed_first_start_removes_marker_and_allows_next_event_to_create_session(self):
         marker = self.root / 'a2aops-session'
         for failure, expected in (
@@ -116,7 +122,7 @@ class A2AOpsTests(unittest.TestCase):
 
                 def failed(view, session, request):
                     self.assertIsNone(session)
-                    self.assertEqual(marker.read_text(), 'starting\n')
+                    self.assertEqual(marker.read_text(encoding='utf-8'), 'starting\n')
                     if failure is not None:
                         raise failure
                     return 'invalid-session', None
@@ -133,8 +139,9 @@ class A2AOpsTests(unittest.TestCase):
                     return SESSION, None
 
                 self.assertEqual(self.run_agent(self.event(), retry), 'a2aops_no_result')
-                self.assertEqual(marker.read_text().strip(), SESSION)
+                self.assertEqual(marker.read_text(encoding='utf-8').strip(), SESSION)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_first_timeout_retains_session_if_native_harness_proved_its_id(self):
         from opena2a.ops.a2aops import NativeDsh
 
@@ -142,24 +149,26 @@ class A2AOpsTests(unittest.TestCase):
             if argv == ['dsh', '--version']:
                 return '0.2.2-rc.3\n'
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
-            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}))
+            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}), encoding='utf-8')
             raise CommandError('timeout')
 
         status = self.run_agent(self.event(), NativeDsh(self.root, runner=runner))
         self.assertEqual(status, 'a2aops_timeout')
-        self.assertEqual((self.root / 'a2aops-session').read_text().strip(), SESSION)
+        self.assertEqual((self.root / 'a2aops-session').read_text(encoding='utf-8').strip(), SESSION)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_abandoned_start_marker_allows_session_creation_after_restart(self):
         marker = self.root / 'a2aops-session'
-        marker.write_text('starting\n')
+        marker.write_text('starting\n', encoding='utf-8')
 
         def harness(view, session, request):
             self.assertIsNone(session)
             return SESSION, None
 
         self.assertEqual(self.run_agent(self.event(), harness), 'a2aops_no_result')
-        self.assertEqual(marker.read_text().strip(), SESSION)
+        self.assertEqual(marker.read_text(encoding='utf-8').strip(), SESSION)
 
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_dsh_call_uses_native_profile_and_event_only_prompt(self):
         from opena2a.ops.a2aops import NativeDsh
 
@@ -170,10 +179,10 @@ class A2AOpsTests(unittest.TestCase):
                 return '0.2.2-rc.3\n'
             events.append(argv)
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
-            self.assertIn('model: deepseek-flash', (turn / 'patch.yml').read_text())
-            event = json.loads((turn / 'input.json').read_text())['event']
-            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}))
-            (turn / 'intent.json').write_text(json.dumps(['events', 'resolve', event['id'], '--code', 'verified']))
+            self.assertIn('model: deepseek-flash', (turn / 'patch.yml').read_text(encoding='utf-8'))
+            event = json.loads((turn / 'input.json').read_text(encoding='utf-8'))['event']
+            (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}), encoding='utf-8')
+            (turn / 'intent.json').write_text(json.dumps(['events', 'resolve', event['id'], '--code', 'verified']), encoding='utf-8')
             return json.dumps({'type': 'session', 'sessionId': SESSION}) + '\n'
 
         invoke = NativeDsh(self.root, runner=runner)
@@ -198,7 +207,7 @@ class A2AOpsTests(unittest.TestCase):
             if argv[-1] == '--version':
                 return '0.2.2-rc.3'
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
-            view = json.loads((turn / 'input.json').read_text())
+            view = json.loads((turn / 'input.json').read_text(encoding='utf-8'))
             self.assertEqual(view['agy_switch'], {'state': 'restored', 'observation': 'observing'})
             self.assertNotIn('fixture private text', json.dumps(view))
             atomic_private_text(turn / 'session.json', json.dumps({'ready': True, 'session_id': SESSION}))
@@ -212,7 +221,7 @@ class A2AOpsTests(unittest.TestCase):
         body = {'event': {'id': event_id, 'playbook': 'P-agy-global-switch'},
                 'body': 'fixture', 'codes': {'resolve': [], 'escalate': []},
                 'agy_switch': {'state': 'restored', 'observation': 'observed'}}
-        (self.root / 'input.json').write_text(json.dumps(body))
+        (self.root / 'input.json').write_text(json.dumps(body), encoding='utf-8')
         harness = Path(__file__).resolve().parents[1] / 'opena2a/data/a2aops/harness.mjs'
         # A fixture context exercises the actual registered tool, without DSH or Orca.
         script = '''

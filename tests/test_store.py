@@ -36,10 +36,11 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(db_path(), self.data / 'opena2a.sqlite')
         conn = open_db()
         self.addCleanup(conn.close)
-        dir_mode = stat.S_IMODE(self.data.stat().st_mode)
-        file_mode = stat.S_IMODE(db_path().stat().st_mode)
-        self.assertEqual(dir_mode, 0o700)
-        self.assertEqual(file_mode, 0o600)
+        if os.name == 'posix':
+            dir_mode = stat.S_IMODE(self.data.stat().st_mode)
+            file_mode = stat.S_IMODE(db_path().stat().st_mode)
+            self.assertEqual(dir_mode, 0o700)
+            self.assertEqual(file_mode, 0o600)
         journal = conn.execute('PRAGMA journal_mode').fetchone()[0]
         fk = conn.execute('PRAGMA foreign_keys').fetchone()[0]
         self.assertEqual(journal.lower(), 'wal')
@@ -124,6 +125,7 @@ class StoreTests(unittest.TestCase):
             with patch.dict(os.environ, {'AA_API_KEY': 'from-env'}):
                 self.assertEqual(read_secret('AA_API_KEY'), 'from-env')
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX file permissions')
     def test_open_db_warns_on_wide_existing_data_dir_without_chmod(self):
         self.data.mkdir(parents=True, exist_ok=True)
         os.chmod(self.data, 0o755)
@@ -151,8 +153,12 @@ class StoreTests(unittest.TestCase):
         with patch('opena2a.store._sqlite_backup', side_effect=spy_backup):
             copy_database(db_path(), target)
 
-        self.assertEqual(seen_modes, [0o600])
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        if os.name == 'posix':
+            self.assertEqual(seen_modes, [0o600])
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        else:
+            self.assertEqual(len(seen_modes), 1)
+            self.assertTrue(target.is_file())
         self.assertIn('0600', copy_database.__doc__ or '')
 
     def test_read_secret_supports_export_and_inline_comments(self):
