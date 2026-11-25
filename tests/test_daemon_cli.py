@@ -182,7 +182,7 @@ grok_account = "fixture-grok-id"
         target.parent.mkdir(parents=True)
         target.touch(mode=0o700)
         with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root), 'PATH': ''}, clear=True):
-            self.assertEqual(resolve_orca(), str(target))
+            self.assertEqual(os.path.normcase(resolve_orca() or ''), os.path.normcase(str(target)))
         self.data.mkdir()
         (self.data / 'daemon-health.json').write_text(json.dumps({
             'mode': 'continuous', 'last_iteration_at': NOW, 'unexpected': 'fixture@example.com',
