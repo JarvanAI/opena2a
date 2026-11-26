@@ -24,7 +24,7 @@ isolated profile remain available for rootorc review.
 ## Plan A — case-approved restart switch
 
 The first live run on 2026-11-20 restored eight conversations in their
-original tabs. See the [live runbook](../../../docs/runbooks/2026-11-20-agy-global-switch.md).
+original tabs. See the [live runbook](../../../docs/guides/agy-global-switch.md).
 General enablement remains subject to the JAR-51 checks below.
 
 For a case approved by a registered rootorc or Human, the `agy-global-switch` Skill coordinates the

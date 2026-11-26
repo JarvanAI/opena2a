@@ -1,12 +1,12 @@
 # RFC 0001：OpenA2A 协议与轻量通信框架
 
-> **2026-09-30 产品范围变更：本 RFC 保留为通信层技术储备，当前不据此开发消息内核。这里的协议设计 V1/V2/V3 与当前产品版本不同：产品 V1 为本机注册 Agent 分类 WebUI，产品 V2 为 Run DAG 展示。当前产品边界以 [Agent OS 产品范围](../planning/0004-agent-os-product-scope.md)为准。**
+> **2026-09-30 产品范围变更：本 RFC 保留为通信层技术储备，当前不据此开发消息内核。这里的协议设计 V1/V2/V3 与当前产品版本不同：产品 V1 为本机注册 Agent 分类 WebUI，产品 V2 为 Run DAG 展示。当前产品边界以 [Agent OS 产品范围](0004-agent-os-product-scope.md)为准。**
 
 - 文档版本：1.1.0-draft，初稿 2026-09-26；组件集成修订 2026-09-27。
 - 状态：供实现的完整设计提案；V1 MUST/SHOULD 是本 RFC 的规范性要求，不表示产品已实现或已通过跨平台验收。
 - 范围：V1 本地文件邮箱；V2 可选近端实时通道；V3 跨机器身份、传输和编排扩展。
 - 实现基线：Python 3.10+ 标准库；Bash/PowerShell 仅包装同一 CLI。纯 Bash 不作为跨平台锁、JSON 编码和摘要算法的第二份实现。
-- 证据索引：[历史阅读与决策溯源](../research/0001-history-evidence.md)。本文使用 H1–H8 指向该索引。
+- 证据索引：历史阅读与决策溯源原稿已按 AO 文档协议归档于本机 `.docs/tasks/archive/`（`0001-history-evidence.md`）。本文使用 H1–H8 指向该索引。
 - 命名：沿用用户指定 OpenA2A 工作名；本文定义的是独立协议，未声明与外部 A2A Protocol wire-compatible。
 
 ## 1. 设计结论
@@ -83,7 +83,7 @@ ACP 面向编辑器/客户端与 Agent 的结构化交互，可作为 Agent 接�
 
 ### 3.1 现有组件接入（2026-09-27 增补）
 
-本 RFC 纳入 `agent-router`、`agent-costbook`、`agent-handoff`，并参考本机 Raven、Orca 和 Arborist-Orca。复用调查、源码版本及限制见 [组件复用调研](../research/0002-component-reuse-survey.md)。它们是可选集成包，V1 的已知地址发信不要求安装完整应用栈。
+本 RFC 纳入 `agent-router`、`agent-costbook`、`agent-handoff`，并参考本机 Raven、Orca 和 Arborist-Orca。复用调查、源码版本及限制原稿已归档于本机 `.docs/tasks/archive/`（`0002-component-reuse-survey.md`）。它们是可选集成包，V1 的已知地址发信不要求安装完整应用栈。
 
 ```mermaid
 flowchart LR

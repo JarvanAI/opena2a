@@ -97,7 +97,7 @@ opena2a --config /absolute/path/config.json
 
 `authority_id/profile_id` 必须来自已有 AO 环境；多个域逐项配置。`db` 为 null 时使用 AO 该域的默认库，也可指定明确的绝对路径。`host_map` 把这个来源的宿主标识映射到机器身份；只有映射到 `current_host_id` 的记录计入本机。宿主无法确认时单列“主机未知”，远端记录不计入本机列表。
 
-`bindings_file` 可以为 null，名册仍可查看。需要项目和运行分类时，填一个绝对路径，文件格式见 [Run/Task 关联合同](contracts/agent-directory-v1.md)。关联由现有 Planner、注册方或操作者明确提供；它不能增加新的注册 Agent。
+`bindings_file` 可以为 null，名册仍可查看。需要项目和运行分类时，填一个绝对路径，文件格式见 [Run/Task 关联合同](../spec/agent-directory-v1.md)。关联由现有 Planner、注册方或操作者明确提供；它不能增加新的注册 Agent。
 
 ## 一次查看怎么完成
 
@@ -110,11 +110,11 @@ Agent 可参与多个 Run/Task，同一身份在总数中只计一次。不同�
 
 “已注册”不表示在线。目录未知、未关联项目/运行、来源读取失败和合法的空名册分别显示。来源失败时若有旧快照，会显示陈旧标记和上次成功读取时间；页面数字代表已读取的配置范围，不能自动称为整台机器的全部 Agent。
 
-本机 `.worktree/agent-os-v1/bindings.json` 包含 OpenA2A 项目归属及一组经过核实的 agent-costbook 历史 Run/Task 关联。它是明确的关联快照，不自动同步所有历史运行。实际覆盖和验证边界见 [V1 验证记录](verification/V1-agent-directory.md)。
+本机 `.worktree/agent-os-v1/bindings.json` 包含 OpenA2A 项目归属及一组经过核实的 agent-costbook 历史 Run/Task 关联。它是明确的关联快照，不自动同步所有历史运行。实际交付与验证范围见 [Release Notes](../release-notes.md)（历史 V1 验证原稿已归档至本机 `.docs/tasks/archive/`）。
 
 ## 使用 Agent 关系图
 
-V1.1 的关系图已完成代码集成，范围验收已通过，详见 [验证记录](verification/V1.1-agent-graph-results.md)。切换“列表 / 关系图”后，关系图默认按登记目录分组，也可以切换为 Project 或 Run；列表和关系图共用文本搜索及 Project、Run、登记工作目录筛选。关系图只绘制 Agent 节点，不会把 Task 画成节点。
+V1.1 的关系图已完成代码集成，范围验收已通过，详见 [V1.1 关系图契约](../spec/agent-graph-v1.1.md) 与 [Release Notes](../release-notes.md)。切换“列表 / 关系图”后，关系图默认按登记目录分组，也可以切换为 Project 或 Run；列表和关系图共用文本搜索及 Project、Run、登记工作目录筛选。关系图只绘制 Agent 节点，不会把 Task 画成节点。
 
 有多个分组归属的 Agent 只由一个框承载节点。选中节点并打开详情，可选择它的承载框；节点仍显示其他分组归属。点击分组框可按该框成员筛选，再点清除框筛选恢复结果；框也可折叠或展开。切换分组模式会清除先前的框成员筛选。
 

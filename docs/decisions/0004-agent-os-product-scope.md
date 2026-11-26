@@ -1,6 +1,6 @@
 # OpenA2A：Agent OS 产品范围与验收
 
-日期：2026-09-30。用户已认可愿景、分类术语、界面流程及两版边界，确认首版先接 AO 注册表，并补充要明确 Run/Task 模型及关联。V1 WebUI 已实现；实际覆盖见 [验证记录](../verification/V1-agent-directory.md)。
+日期：2026-09-30。用户已认可愿景、分类术语、界面流程及两版边界，确认首版先接 AO 注册表，并补充要明确 Run/Task 模型及关联。V1 WebUI 已实现；版本交付记录见 [Release Notes](../release-notes.md)（历史 V1 验证原稿已归档至本机 `.docs/tasks/archive/`）。
 
 ## 1. 目标与两版边界
 
@@ -34,7 +34,7 @@ Project、Run、Worktree 是关联关系及筛选维度：一个 Run 可以使�
 
 ### V1：查看有哪些 Agent 在哪里
 
-1. 用户输入 `python3 -m opena2a --config <配置文件>`，打开本机 WebUI。启动和配置样例见 [使用说明](../usage.md)。
+1. 用户输入 `python3 -m opena2a --config <配置文件>`，打开本机 WebUI。启动和配置样例见 [使用说明](../guides/usage.md)。
 2. 首页显示“本机已注册 Agent”数量：已接入来源中、确认属于当前主机的唯一注册记录数；另列“主机未知”数量、接入范围和最近读取时间。
 3. 用户点击某个 Project，看该项目关联的 Agent；再选一次 Run，或用 Worktree 筛选，缩小范围。
 4. 列表显示 Agent 名称、品牌、角色（若有）、关联的 Run/Task 名称和工作目录；可以打开详情查看来源和最近一次登记信息。Run/Task 未提供时显示“未关联运行/任务”。
@@ -79,7 +79,7 @@ sequenceDiagram
 
 关联元数据优先使用现有来源已有字段；缺失时可由注册方或已使用的 Planner 输出最小关联文件，供 OpenA2A 读取。V1 不增加人工分类编辑器，也不要求为了显示列表调用模型。元数据未配置时，Agent 仍正常展示在“未归类”中。
 
-V1 同时补齐只读的 Project、Run、Task 和执行关联模型。Run 引用 Project，Task 必须属于一个明确的 Run；关联记录说明“哪个 Agent 在哪个目录参与哪个 Run/Task”。一个 Task 可以有多个 Agent，一个 Agent 也可以参与多个 Task。Task 的计划与执行状态仍由来源拥有；OpenA2A 不因增加这些实体而生成、分派或推进任务。明确数据合同见 [V1 名册与 Run/Task 关联合同](../contracts/agent-directory-v1.md)。
+V1 同时补齐只读的 Project、Run、Task 和执行关联模型。Run 引用 Project，Task 必须属于一个明确的 Run；关联记录说明“哪个 Agent 在哪个目录参与哪个 Run/Task”。一个 Task 可以有多个 Agent，一个 Agent 也可以参与多个 Task。Task 的计划与执行状态仍由来源拥有；OpenA2A 不因增加这些实体而生成、分派或推进任务。明确数据合同见 [V1 名册与 Run/Task 关联合同](../spec/agent-directory-v1.md)。
 
 ## 5. 两版最终架构
 
@@ -125,10 +125,10 @@ V1 使用 Python 标准库本机服务和原生 HTML/CSS/JavaScript 页面，无
 
 2026-09-30 只读源码核查：
 
-- AO 已有唯一键、品牌、角色、`task_ref/task_title`、绑定诊断和观测时间：[agent_registry.py](/home/shenzhou/Codes/Arborist-Orca/src/arborist_orca/agent_registry.py:40)。工作目录可出现在可选的 `binding_diagnostics.worktreePath/worktreeId` 中，但它们不是正式的 Project/Run 字段。
-- 既有只读入口是 `ao agent-registry --authority <A> --profile <P> list`；每个 scope 要明确配置，不能把一个 scope 的结果当全机覆盖：[cli.py](/home/shenzhou/Codes/Arborist-Orca/src/arborist_orca/cli.py:238)。V1 不调用会扫描拓扑的 audit/recover 路径。
+- AO 已有唯一键、品牌、角色、`task_ref/task_title`、绑定诊断和观测时间（`Arborist-Orca: src/arborist_orca/agent_registry.py:40`）。工作目录可出现在可选的 `binding_diagnostics.worktreePath/worktreeId` 中，但它们不是正式的 Project/Run 字段。
+- 既有只读入口是 `ao agent-registry --authority <A> --profile <P> list`；每个 scope 要明确配置，不能把一个 scope 的结果当全机覆盖（`Arborist-Orca: src/arborist_orca/cli.py:238`）。V1 不调用会扫描拓扑的 audit/recover 路径。
 - 最小分类数据是 Project ID 与显示名、Run 来源/会话引用/ID/标题、完整工作目录路径，以及 Agent 的多对多参与关系。缺少分类不影响已确认本机 Agent 在首页计数一次。AO 的 `task_ref` 不直接等同 Run；关联数据使用与注册记录相同的完整身份键，多个 scope 同名不串归属。
 - 宿主分类优先读取来源明确提供的宿主 ID（如 AO 可选绑定诊断中的 `executionHostId`），并按来源配置的宿主映射与当前主机匹配；来源的字面值 `local` 只相对于该来源的已知本机环境解释。若没有逐条宿主信息，可使用显式的“此源只登记当前主机”声明；未经声明的本地 SQLite 位置不能代替该证据。缺失或冲突的宿主归属进入“主机未知”，不计本机总数。
-- V2 的 Run 使用来源与 Run ID 联合寻址；来源内 ID 若只在会话内唯一，还需会话引用。已有 Raven 可保存 graph/manifest，作为未来候选读取源：[dag_store.py](/home/shenzhou/Codes/Evermind/raven/raven/agent/subagent/dag_store.py:420)。实际接哪个 Planner，在推进 V2 时按正在使用的执行环境确定。
+- V2 的 Run 使用来源与 Run ID 联合寻址；来源内 ID 若只在会话内唯一，还需会话引用。已有 Raven 可保存 graph/manifest，作为未来候选读取源（`raven/agent/subagent/dag_store.py:420`）。实际接哪个 Planner，在推进 V2 时按正在使用的执行环境确定。
 
 原通信方案及组件调研继续保留，不作为产品 V1/V2 的实现前置。当前产品范围以本文为准；此前 M0 消息内核计划标为技术储备，当前不执行。

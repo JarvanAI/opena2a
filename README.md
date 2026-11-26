@@ -60,7 +60,7 @@ To inspect your real Arborist-Orca (AO) registry:
    ```bash
    cp examples/ao-directory.config.json config.json
    ```
-2. Edit `config.json` to replace placeholder fields (`my-authority`, `profile_id`, `current_host_id`, and `host_map`) with your actual AO authority and machine configuration (see [Configuration Guide](docs/usage.md)).
+2. Edit `config.json` to replace placeholder fields (`my-authority`, `profile_id`, `current_host_id`, and `host_map`) with your actual AO authority and machine configuration (see [Configuration Guide](docs/guides/usage.md) and [Documentation Map](docs/README.md)).
 3. Launch with the explicit config path:
    ```bash
    opena2a --config config.json
@@ -178,15 +178,15 @@ Each quota window shows its latest usage, projected exhaustion or remaining quot
 
 ---
 
-[CI evidence](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [Verification scope](docs/verification/V1.2-open-source-preview-results.md)
+[CI evidence](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [Verification scope](docs/spec/v1.2-open-source-preview-verification.md) · [Documentation Map](docs/README.md)
 
 ## Roadmap
 
 - **Product V1 (Implemented)**: Local Agent Directory WebUI (read-only AO authority/profile ingestion).
 - **Product V1.1 (Implemented)**: Native SVG Agent Relationship Graph with same-task co-assignment inspection.
 - **Product V1.2 (Current Preview Candidate `0.2.0a1`)**: Zero-AO `--demo` mode, synthetic snapshot showcase, open source release preparation.
-- **Product V2 (Planned)**: Task Execution DAG WebUI with node statuses and agent assignment views.
-- **Research & Future Reserves**: Long-term remote communication and mailbox RFCs are preserved as reference designs in `docs/rfcs/0001-opena2a.md`.
+- **Product V2 (Planned)**: Task Execution DAG WebUI with node statuses and agent assignment views. See [docs/roadmap.md](docs/roadmap.md) and [docs/release-notes.md](docs/release-notes.md).
+- **Research & Future Reserves**: Long-term remote communication and mailbox RFCs are preserved as reference designs in [docs/decisions/0001-opena2a.md](docs/decisions/0001-opena2a.md).
 
 ---
 

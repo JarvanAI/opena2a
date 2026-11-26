@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - English README homepage (`README.md`) with cross-linked Chinese README (`README.zh-CN.md`).
   - Contribution guidelines (`CONTRIBUTING.md`) covering unit tests, Node.js model tests, and offline wheel package checks.
   - GitHub issue templates for bug reports and feature requests (`.github/ISSUE_TEMPLATE/`).
-  - Candidate release draft (`docs/releases/v0.2.0a1.md`).
+  - Candidate release notes (`docs/release-notes.md`).
 
 ### Fixed
 - Numeric IPv4 server binds avoid unnecessary reverse DNS, which can delay local startup on macOS or hosts with slow name resolution.

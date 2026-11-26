@@ -1,6 +1,6 @@
 # V1.1 Agent 关系图 Spec
 
-日期：2026-10-02。状态：设计方向已获用户认可，本文件为 V1.1 的可观察行为合同；实现与 V1.1 范围验收已完成，实际结果与平台边界见 [验证记录](../verification/V1.1-agent-graph-results.md)。设计依据：[Agent 关系图设计](../planning/0006-agent-relationship-map-design.md)。输入合同继续使用 [V1 名册与关联](agent-directory-v1.md)，不更改 Registry 或 bindings 的版本。
+日期：2026-10-02。状态：设计方向已获用户认可，本文件为 V1.1 的可观察行为合同；实现与 V1.1 范围验收已完成，交付记录见 [Release Notes](../release-notes.md)（历史 V1.1 设计与验证原稿已归档至本机 `.docs/tasks/archive/`）。输入合同继续使用 [V1 名册与关联](agent-directory-v1.md)，不更改 Registry 或 bindings 的版本。
 
 ## 1. 交付范围
 
@@ -65,7 +65,7 @@ V1.1 唯一可绘制的 Agent 间关系是 `shared_task_assignment`，使用半�
 
 ## 7. 验收与回滚
 
-逐项验收见 [V1.1 测试计划](../verification/V1.1-agent-graph-test-plan.md)，实施顺序见 [执行计划](../planning/0007-agent-graph-v1.1-execution-plan.md)。验收至少包含纯模型规则、真实 HTTP 资源与 wheel、复杂 fixture 浏览器和一个真实名册。
+历史逐项验收计划与实施顺序原稿已归档至本机 `.docs/tasks/archive/`（`V1.1-agent-graph-test-plan.md`、`0007-agent-graph-v1.1-execution-plan.md`）。验收至少包含纯模型规则、真实 HTTP 资源与 wheel、复杂 fixture 浏览器和一个真实名册。
 
 100 个 Agent 的固定样例必须能完成搜索、筛选、折叠、聚焦和刷新；默认不生成所有成员两两组合。需记录规模、环境和实际操作结果，不能用机器专属毫秒阈值冒充通用性能保证。真实名册没有同 Task 配对时不为了验收写 Registry；关系线用明确标为 fixture 的输入验收。
 

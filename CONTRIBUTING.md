@@ -17,7 +17,7 @@ OpenA2A is intentionally engineered with minimal complexity and maximum transpar
 3. **Read-Only & Privacy-Centric**:
    - OpenA2A only reads registry configurations and fixtures; it never writes to AO registries, never dispatches tasks, and contains no telemetry or phone-home requests.
 4. **Contract-Driven**:
-   - All behavior must adhere to the explicit specifications under `docs/contracts/` (e.g. `agent-directory-v1.md`, `agent-graph-v1.1.md`, `agent-demo-preview-v1.2.md`).
+   - All behavior must adhere to the explicit specifications under `docs/spec/` (e.g. `agent-directory-v1.md`, `agent-graph-v1.1.md`, `agent-demo-preview-v1.2.md`).
 
 ---
 

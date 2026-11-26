@@ -1,6 +1,6 @@
 # OpenA2A：Agent OS 运行层设计（合并 agent-router / agent-costbook / agent-handoff）
 
-日期：2026-11-19。状态：**Human 已批准（2026-11-19），按 [0011 执行计划](0011-agent-os-runtime-execution-plan.md) 分期实施**；标〔提〕的条目在对应分期开工前再确认。来源：Human 与 AR/AC rootorc的设计对话，以及当天的 dogfood（Codex 撞周限、agy 401）。
+日期：2026-11-19。状态：**Human 已批准（2026-11-19），按分期实施完成（原 0011 执行计划已归档至本机 `.docs/tasks/archive/`）**；标〔提〕的条目在对应分期开工前再确认。来源：Human 与 AR/AC rootorc的设计对话，以及当天的 dogfood（Codex 撞周限、agy 401）。
 
 跟踪：Linear JAR-28（子 issue JAR-29 至 JAR-44）。本项目的开发本身就是 OpenA2A 的 dogfood，依赖 Orca。
 
@@ -378,7 +378,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
   - Claude 的项目记忆按目录分开存放，搬迁时把旧目录的记忆合并到新目录，不覆盖同名文件，并在报告里列出。
   - 被搬的会话如果是某个 Orca Run 的 coordinator，要用 `run-use` 把绑定转到新句柄。
 - **分期**〔提〕：
-  - Claude 的手册已按这次 dogfood 写成文档：[P-session-relocate-claude](../playbooks/P-session-relocate-claude.md)，现在就可以手动照做；
+  - Claude 的手册已按这次 dogfood 写成文档：[session-relocate-claude](../guides/session-relocate-claude.md)，现在就可以手动照做；
   - 代码在 P6 随 `sessions` 一起做，先做 Claude；
   - 其他家按使用频率逐个加：Codex → agy → grok → cursor-agent → dsh。每家先实测"能否在另一个目录恢复同一会话"。
 
@@ -524,4 +524,4 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 - [Artificial Analysis Coding Agents](https://artificialanalysis.ai/agents/coding-agents)：指数、成本、Pareto 线。
 - [Codex Reset Radar](https://www.stork.ai/en/codex-reset-radar)、[Codex 重置卡讨论（V2EX）](https://www.v2ex.com/t/1227069)。
 - token 统计：[tokscale](https://github.com/junhoyeo/tokscale)、[ccusage](https://landscape.jimmysong.io/projects/ccusage/)、[toll](https://github.com/Fullstop000/toll)。
-- 本仓库：[RFC 0001](../rfcs/0001-opena2a.md) §3.1、[0004 产品范围](0004-agent-os-product-scope.md)。
+- 本仓库：[RFC 0001](0001-opena2a.md) §3.1、[0004 产品范围](0004-agent-os-product-scope.md)。

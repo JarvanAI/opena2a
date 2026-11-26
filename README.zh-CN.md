@@ -60,7 +60,7 @@ opena2a --demo
    ```bash
    cp examples/ao-directory.config.json config.json
    ```
-2. 编辑 `config.json`，将占位字段（`my-authority`、`profile_id`、`current_host_id` 以及 `host_map`）替换为你的真实 AO authority 与本机宿主映射（详见 [使用说明文档](docs/usage.md)）。
+2. 编辑 `config.json`，将占位字段（`my-authority`、`profile_id`、`current_host_id` 以及 `host_map`）替换为你的真实 AO authority 与本机宿主映射（详见 [使用说明文档](docs/guides/usage.md) 与 [文档地图](docs/README.md)）。
 3. 使用显式配置启动：
    ```bash
    opena2a --config config.json
@@ -184,15 +184,15 @@ opena2a daemon --health --json
 
 ---
 
-[CI 证据](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [验证范围](docs/verification/V1.2-open-source-preview-results.md)
+[CI 证据](https://github.com/JarvanAI/opena2a/actions/runs/37330775883) · [验证范围](docs/spec/v1.2-open-source-preview-verification.md) · [文档地图](docs/README.md)
 
 ## 路线图
 
 - **产品 V1（已实现）**：本机只读 Agent 名册 WebUI（支持 AO authority/profile 注册域读取）。
 - **产品 V1.1（已实现）**：原生 SVG Agent 关系图与同 Task 显式关联分析。
 - **产品 V1.2（当前候选预览版 `0.2.0a1`）**：免 AO `--demo` 模式、合成示例快照展示、开源发布材料完备化。
-- **产品 V2（规划中）**：任务运行 DAG WebUI，展示节点状态与负责 Agent。
-- **长期技术储备**：远端 A2A 协议与邮箱通信 RFC，保留于 `docs/rfcs/0001-opena2a.md`。
+- **产品 V2（规划中）**：任务运行 DAG WebUI，展示节点状态与负责 Agent。更多演进详见 [docs/roadmap.md](docs/roadmap.md) 与 [docs/release-notes.md](docs/release-notes.md)。
+- **长期技术储备**：远端 A2A 协议与邮箱通信 RFC，保留于 [docs/decisions/0001-opena2a.md](docs/decisions/0001-opena2a.md)。
 
 ---
 

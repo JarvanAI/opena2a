@@ -1,6 +1,6 @@
 # P-session-relocate-claude：把 Claude Code 会话带着上下文搬到另一个 worktree
 
-- **编号**：P-session-relocate-claude（JAR-49，设计见 [0010 §10.7](../planning/0010-agent-os-runtime-design.md)）
+- **编号**：P-session-relocate-claude（JAR-49，设计见 [0010 §10.7](../decisions/0010-agent-os-runtime-design.md)）
 - **状态**：手动手册，来自 2026-11-19 的首次 dogfood（成功）。P6 之后由 `opena2a session relocate` 执行同样的步骤。
 - **适用版本**：Claude Code 2.1.327–2.1.328，Orca 1.4.263。版本不在这个范围内，先在一个不重要的会话上实测，再更新本行。
 - **谁可以执行**：rootorc，或 rootorc 派的 worker。每次搬迁都要先经 Human 或 rootorc 确认，a2aops 不自动触发。
