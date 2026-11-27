@@ -289,7 +289,7 @@ class ServiceTests(unittest.TestCase):
         def command(argv, *, timeout):
             self.assertTrue(argv[:3] == ['lark-cli', 'im', '+messages-send'], 'unexpected daemon command')
             self.assertEqual(timeout, 60)
-            observed.append('summary' if argv[8].startswith('daily_summary ') else 'alert')
+            observed.append('summary' if argv[8].startswith('【OpenA2A 每日运行日报】') else 'alert')
             return '{"ok":true,"data":{"message_id":"fixture-message"}}'
 
         with (patch.dict(os.environ, OPENA2A_CONFIG_DIR=str(self.root)),

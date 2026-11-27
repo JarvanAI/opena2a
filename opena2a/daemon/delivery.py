@@ -45,6 +45,146 @@ _STAGES = ('alert', 'escalation', 'resolution')
 FEISHU_FAILED = 'human_channel_feishu_failed'
 _FEISHU_RECIPIENT = 'human:feishu'
 _HUMAN_RECORDED = ('recorded', 'desktop_unavailable', FEISHU_FAILED)
+DEFAULT_FEISHU_MUTED_CODES = frozenset({
+    'idle',
+    'start_unconfirmed',
+    'unused_quota_at_reset',
+    'catalog_unmapped',
+    'catalog_slug_missing',
+})
+_FEISHU_EVENT_COPY = {
+    'reset_card_available': (
+        '提醒｜可用重置卡',
+        '{target} 额度告急，检测到还有可用重置卡；如需继续使用请手动触发重置卡。',
+    ),
+    'confirmation_wait': (
+        '提醒｜等待人工确认',
+        '{target} 正停留在交互确认提示，需要你确认后才能继续。',
+    ),
+    'stalled': (
+        '告警｜任务疑似卡死',
+        '{target} 长时间无进展且对应 rootorc 未及时处理，请核查终端状态。',
+    ),
+    'ended_without_report': (
+        '告警｜任务异常退出',
+        '{target} 未汇报完工即已退出，请检查是否失败或需重试。',
+    ),
+    'tab_missing': (
+        '告警｜终端标签消失',
+        '{target} 对应的终端标签已丢失，请确认会话是否意外关闭。',
+    ),
+    'quota_limit': (
+        '提醒｜账号触及限额',
+        '{target} 已触及配额上限，请确认是否切换账号或等待重置。',
+    ),
+    'agy_unauthorized': (
+        '告警｜Antigravity 登录失效',
+        '{target} 出现 401 未授权错误，需要人工重新登录或切号。',
+    ),
+    'agy_eligibility_failed': (
+        '告警｜Antigravity 资格校验失败',
+        '{target} 账号资格校验异常，请检查账号状态。',
+    ),
+    'authentication_failed': (
+        '告警｜账号鉴权失败',
+        '{target} 登录凭据失效，需要人工重新认证。',
+    ),
+    'claude_quota_stale': (
+        '提醒｜Claude 额度数据陈旧',
+        '{target} 长时间未刷新到有效额度数据，请检查本机采集状态。',
+    ),
+    'rootorc_backup_threshold': (
+        '提醒｜rootorc 接近配额阈值',
+        '{target} 即将耗尽配额，建议确认或启动 rootorc 备份计划。',
+    ),
+    'rootorc_backup_ready': (
+        '提醒｜rootorc 备份已就绪',
+        '{target} 备份终端已就绪，待耗尽或批准后可无缝接管。',
+    ),
+    'rootorc_backup_review': (
+        '提醒｜rootorc 备份待人工核对',
+        '{target} 备份计划需要你核对并确认路由方案。',
+    ),
+    'rootorc_handoff_missing': (
+        '告警｜缺少 rootorc 交接信封',
+        '{target} 尚未登记交接信封，请及时生成以防耗尽中断。',
+    ),
+    'rootorc_takeover_due': (
+        '告警｜rootorc 需要接管',
+        '{target} 已达接管条件，请确认备份会话接管进度。',
+    ),
+    'rootorc_takeover_review': (
+        '提醒｜rootorc 接管待人工确认',
+        '{target} 接管流程需要你核对确认。',
+    ),
+    'rootorc_takeover_complete': (
+        '通知｜rootorc 接管完成',
+        '{target} 已完成新旧会话接管。',
+    ),
+    'daemon_code_stale': (
+        '提醒｜服务代码已更新',
+        '检测到本地 OpenA2A 代码已更新，请重启 opena2a 守护进程使新版本生效。',
+    ),
+    'idle': (
+        '提醒｜任务空闲超时',
+        '{target} 已空闲超时且尚未汇报完工。',
+    ),
+    'start_unconfirmed': (
+        '提醒｜任务启动未确认',
+        '{target} 派发后超时未确认开始执行。',
+    ),
+    'unused_quota_at_reset': (
+        '提醒｜重置前存在闲置额度',
+        '{target} 临近重置仍有较多未使用额度。',
+    ),
+    'catalog_unmapped': (
+        '提醒｜模型目录存在未映射项',
+        '检测到模型目录存在未映射条目，请抽空核对。',
+    ),
+    'catalog_slug_missing': (
+        '提醒｜模型目录缺少 Slug',
+        '检测到模型目录缺少匹配条目，请抽空核对。',
+    ),
+}
+_FEISHU_DISPOSITION_LABELS = {
+    'verified': '已确认解决',
+    'recovered': '已自动恢复',
+    'no_action_required': '无需处理',
+    'manual_review': '需要人工核对',
+    'insufficient_evidence': '证据不足待核查',
+    'unsupported_version': '工具版本不在支持范围',
+    'operation_failed': '自动处置失败',
+    'human_required': '需要人工介入',
+    'outcome_unknown': '处置结果未知',
+}
+_FEISHU_REF_LABELS = (
+    ('task_title', '任务'),
+    ('dispatch_id', '派发'),
+    ('task_id', '工单'),
+    ('terminal_handle', '终端'),
+)
+
+
+def _format_feishu_event(event, scope_label, references, receipt, disposition=None):
+    target = '本机服务' if scope_label == '<local>' else ('当前会话' if scope_label == '<session>' else f'账号 {scope_label}')
+    title, template = _FEISHU_EVENT_COPY.get(
+        event.code,
+        (f'提醒｜{event.code}', '{target} 触发事件 {code}，请查看详情。'),
+    )
+    lines = [
+        f'【OpenA2A {title}】',
+        template.format(target=target, code=event.code),
+    ]
+    if disposition:
+        label = _FEISHU_DISPOSITION_LABELS.get(disposition, disposition)
+        prefix = '处理结果' if event.delivery_stage == 'resolution' else '升级原因'
+        lines.append(f'{prefix}：{label}（{disposition}）')
+    for key, label in _FEISHU_REF_LABELS:
+        value = references.get(key)
+        if value:
+            lines.append(f'{label}：{value}')
+    lines.append(f'回执：{receipt}')
+    return '\n'.join(lines)
 
 
 @dataclass(frozen=True)
@@ -342,12 +482,14 @@ def _send_feishu_cli(message, receipt, runner):
 
 
 class HumanChannel:
-    def __init__(self, root, *, mode='auto', transport='webhook', env=None, runner=run_command):
+    def __init__(self, root, *, mode='auto', transport='webhook', env=None, runner=run_command,
+                 muted_codes=DEFAULT_FEISHU_MUTED_CODES):
         self.path = Path(root) / 'human-alerts.jsonl'
         self.mode = mode
         self.transport = transport
         self.env = os.environ if env is None else env
         self.runner = runner
+        self.muted_codes = frozenset(muted_codes) if muted_codes is not None else DEFAULT_FEISHU_MUTED_CODES
 
     def _send_feishu(self, message, receipt):
         delivered = (
@@ -376,9 +518,13 @@ class HumanChannel:
                 return 'write_failed'
             command = f'opena2a daemon --ack {receipt}'
             record.update(receipt_id=receipt, ack_command=command)
+            if event.code in self.muted_codes and event.disposition_code != 'human_required':
+                record['suppressed_feishu'] = True
+                status = self._record(record)
+                return 'recorded' if status in ('recorded', 'duplicate') else 'write_failed'
             scope = record.get('account', f'<{record["scope"]}>')
-            codes = ' '.join(code for code in (event.code, record.get('disposition')) if code)
-            if self._send_feishu(f'{scope} {codes} {receipt}\n{reference_lines}{command}', receipt):
+            text = _format_feishu_event(event, scope, references, receipt, record.get('disposition'))
+            if self._send_feishu(text, receipt):
                 return 'recorded'
             return 'write_failed' if self._record(record) == 'write_failed' else FEISHU_FAILED
         message = (event.id + '\n' + reference_lines).rstrip()
@@ -399,10 +545,15 @@ class HumanChannel:
             status = self._record(record)
             if status != 'recorded':
                 return 'recorded' if status == 'duplicate' else status
-            text = (f'daily_summary automatic_completed={record["automatic_completed"]} '
-                    f'ongoing_failures={record["ongoing_failures"]} human_required={record["human_required"]}')
+            text = (
+                f'【OpenA2A 每日运行日报】{record["day"]}\n'
+                f'自动完成：{record["automatic_completed"]} 项｜'
+                f'进行中异常：{record["ongoing_failures"]} 项｜'
+                f'待你决策：{record["human_required"]} 项\n'
+                f'派活记录合规率：{rate}'
+            )
             receipt = 'receipt_' + uuid5(NAMESPACE_OID, f'opena2a:feishu:daily-summary:{record["day"]}').hex
-            return 'recorded' if self._send_feishu(text + line, receipt) else FEISHU_FAILED
+            return 'recorded' if self._send_feishu(text, receipt) else FEISHU_FAILED
         return self._publish(record, 'OpenA2A daily runtime summary', message + line)
 
     def latest_summary(self):

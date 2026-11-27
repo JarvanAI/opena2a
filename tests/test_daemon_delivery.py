@@ -241,14 +241,17 @@ class DeliveryTests(unittest.TestCase):
             method, path, body = partner.request.call_args.args
             payload = json.loads(body)
             text = payload['content']['text']
-            receipt = text.splitlines()[1].rsplit(' ', 1)[1]
+            receipt = text.splitlines()[-1].split('：', 1)[1]
             self.assertTrue(https.call_args.args[0] == 'bot.invalid')
             self.assertTrue(method == 'POST' and path == '/fixture-webhook')
             self.assertEqual(payload['msg_type'], 'text')
             self.assertEqual(payload['timestamp'], '1935403200')
             self.assertTrue(payload['sign'] == 'yADAJuZzfceyLERGmTSzxSO2HNfd3DVnJiflctvbhTs=',
                             'unexpected webhook signature')
-            self.assertTrue(text == f'<fixture-codex> confirmation_wait {receipt}\nopena2a daemon --ack {receipt}')
+            self.assertIn('【OpenA2A 提醒｜等待人工确认】', text)
+            self.assertIn('账号 <fixture-codex>', text)
+            self.assertIn(f'回执：{receipt}', text)
+            self.assertNotIn('opena2a daemon --ack', text)
             self.assertEqual(self.ack(receipt, START).status, 'acknowledged')
             # Recover when the receipt was acknowledged before delivery state was committed.
             with self.conn:
@@ -263,7 +266,10 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(channel.summary(summary), 'recorded')
             self.assertEqual(channel.latest_summary(), summary)
             self.assertEqual(partner.request.call_count, 2)
-            self.assertIn('\n派活记录合规率 75.0% (3/4)', json.loads(partner.request.call_args.args[2])['content']['text'])
+            summary_text = json.loads(partner.request.call_args.args[2])['content']['text']
+            self.assertIn('【OpenA2A 每日运行日报】2031-05-01', summary_text)
+            self.assertIn('自动完成：1 项｜进行中异常：2 项｜待你决策：3 项', summary_text)
+            self.assertIn('\n派活记录合规率：75.0% (3/4)', summary_text)
         for private in (url, secret):
             self.assertTrue(private not in '\n'.join(self.conn.iterdump()))
             self.assertTrue(private not in channel.path.read_text(encoding='utf-8'))
@@ -337,9 +343,14 @@ class DeliveryTests(unittest.TestCase):
             receipt = self.conn.execute('SELECT receipt_id FROM daemon_deliveries WHERE event_id = ?',
                                         (event.id,)).fetchone()[0]
             argv, options = popen.call_args.args[0], popen.call_args.kwargs
+            expected_text = (
+                '【OpenA2A 提醒｜等待人工确认】\n'
+                '当前会话 正停留在交互确认提示，需要你确认后才能继续。\n'
+                f'回执：{receipt}'
+            )
             self.assertTrue(argv == [
                 'lark-cli', 'im', '+messages-send', '--as', 'bot', '--user-id', recipient,
-                '--text', f'<session> {event.code} {receipt}\nopena2a daemon --ack {receipt}',
+                '--text', expected_text,
                 '--idempotency-key', receipt,
             ], 'unexpected direct-message invocation')
             self.assertEqual(options['stdin'], subprocess.DEVNULL)
@@ -351,8 +362,13 @@ class DeliveryTests(unittest.TestCase):
 
             self.assertEqual(_daily_summary(self.conn, channel, START), 'recorded')
             summary_argv = popen.call_args.args[0]
+            expected_summary = (
+                '【OpenA2A 每日运行日报】2031-05-01\n'
+                '自动完成：0 项｜进行中异常：0 项｜待你决策：0 项\n'
+                '派活记录合规率：暂不可用'
+            )
             self.assertTrue(summary_argv[-4:-1] == [
-                '--text', 'daily_summary automatic_completed=0 ongoing_failures=0 human_required=0\n派活记录合规率 暂不可用',
+                '--text', expected_summary,
                 '--idempotency-key',
             ], 'unexpected summary invocation')
             self.assertRegex(summary_argv[-1], r'^receipt_[a-f0-9]{32}$')
@@ -363,6 +379,75 @@ class DeliveryTests(unittest.TestCase):
         public = '\n'.join((output.getvalue(), errors.getvalue(), channel.path.read_text(encoding='utf-8'), *self.conn.iterdump()))
         for private in (recipient, token, message_id, ' '.join(argv), ' '.join(summary_argv)):
             self.assertTrue(private not in public, 'send details leaked')
+
+    def test_feishu_mutes_low_value_codes_and_formats_reset_card_in_chinese(self):
+        from opena2a.daemon.delivery import DEFAULT_FEISHU_MUTED_CODES, HumanChannel, OrcaTransport, advance_delivery
+        from opena2a.daemon.service import DaemonError, load_daemon_config
+
+        idle_event = replace(self.event, id='evt_' + '1' * 32, code='idle', severity='human')
+        reset_event = replace(
+            self.event, id='evt_' + '2' * 32, code='reset_card_available', severity='human',
+            scope='account', account='<codex-prolite>',
+        )
+        with self.conn:
+            for item in (idle_event, reset_event):
+                self.conn.execute("""
+                    INSERT INTO daemon_events(id, fingerprint, code, severity, scope, scope_key,
+                        runtime_key, evidence, first_at, last_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'fresh_quota', ?, ?)
+                """, (item.id, 'fp_' + item.id, item.code, item.severity, item.scope,
+                      item.scope_key, SCOPE, START, START))
+        snapshot = RuntimeSnapshot('active', True, SCOPE, ())
+        sent = []
+        channel = HumanChannel(self.root, mode='feishu')
+        transport = OrcaTransport(snapshot, channel)
+        with patch('opena2a.daemon.delivery._post_feishu', side_effect=lambda msg: sent.append(msg) or True):
+            self.assertEqual(advance_delivery(self.conn, idle_event, (), now=START, transport=transport,
+                                              notify_only=True).codes, ('recorded',))
+            self.assertEqual(sent, [])
+            # Muted event should be recorded locally and not re-sent on later cycles.
+            self.assertEqual(advance_delivery(self.conn, idle_event, (), now=AFTER_15, transport=transport,
+                                              notify_only=True).codes, ())
+            self.assertEqual(sent, [])
+            records = [json.loads(line) for line in channel.path.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(len(records), 1)
+            self.assertTrue(records[0]['suppressed_feishu'])
+            self.assertEqual(records[0]['code'], 'idle')
+
+            self.assertEqual(advance_delivery(self.conn, reset_event, (), now=START, transport=transport,
+                                              notify_only=True).codes, ('recorded',))
+            self.assertEqual(len(sent), 1)
+            self.assertIn('【OpenA2A 提醒｜可用重置卡】', sent[0])
+            self.assertIn('账号 <codex-prolite>', sent[0])
+            self.assertIn('重置卡', sent[0])
+            self.assertNotIn('opena2a daemon --ack', sent[0])
+
+            # Explicit human_required escalation still breaks through muting in readable Chinese.
+            escalated_idle = replace(
+                idle_event, delivery_stage='escalation', disposition_code='human_required',
+                session_ref={'task_title': 'Demo Task', 'dispatch_id': 'ctx_demo'},
+            )
+            self.assertEqual(channel.notify(escalated_idle, AFTER_15, receipt='receipt_' + '9' * 32), 'recorded')
+            self.assertEqual(len(sent), 2)
+            self.assertIn('升级原因：需要人工介入（human_required）', sent[1])
+            self.assertIn('任务：Demo Task', sent[1])
+            self.assertIn('派发：ctx_demo', sent[1])
+
+            # Unmuting via muted_codes=() delivers idle normally in Chinese.
+            unmuted = HumanChannel(self.root / 'unmuted', mode='feishu', muted_codes=())
+            self.assertEqual(unmuted.notify(idle_event, START, receipt='receipt_' + '8' * 32), 'recorded')
+            self.assertEqual(len(sent), 3)
+            self.assertIn('【OpenA2A 提醒｜任务空闲超时】', sent[2])
+
+        config = self.root / 'daemon-muted.toml'
+        config.write_text('human_channel = "feishu"\nfeishu_muted_codes = []\n', encoding='utf-8')
+        config.chmod(0o600)
+        self.assertEqual(load_daemon_config(config).feishu_muted_codes, frozenset())
+        config.write_text('human_channel = "feishu"\n', encoding='utf-8')
+        self.assertEqual(load_daemon_config(config).feishu_muted_codes, DEFAULT_FEISHU_MUTED_CODES)
+        config.write_text('human_channel = "feishu"\nfeishu_muted_codes = ["INVALID!"]\n', encoding='utf-8')
+        with self.assertRaises(DaemonError):
+            load_daemon_config(config)
 
     def test_lark_cli_failures_warn_and_fall_back_without_private_details(self):
         from opena2a.daemon.delivery import HumanChannel

@@ -40,7 +40,9 @@ from ..router.rules import load_route_rules
 from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
-from .delivery import FEISHU_FAILED, HumanChannel, OrcaTransport, advance_delivery, atomic_private_text
+from .delivery import (
+    DEFAULT_FEISHU_MUTED_CODES, FEISHU_FAILED, HumanChannel, OrcaTransport, advance_delivery, atomic_private_text,
+)
 from .events import (
     ACCOUNT_OPERATIONS, CONTINUATION_STATES, DAEMON_CODE_STALE, DetectionRules, _close, _open, detect_events,
     event_view, playbook_for, prune_closed_events, valid_event_id,
@@ -103,6 +105,7 @@ class DaemonConfig:
     a2aops: bool = False
     account_authorizations: tuple[tuple[str, str, str], ...] = ()
     transport: str = 'webhook'
+    feishu_muted_codes: frozenset[str] = DEFAULT_FEISHU_MUTED_CODES
 
 
 @dataclass(frozen=True)
@@ -149,13 +152,21 @@ def load_daemon_config(path=None) -> DaemonConfig:
     except (OSError, ValueError, RecursionError):
         raise DaemonError('config_invalid') from None
     if set(values) - {'registry_config', 'orca_environment', 'runtime_id', 'recipients', 'human_channel', 'a2aops',
-                      'account_authorizations', 'transport'}:
+                      'account_authorizations', 'transport', 'feishu_muted_codes'}:
         raise DaemonError('config_invalid')
     environment = values.get('orca_environment', 'local')
     runtime_id = values.get('runtime_id')
     human = values.get('human_channel')
     transport = values.get('transport', 'webhook')
     a2aops = values.get('a2aops', False)
+    raw_muted = values.get('feishu_muted_codes')
+    if raw_muted is None:
+        feishu_muted_codes = DEFAULT_FEISHU_MUTED_CODES
+    elif (isinstance(raw_muted, list)
+          and all(isinstance(code, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', code) for code in raw_muted)):
+        feishu_muted_codes = frozenset(raw_muted)
+    else:
+        raise DaemonError('config_invalid')
     if (not isinstance(environment, str) or not environment.strip() or '\x00' in environment or len(environment) > 256
             or runtime_id is not None and not _identifier(runtime_id) or human not in (None, 'auto', 'file', 'feishu')
             or transport not in ('webhook', 'lark-cli') or type(a2aops) is not bool):
@@ -199,7 +210,8 @@ def load_daemon_config(path=None) -> DaemonConfig:
             raise DaemonError('config_invalid')
         authorizations[event_id, operation] = decision
     return DaemonConfig(directory, environment, runtime_id, tuple(recipients), human, a2aops,
-                        tuple((*pair, decision) for pair, decision in authorizations.items()), transport=transport)
+                        tuple((*pair, decision) for pair, decision in authorizations.items()),
+                        transport=transport, feishu_muted_codes=feishu_muted_codes)
 
 
 @contextmanager
@@ -777,7 +789,7 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         code_key = _key(registry.secret, 'daemon-code')
         code_alert_opened = False
         summary_channel = HumanChannel(root, mode=config.human_channel or 'file', transport=config.transport,
-                                       runner=managed)
+                                       runner=managed, muted_codes=config.feishu_muted_codes)
         if not dry_run:
             with conn:
                 _close(conn, 'local', code_key, DAEMON_CODE_STALE, state['code_loaded_at'], 'daemon_reloaded')
