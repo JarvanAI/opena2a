@@ -21,7 +21,7 @@ from test_rootorc_backup import CLAUDE, FIVE_HOURS, NOW
 
 class WakeTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.store = OperationPlans(self.root / 'rootorc-backup', clock=lambda: NOW)
         self.identity = ['fixture-authority', 'fixture-profile', 'fixture-rootorc']
         self.spec = {'runtime': 'fixture-runtime', 'workspace': 'worktree-fixture', 'worktree': str(self.root),

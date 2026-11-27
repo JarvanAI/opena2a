@@ -24,7 +24,7 @@ PAYLOAD = {'schema': 'opena2a.strategy_diff.v1', 'summary': {'changed': 1}, 'fix
 
 class DshTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.config = self.root / 'config'
         self.config.mkdir()
         self.home = self.root / 'home'

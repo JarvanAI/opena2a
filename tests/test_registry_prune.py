@@ -19,7 +19,7 @@ from test_registry_collect import RUNTIME, Topology, live_terminal
 class RegistryPruneTest(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.db = Path(folder) / 'agents.sqlite'
+        self.db = Path(folder).resolve() / 'agents.sqlite'
         self.store = AgentRegistry(self.db)
         self.scope = AuthorityScope('local', 'fixture')
         self.enterContext(patch('opena2a.daemon.orca.resolve_orca', return_value='synthetic-orca'))

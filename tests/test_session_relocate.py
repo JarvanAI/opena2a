@@ -62,7 +62,7 @@ class RelocateExecutionTests(unittest.TestCase):
     def setUp(self):
         from opena2a.ops.operation_plan import OperationPlans
 
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.store = OperationPlans(self.root / 'state', clock=lambda: NOW)
         self.source = self.root / 'source' / 'fixture.jsonl'
         self.source.parent.mkdir()

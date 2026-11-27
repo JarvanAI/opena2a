@@ -22,7 +22,7 @@ from test_rootorc_backup import AGY, CLAUDE, FIVE_HOURS, NOW, WEEKLY
 
 class BackupBoundaries(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, {'OPENA2A_DATA_DIR': str(self.root / 'data'),
                                                   'OPENA2A_CONFIG_DIR': str(self.root / 'config')}))
         self.conn = self.enterContext(closing(open_db(self.root / 'fixture.sqlite')))

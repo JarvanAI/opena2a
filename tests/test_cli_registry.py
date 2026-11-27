@@ -17,7 +17,7 @@ class RegistryCliTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         config = self.root / 'config'
         config.mkdir()
         self.config = config

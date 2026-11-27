@@ -206,7 +206,8 @@ class DeliveryTests(unittest.TestCase):
         calls = []
         channel = HumanChannel(self.root / 'private', env={'DISPLAY': ':77'},
                                runner=lambda argv, **kwargs: calls.append(argv))
-        with patch('opena2a.daemon.delivery.is_linux', return_value=True):
+        with (patch('opena2a.daemon.delivery.is_macos', return_value=False),
+              patch('opena2a.daemon.delivery.is_linux', return_value=True)):
             self.assertEqual(channel.notify(self.event, START), 'recorded')
         self.assertEqual(calls, [['notify-send', 'OpenA2A runtime alert', self.event.id]])
         if os.name == 'posix':
