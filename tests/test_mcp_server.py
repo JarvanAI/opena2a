@@ -24,7 +24,8 @@ from opena2a.timeutil import format_utc
 TOOLS = {
     'opena2a_recommend', 'opena2a_registry_list', 'opena2a_registry_show',
     'opena2a_quota_capacity', 'opena2a_quota_usage', 'opena2a_models_cost',
-    'opena2a_strategy_check', 'opena2a_daemon_health', 'opena2a_session_search', 'opena2a_playbook_read',
+    'opena2a_strategy_check', 'opena2a_daemon_health', 'opena2a_session_search',
+    'opena2a_playbook_read', 'opena2a_capabilities_list',
 }
 
 
@@ -396,6 +397,55 @@ class ToolTests(unittest.TestCase):
             result = self.tool_result('playbook_read')
         self.assertTrue(result['isError'])
         self.assertEqual(json.loads(result['content'][0]['text']), {'error': 'tool_failed'})
+
+    def test_capabilities_list_filters_sanitizes_and_degrades_gracefully(self):
+        with patch('opena2a.mcp_server._resolve_capvault', return_value=None):
+            self.assertEqual(self.tool('capabilities_list'), {'available': False, 'capabilities': []})
+
+        fake_addr = 'fixture' + '@' + 'corp.invalid'
+        fake_payload = {
+            'schema_version': 1,
+            'updated_at': '2030-01-01T00:00:00Z',
+            'vault_file': '/private/local/capabilities.enc.yaml',
+            'capabilities': {
+                'deepseek_baiyao_primary': {
+                    'name': 'Company DeepSeek',
+                    'scope': 'company-baiyao',
+                    'category': 'llm_api',
+                    'sync_magpie': True,
+                    'purpose': f'Owner contact {fake_addr}',
+                    'secret': 'ENC[AES256_GCM,should_never_leak]',
+                    'nested': {'api_key': 'bad', 'contact': fake_addr, 'tags': ['ok', 'ENC[AES256_GCM,drop]']},
+                    'source_doc': 'private.md',
+                    'has_secret': True,
+                },
+                'huggingface_personal': {
+                    'name': 'HuggingFace',
+                    'scope': 'personal',
+                    'category': 'tool',
+                    'sync_magpie': False,
+                    'purpose': 'Datasets',
+                    'has_secret': True,
+                },
+            },
+        }
+        fake_proc = subprocess.CompletedProcess(['capvault', 'catalog'], 0, json.dumps(fake_payload), '')
+        with (patch('opena2a.mcp_server._resolve_capvault', return_value='/usr/bin/capvault'),
+              patch('subprocess.run', return_value=fake_proc)):
+            res = self.tool('capabilities_list', scope='company-baiyao')
+        self.assertTrue(res['available'])
+        self.assertEqual(len(res['capabilities']), 1)
+        item = res['capabilities'][0]
+        self.assertEqual(item['id'], 'deepseek_baiyao_primary')
+        self.assertEqual(item['magpie_id'], 'deepseek-baiyao-primary')
+        self.assertNotIn('secret', item)
+        self.assertNotIn('source_doc', item)
+        self.assertNotIn('vault_file', res)
+        self.assertNotIn(fake_addr, json.dumps(res))
+        self.assertIn('<email>', item['purpose'])
+        self.assertEqual(item['nested'], {'contact': '<email>', 'tags': ['ok']})
+        self.assertEqual(self.tool_reply('capabilities_list', category='invalid')['error']['code'], -32602)
+        self.assertEqual(self.tool_reply('capabilities_list', extra=True)['error']['code'], -32602)
 
 
 if __name__ == '__main__':

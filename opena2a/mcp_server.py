@@ -162,6 +162,80 @@ def _playbook_read(name=None):
     return {**asdict(book), 'body': read_body(book)}
 
 
+_CAP_SECRET_KEYS = frozenset({
+    'secret', 'token', 'password', 'access_secret', 'api_key',
+    'extra_credentials', 'extra_secrets', 'vault_file', 'source_doc',
+})
+
+
+def _resolve_capvault():
+    import os
+    from pathlib import Path
+    import shutil
+
+    override = os.environ.get('CAPVAULT_BIN')
+    if override:
+        path = Path(override)
+        return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+    local = Path.home() / '.local' / 'bin' / 'capvault'
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return shutil.which('capvault')
+
+
+def _sanitize_cap_value(value, redact):
+    if isinstance(value, str):
+        return None if value.startswith('ENC[') else redact(value)
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            cleaned = _sanitize_cap_value(item, redact)
+            if cleaned is not None:
+                out.append(cleaned)
+        return out
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if str(key) in _CAP_SECRET_KEYS:
+                continue
+            cleaned = _sanitize_cap_value(item, redact)
+            if cleaned is not None:
+                out[str(key)] = cleaned
+        return out
+    return value
+
+
+def _capabilities_list(category=None, scope=None):
+    import subprocess
+
+    from .redact import redact_emails
+
+    capvault_bin = _resolve_capvault()
+    if not capvault_bin:
+        return {'available': False, 'capabilities': []}
+    cmd = [capvault_bin, 'catalog']
+    if category is not None:
+        cmd.extend(['--category', category])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError('capvault_catalog_failed')
+    raw = json.loads(proc.stdout)
+    items = []
+    for cid, entry in (raw.get('capabilities') or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if scope is not None and entry.get('scope') != scope:
+            continue
+        clean = _sanitize_cap_value(entry, redact_emails)
+        if not isinstance(clean, dict):
+            continue
+        clean['id'] = str(cid)
+        if clean.get('sync_magpie') is True:
+            clean['magpie_id'] = re.sub(r'[^a-z0-9-]+', '-', str(cid).lower()).strip('-')
+        items.append(clean)
+    return {'available': True, 'updated_at': raw.get('updated_at'), 'capabilities': items}
+
+
 _TEXT = {'type': 'string', 'minLength': 1}
 _SEARCH_LIMIT = 100
 _TOOLS = {
@@ -191,6 +265,10 @@ _TOOLS = {
                                 'limit': {'type': 'integer', 'minimum': 1, 'maximum': _SEARCH_LIMIT, 'default': 10},
                                 'provider': _TEXT}, ('query',)),
     'opena2a_playbook_read': (_playbook_read, 'List playbooks or read one by ID.', {'name': _TEXT}, ()),
+    'opena2a_capabilities_list': (_capabilities_list,
+                                  'List secret-free local AI API and tool capabilities from capvault without decrypting secrets.',
+                                  {'category': {**_TEXT, 'enum': ['llm_api', 'tool', 'subscription']},
+                                   'scope': _TEXT}, ()),
 }
 
 

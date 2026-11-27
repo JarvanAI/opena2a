@@ -565,10 +565,11 @@ def check_package():
             raise CheckFailure('Installed MCP help is missing a supported mode.')
         result = _run([str(entrypoint), 'mcp', '--list-tools'], cwd=temp, env=env, timeout=15)
         tools = json.loads(result.stdout)
-        if len(tools) != 10 or {tool['name'] for tool in tools} != {
+        if len(tools) != 11 or {tool['name'] for tool in tools} != {
             'opena2a_recommend', 'opena2a_registry_list', 'opena2a_registry_show',
             'opena2a_quota_capacity', 'opena2a_quota_usage', 'opena2a_models_cost',
-            'opena2a_strategy_check', 'opena2a_daemon_health', 'opena2a_session_search', 'opena2a_playbook_read',
+            'opena2a_strategy_check', 'opena2a_daemon_health', 'opena2a_session_search',
+            'opena2a_playbook_read', 'opena2a_capabilities_list',
         }:
             raise CheckFailure('Installed MCP tool listing does not match the expected tools.')
         result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
