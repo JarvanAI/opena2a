@@ -25,12 +25,11 @@ class PackagedPlaybookTests(unittest.TestCase):
                          'dispatch_recorded', 'strategy diff', '--mark-reviewed'):
             self.assertIn(evidence, body)
 
-    def test_agyw_launch_supports_agy_through_1_5_14(self):
+    def test_tested_versions_are_records_not_gates(self):
         playbook = load_playbooks()['P-agyw-launch']
-        installed = {'agyw': '0.3.0', 'agy': '1.5.14', 'orca': '1.4.263'}
 
-        self.assertTrue(playbook.supports(installed))
-        self.assertFalse(playbook.supports({**installed, 'agy': '1.5.15'}))
+        self.assertEqual(playbook.versions['agy'], {'min': '1.5.13', 'max': '1.5.14'})
+        self.assertFalse(hasattr(playbook, 'supports'))
 
     def test_list_works_without_user_configuration(self):
         out, err = io.StringIO(), io.StringIO()
@@ -122,11 +121,3 @@ class PlaybookTests(unittest.TestCase):
             with self.subTest(source=source):
                 (self.root / 'index.toml').write_text(source, encoding='utf-8')
                 self.assertEqual(self.cli(), (2, '', 'playbook_index_invalid\n'))
-
-    def test_version_range_is_closed_and_known(self):
-        playbook = load_playbooks(self.root)['P-codex-switch']
-        for version in ('1.2.9', '1.2.10', '1.2.11'):
-            self.assertTrue(playbook.supports({'codex': version}))
-        for version in ('1.2.8', '1.2.12', '1.2.10-dev', ''):
-            self.assertFalse(playbook.supports({'codex': version}))
-        self.assertFalse(playbook.supports({}))

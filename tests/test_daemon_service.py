@@ -329,7 +329,7 @@ class ServiceTests(unittest.TestCase):
             _open(self.conn, 'quota_limit', 'account', KEY, 'fresh_quota', NOW,
                   account=account, agent='grok', pool='default')
         event_id = self.conn.execute('SELECT id FROM daemon_events').fetchone()[0]
-        args = dict(now=NOW, tool_versions={'grok-switch': '0.5.0', 'grok': '1.0.89'})
+        args = dict(now=NOW)
         self.assertEqual(record_playbook_advice(self.conn, event_id, **args), 'advice_only')
         self.assertEqual(record_playbook_advice(self.conn, event_id, **args), 'already_claimed')
         view = event_view(self.conn, event_id)
@@ -337,7 +337,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(view['advice']['evidence'], 'fresh_quota')
         self.assertNotIn('request_id', view['advice'])
 
-    def test_unknown_tool_version_stops_at_advice(self):
+    def test_tool_version_does_not_gate_advice(self):
         from opena2a.daemon.events import _open, event_view
         from opena2a.daemon.service import record_playbook_advice
 
@@ -345,9 +345,8 @@ class ServiceTests(unittest.TestCase):
             _open(self.conn, 'quota_limit', 'account', KEY, 'fresh_quota', NOW,
                   agent='codex', pool='default')
         event_id = self.conn.execute('SELECT id FROM daemon_events').fetchone()[0]
-        self.assertEqual(record_playbook_advice(self.conn, event_id, now=NOW, tool_versions={}),
-                         'unsupported_version')
-        self.assertEqual(event_view(self.conn, event_id)['advice']['code'], 'unsupported_version')
+        self.assertEqual(record_playbook_advice(self.conn, event_id, now=NOW), 'model_unverified')
+        self.assertEqual(event_view(self.conn, event_id)['advice']['code'], 'model_unverified')
 
     def test_continue_claim_is_persisted_before_mail_and_unknown_is_not_replayed(self):
         from opena2a.daemon.events import DetectionRules, detect_events, event_view

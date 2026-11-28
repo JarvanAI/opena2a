@@ -1,9 +1,8 @@
 # P-codex-switch
 
-Codex quota recovery is advisory. The review range is codex-auth 0.11.1,
-Codex CLI 0.169.1 and Orca 1.4.263. An unknown version, a version outside
-these ranges, a changed configuration shape or a failed verification requires
-rootorc review.
+Codex quota recovery is advisory. It was tested with codex-auth 0.11.1,
+Codex CLI 0.169.1 and Orca 1.4.263. Other versions are tried, not refused: each step checks its real result. A changed configuration shape
+or a failed verification requires rootorc review.
 
 ## Preconditions
 

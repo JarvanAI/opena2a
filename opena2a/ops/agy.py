@@ -6,10 +6,8 @@ from uuid import NAMESPACE_OID, uuid5
 
 from ..daemon.events import valid_event_id
 from ..timeutil import format_utc
-from .playbooks import load_playbooks
 
 
-AUTH_BOOK = 'P-agy-auth-repair'
 _KEY = re.compile(r'[a-f0-9]{64}')
 _ROUTE = ('token_exchange_failed', 'not_logged_in', 'token_expired')
 _PROBE = ('valid_token', 'region_restricted')
@@ -23,9 +21,8 @@ _EXIT_RESULTS = {
 }
 
 
-def repair_advice(*, versions, revision_verified, dependencies_verified, trigger, identity_matches):
-    if (not load_playbooks()[AUTH_BOOK].supports(versions) or revision_verified is not True
-            or dependencies_verified is not True):
+def repair_advice(*, revision_verified, dependencies_verified, trigger, identity_matches):
+    if revision_verified is not True or dependencies_verified is not True:
         return 'repair_review_required'
     if trigger in _ROUTE:
         return 'recommend_route'
@@ -40,10 +37,8 @@ def repair_result(exit_code):
     return _EXIT_RESULTS.get(exit_code, 'repair_unknown') if type(exit_code) is int else 'repair_unknown'
 
 
-def global_switch_advice(versions_verified, *, accepted_experiments=(), restored_sessions=0, observed_minutes=0):
+def global_switch_advice(*, accepted_experiments=(), restored_sessions=0, observed_minutes=0):
     """Record why global recovery still requires review; use isolated launch for new work."""
-    if versions_verified is not True:
-        return 'global_version_unverified'
     if (not set(accepted_experiments) >= {1, 2, 3, 4}
             or restored_sessions < 2 or observed_minutes < 60):
         return 'global_evidence_pending'

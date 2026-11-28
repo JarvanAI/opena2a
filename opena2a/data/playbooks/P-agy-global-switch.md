@@ -1,8 +1,9 @@
 # P-agy-global-switch
 
-The release uses Plan B. The review range for the global procedure is
-agy-auth 0.5.0, agyw 0.3.0, agy 1.5.13 or 1.5.14, and Orca 1.4.263. Unknown versions
-or configuration changes require review of the global path.
+The release uses Plan B. The global procedure was tested with agy-auth 0.5.0,
+agyw 0.3.0, agy 1.5.13 or 1.5.14 and Orca 1.4.263. Other versions are tried,
+not refused: each step checks its real result. An unreadable screen or a
+failed verification stops with its result code.
 
 ## Plan B — isolated worker for new work
 
@@ -104,8 +105,9 @@ the planned conversation in an `agy --conversation=<id>` hint. Stop on
 The updater can replace the PATH binary while a session still runs the
 old executable. OpenA2A checks the executable of each running process.
 The parent tab waits with `child_process` while its `--bg-updater` child
-runs. Shell restore checks the current PATH binary again and requires
-agy 1.5.13 or 1.5.14.
+runs. Shell restore resolves the current PATH binary again and pins it for
+the resume command. Configured MCP stdio servers are idle children and do
+not count as running work.
 
 If a tab becomes busy after a partial exit, the executor waits until the
 idle deadline. It then verifies the original account and restores the

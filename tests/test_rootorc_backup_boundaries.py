@@ -261,9 +261,7 @@ class BackupBoundaries(unittest.TestCase):
                  'model': 'gpt-6.2-astra', 'cli_model': 'gpt-6.2-astra', 'effort': 'high'}
         agy = {'agent': 'antigravity', 'account': AGY.id, 'profile': AGY.agyw_profile, 'pool': 'gemini',
                'model': 'gemini-4-neon', 'cli_model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
-        versions = {'orca': '1.4.263', 'agy': '1.5.13', 'agyw': '0.3.0'}
-        with (patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[codex, AGY]) as accounts,
-              patch('opena2a.daemon.service._playbook_versions', return_value=versions) as tools):
+        with patch('opena2a.ops.rootorc_handoff.load_accounts', return_value=[codex, AGY]) as accounts:
             prepared = host.prepare_launch(spec, cid, route, operation)
             self.assertEqual(prepared[1][:2], ('agent', 'launch'))
             self.assertEqual(prepared[1][prepared[1].index('--retry-launch') + 1], operation)
@@ -279,7 +277,6 @@ class BackupBoundaries(unittest.TestCase):
             self.assertEqual(reader.query.call_args.args[:2], ('terminal', 'rename'))
             self.assertNotIn('send', [call.args[1] for call in reader.query.call_args_list])
             self.assertIn('opena2a agy-launch', host.prepare_launch(spec, cid, agy, operation)[1][-1])
-            self.assertIn('P-agyw-launch', [call.args[0] for call in tools.call_args_list])
             accounts.return_value = [codex, replace(AGY, paused_until=date(2099, 1, 1))]
             with self.assertRaisesRegex(PlanError, 'backup_account_unavailable'):
                 host.prepare_launch(spec, cid, agy, operation)

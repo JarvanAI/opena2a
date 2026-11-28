@@ -91,7 +91,7 @@ recovery steps.
 | `backup_routes_unavailable` | Run `opena2a models inventory` and check the rootorc routing rules for an eligible independent route with a tracked, usable account and matching launch profile. |
 | `target_unverified` | Compare the terminal's full worktree ID and real path with `orca worktree show`. Use the matching local, active, non-bare worktree. |
 | `backup_plan_exists` | Find the existing plan with `opena2a rootorc backup --list`. Use its status to resume or follow the playbook's recovery steps. |
-| `unsupported_version` | Check `opena2a playbook list` for supported tool versions. Verify the Orca launch capabilities required by the selected route before retrying. |
+| `unsupported_version` | The Orca runtime lacks the launch capabilities the selected route needs. Update Orca or choose another route before retrying. |
 
 ## Rootorc daemon checks
 

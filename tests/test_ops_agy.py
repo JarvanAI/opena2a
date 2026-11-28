@@ -8,21 +8,20 @@ from opena2a.daemon.orca import RuntimeSnapshot, Session, match_screen
 from opena2a.store import open_db
 from test_daemon_delivery import KEY, SCOPE, START, AFTER_15, AFTER_30
 
-VERSIONS = {'agy': '1.5.13', 'orca': '1.4.263'}
 
 
 class AgyRepairTests(unittest.TestCase):
     def test_advice_checks_dependencies_and_event_identity(self):
         from opena2a.ops.agy import repair_advice
 
-        args = dict(versions=VERSIONS, revision_verified=True, dependencies_verified=True,
+        args = dict(revision_verified=True, dependencies_verified=True,
                     trigger='valid_token', identity_matches=True)
         self.assertEqual(repair_advice(**args), 'recommend_probe')
         for trigger in ('token_exchange_failed', 'not_logged_in', 'token_expired'):
             self.assertEqual(repair_advice(**(args | {'trigger': trigger})), 'recommend_route')
         for changes in (
             {'revision_verified': False}, {'dependencies_verified': False}, {'identity_matches': False},
-            {'versions': {}}, {'trigger': 'invented'},
+            {'trigger': 'invented'},
         ):
             self.assertEqual(repair_advice(**(args | changes)), 'repair_review_required')
 
@@ -92,15 +91,14 @@ class AgyGlobalRecoveryTests(unittest.TestCase):
         from opena2a.ops.agy import global_switch_advice
 
         for missing in range(1, 5):
-            self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4} - {missing},
+            self.assertEqual(global_switch_advice(accepted_experiments={1, 2, 3, 4} - {missing},
                                                   restored_sessions=2, observed_minutes=60),
                              'global_evidence_pending')
-        self.assertEqual(global_switch_advice(False), 'global_version_unverified')
-        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+        self.assertEqual(global_switch_advice(accepted_experiments={1, 2, 3, 4},
                                               restored_sessions=2, observed_minutes=59), 'global_evidence_pending')
-        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+        self.assertEqual(global_switch_advice(accepted_experiments={1, 2, 3, 4},
                                               restored_sessions=1, observed_minutes=60), 'global_evidence_pending')
-        self.assertEqual(global_switch_advice(True, accepted_experiments={1, 2, 3, 4},
+        self.assertEqual(global_switch_advice(accepted_experiments={1, 2, 3, 4},
                                               restored_sessions=2, observed_minutes=60), 'global_manual_review')
 
     def test_daemon_recommends_isolated_launch_for_agy_quota_event(self):
@@ -112,8 +110,7 @@ class AgyGlobalRecoveryTests(unittest.TestCase):
                 _open(conn, 'quota_limit', 'account', KEY, 'fresh_quota', START,
                       account='<agy-fixture>', agent='antigravity')
             event_id = conn.execute('SELECT id FROM daemon_events').fetchone()[0]
-            versions = VERSIONS | {'agy-auth': '0.5.0', 'agyw': '0.3.0'}
-            self.assertEqual(record_playbook_advice(conn, event_id, now=START, tool_versions=versions),
+            self.assertEqual(record_playbook_advice(conn, event_id, now=START),
                              'global_evidence_pending')
             advice = event_view(conn, event_id)['advice']
             self.assertEqual(advice['next_playbook'], 'P-agyw-launch')

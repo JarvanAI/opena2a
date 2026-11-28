@@ -9,7 +9,6 @@ import re
 import stat
 
 from ..catalog.inventory import parse_agy
-from ..daemon.service import _playbook_versions
 from ..quota.accounts import AccountError, load_accounts
 from ..quota.model import AGY_GROUP_POOLS, valid_percent
 from ..router.rules import load_route_rules
@@ -17,9 +16,7 @@ from ..platform_compat import private_file_ok, private_owner_ok
 from ..runner import CommandError
 from ..timeutil import utc_now
 from .agy_switch import SwitchError, agyw_home
-from .playbooks import load_playbooks
 
-_BOOK = 'P-agy-global-switch'
 _SELECTOR = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{2,127}')
 _TOKEN = Path('.gemini/antigravity-cli/antigravity-oauth-token')
 _PATH_OVERRIDES = ('AGY_AUTH_AGY_TOKEN_FILE', 'AGY_AUTH_AGY_SETTINGS_FILE', 'AGY_AUTH_HOME')
@@ -212,11 +209,6 @@ class AgyAccounts:
             raise SwitchError('identity_unverified')
         return account
 
-    def require_versions(self):
-        versions = _playbook_versions(_BOOK, self.tool)
-        if not load_playbooks()[_BOOK].supports(versions):
-            raise SwitchError('switch_version_unverified')
-
     def _credential_path(self, account):
         if account.agyw_profile is None:
             raise SwitchError('isolated_account_required')
@@ -263,7 +255,6 @@ class AgyAccounts:
         return {key: windows[key] for key in expected}
 
     def prepare_accounts(self, target, panes):
-        self.require_versions()
         original = self.active_account()
         account = self._account(target)
         snapshot = self._snapshot(account)
@@ -278,7 +269,6 @@ class AgyAccounts:
         return original, snapshot is None
 
     def import_target(self, target, original, panes=()):
-        self.require_versions()
         account = self._account(target)
         before = self.registry()
         home, path = self._credential_path(account)
@@ -296,7 +286,6 @@ class AgyAccounts:
         return 'imported' if compare_windows(needed, needed, self.now(), require_available=True) else 'import_quota_unavailable'
 
     def switch_account(self, target):
-        self.require_versions()
         registry = self.registry()
         entry = self._entry(registry, self._account(target))
         selector = entry['id']

@@ -348,14 +348,13 @@ class NativeRelocationTests(unittest.TestCase):
     def test_wrapped_source_exit_resume_and_target_readiness(self):
         from shutil import rmtree
 
-        inner = self.wrapped_claude('source', self.source, 100)
+        self.wrapped_claude('source', self.source, 100)
         self.runtime.run_state = self.runtime.registry = None
         plan, spec = self.plan()
         self.assertEqual(spec['shell'], [100, 100])
         self.assertEqual(spec['process'], [120, 120])
         self.assertEqual(spec['launcher'], 'wrapped')
         self.assertEqual(spec['argv'], [str(self.executable), '--effort', 'high', '--resume', SID])
-        self.assertEqual(self.runtime.version_commands[-1], str(inner))
         self.assertEqual(execute(self.store, plan, self.host, pid=301), 'operator_exit_required')
         self.assertFalse(self.host.source_exited(spec))
         rmtree(self.proc / '120')
@@ -702,13 +701,8 @@ class NativeRelocationTests(unittest.TestCase):
         with self.assertRaisesRegex(RelocateError, 'claude_session_unverified'):
             self.host.inspect('term_source', 'fixture-target')
 
-    def test_deleted_native_binary_resumes_with_current_version_checked_installation(self):
+    def test_deleted_native_binary_resumes_with_current_installation(self):
         native = self.native_executable(deleted=True)
-        self.runtime.version = '2.2.0'
-        with self.assertRaisesRegex(RelocateError, 'unsupported_version'):
-            self.host.inspect('term_source', 'fixture-target')
-        self.assertEqual(self.runtime.version_commands[-1], str(native))
-        self.runtime.version = '2.1.328'
         spec = self.host.inspect('term_source', 'fixture-target')
         self.assertEqual(spec['argv'][0], str(self.executable))
         native.parent.chmod(0o720)
@@ -723,11 +717,10 @@ class NativeRelocationTests(unittest.TestCase):
             self.host.inspect('term_source', 'fixture-target')
 
     def test_native_binary_can_be_named_claude_exe(self):
-        native = self.native_executable(deleted=False)
+        self.native_executable(deleted=False)
         spec = self.host.inspect('term_source', 'fixture-target')
         self.assertEqual(spec['argv'][0], str(self.executable))
         self.assertEqual(spec['launcher'], 'direct')
-        self.assertEqual(self.runtime.version_commands[-1], str(native))
 
     def test_rootorc_backup_rechecks_linked_config_and_deleted_binary(self):
         self.linked_config()
@@ -768,7 +761,7 @@ class NativeRelocationTests(unittest.TestCase):
                                        '--to', 'fixture-target', '--dry-run']), 2)
                 self.assertEqual(json.loads(out.getvalue()), {'code': expected})
 
-    def test_host_dry_run_validates_proc_versions_splits_memory_and_title(self):
+    def test_host_dry_run_validates_proc_splits_memory_and_title(self):
         target_memory = project_dir(self.config, self.target) / 'memory'
         target_memory.mkdir(parents=True)
         (target_memory / 'scope.md').write_text('Synthetic collision', encoding='utf-8')
@@ -791,10 +784,6 @@ class NativeRelocationTests(unittest.TestCase):
         with self.assertRaisesRegex(RelocateError, 'session_busy'):
             self.host.inspect('term_source', 'fixture-target')
         self.runtime.draft = ''
-        self.runtime.version = '2.2.0'
-        with self.assertRaisesRegex(RelocateError, 'unsupported_version'):
-            self.host.inspect('term_source', 'fixture-target')
-        self.runtime.version = '2.1.328'
         self.runtime.terminal_rows['term_split'] = dict(self.runtime.terminal_rows['term_source'], handle='term_split')
         with self.assertRaisesRegex(RelocateError, 'split_tab'):
             self.host.inspect('term_source', 'fixture-target')

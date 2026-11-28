@@ -10,10 +10,6 @@ from ..router.capacity import current_window
 from ..router.recommend import _capacity_rank, _eligible, _limiting_used_percent, _pool, _quota_evidence
 from ..router.rules import account_rule
 from ..timeutil import format_utc, utc_now
-from .playbooks import load_playbooks
-
-
-BOOK = 'P-codex-switch'
 
 
 @dataclass(frozen=True)
@@ -27,10 +23,8 @@ def _fresh(at, now, minutes):
 
 
 def advise_switch(conn, *, accounts, rows, active, has_credits, model, compatible_accounts,
-                  now, rules, quota_rules, versions, request):
+                  now, rules, quota_rules, request):
     """Suggest a target only for the existing model and verified account facts."""
-    if not load_playbooks()[BOOK].supports(versions):
-        return CodexAdvice('unsupported_version')
     now = format_utc(now)
     age_limit = quota_rules.age_minutes('codex-auth')
     if (active is None or active.status != 'known' or not is_account_id(active.account)

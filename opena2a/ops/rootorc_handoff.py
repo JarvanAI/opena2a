@@ -242,9 +242,6 @@ class RootorcHost(RelocationHost):
         return _system_quota(accounts, reader, now, max_age)
 
     def prepare_launch(self, spec, plan_id, route, operation_id):
-        from ..daemon.service import _playbook_versions
-        from .playbooks import load_playbooks
-
         reader = self.reader(spec['runtime'])
         selector = 'id:' + spec['workspace']
         if self.target(reader, selector) != (spec['workspace'], spec['worktree']):
@@ -252,13 +249,6 @@ class RootorcHost(RelocationHost):
         account = next((item for item in load_accounts(self.account_path) if item.id == route['account']), None)
         if not _account_matches(account, route, utc_now().astimezone().date(), load_route_rules()):
             raise PlanError('backup_account_unavailable')
-        books = load_playbooks()
-        book_ids = ['P-rootorc-handoff']
-        if route['agent'] == 'antigravity':
-            book_ids.append('P-agyw-launch')
-        for book_id in book_ids:
-            if not books[book_id].supports(_playbook_versions(book_id, self.runner)):
-                raise PlanError('unsupported_version')
         if route['agent'] == 'antigravity':
             launch = LaunchSpec('agyw', route['agent'], route['account'], route['cli_model'], route['effort'])
             args = launch_argv(launch, worktree=selector, spec_file='', account=account)

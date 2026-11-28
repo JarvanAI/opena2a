@@ -37,15 +37,6 @@ class Playbook:
     operation: str
     versions: dict[str, dict[str, str]]
 
-    def supports(self, installed):
-        try:
-            return all(
-                _version(bounds['min']) <= _version(installed.get(tool)) <= _version(bounds['max'])
-                for tool, bounds in self.versions.items()
-            )
-        except ValueError:
-            return False
-
 
 def resource_root():
     return files('opena2a').joinpath('data', 'playbooks')

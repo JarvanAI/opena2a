@@ -12,7 +12,6 @@ import stat
 from struct import iter_unpack
 
 from ..daemon.orca import _identifier, _object, _rows, _runs, match_screen
-from ..ops.playbooks import load_playbooks
 from ..paths import data_dir
 from ..platform_compat import is_posix, open_nofollow, private_mode_ok, private_owner_ok
 from ..runner import CommandError
@@ -20,7 +19,6 @@ from ..sessions import get_adapter
 from ..sessions.relocation import CLAUDE_EXECUTABLES, RelocationError, claude_config_root, claude_startup
 from .agy_switch_host import LocalHost, Process, session_leaders
 
-_VERSION = re.compile(r'\b(\d+\.\d+\.\d+)\b')
 _CLAUDE_ENV = ('HOME', 'CLAUDE_CONFIG_DIR', 'ORCA_CLAUDE_AGENT_VIEW_PLUGIN_DIR')
 _CLAUDE_SETUP_PROMPTS = tuple(re.compile(pattern, re.I) for pattern in (
     r'^\W*(?:choose|select)\b.*\b(?:theme|text style)\b',
@@ -356,13 +354,6 @@ class RelocationHost(LocalHost):
             raise RelocateError('destination_conflict')
         observed = self.claude(row, endpoint)
         self.idle(reader, endpoint)
-        versions = {}
-        for name, executable in (('orca', reader.executable), ('claude', str(observed.executable))):
-            output = self.runner([executable, '--version'], timeout=3)
-            match = _VERSION.search(output)
-            versions[name] = match[1] if match else None
-        if not load_playbooks()['P-session-relocate'].supports(versions):
-            raise RelocateError('unsupported_version')
         source_path = Path(endpoint.path).resolve(strict=True)
         files = get_adapter('claude').relocation(observed.config, source_path,
                                                 Path(destination).resolve(strict=True), observed.session, observed.argv)

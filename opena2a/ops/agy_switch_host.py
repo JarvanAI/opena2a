@@ -41,9 +41,6 @@ from .agy_switch_accounts import AgyAccounts
 from .agy_switch_routes import AgyRouting
 
 
-_AGY_VERSIONS = ('1.5.13', '1.5.14')
-_ORCA_VERSION = '1.4.263'
-_COMPOSER_VERSIONS = tuple((version, _ORCA_VERSION) for version in _AGY_VERSIONS)
 _AGY_DISCLOSURE = re.compile(r'^▸\s+(?:Thought\b|.*\s+\(ctrl\+o to expand\)$)')
 _PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s)?|'
                              r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
@@ -257,11 +254,21 @@ def _screen_bound(screen, pane):
             and screen.get('incarnationId', pane.incarnation) == pane.incarnation)
 
 
-def composer_state(screen, pane, versions):
-    if (versions not in _COMPOSER_VERSIONS
-            or screen.get('source') != 'screen' or not _screen_bound(screen, pane)):
+def composer_state(screen, pane):
+    # Any agy or Orca version is tried; an unrecognized layout reads as input_unknown.
+    if screen.get('source') != 'screen' or not _screen_bound(screen, pane):
         return ComposerFrame('input_unknown')
     return composer_frame(screen)
+
+
+def _mcp_commands(home):
+    """Configured stdio MCP servers; agy keeps them as idle child processes."""
+    try:
+        servers = json.loads((home / '.gemini' / 'config' / 'mcp_config.json').read_text(encoding='utf-8'))['mcpServers']
+        return frozenset((server['command'], *server.get('args', ())) for server in servers.values()
+                         if isinstance(server.get('command'), str))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset()
 
 
 def _proxy_activity(screen, top):
@@ -286,7 +293,6 @@ class LocalHost:
             raise SwitchError('default_home_required')
         self.account_path = account_path or config_dir() / 'accounts.toml'
         self.accounts = AgyAccounts(self.home, self.account_path, runner)
-        self.agy_versions = {}
         self.exit_shells = {}
         self.refreshed_switches = set()
         self.routing = AgyRouting(self.account_path, runner=self.accounts.tool)
@@ -695,34 +701,30 @@ class LocalHost:
         return _object(reader.query('terminal', 'read', '--terminal', pane.handle,
                                     '--screen', '--limit', '80').get('terminal'))
 
-    def _agy_version(self, pane):
-        proc = self.proc / str(pane.process[0])
-        try:
-            if read_process(proc).key != pane.process:
-                return None
-            version, _ = self._binary_version(proc / 'exe')
-            return version if read_process(proc).key == pane.process else None
-        except (CommandError, OSError, SwitchError, ValueError):
-            return None
-
     @staticmethod
     def _binary_key(executable):
         stat = executable.stat()
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
-    def _binary_version(self, executable):
-        key = self._binary_key(executable)
-        if key not in self.agy_versions:
-            version = self.accounts.tool([str(executable), '--version'], timeout=5).strip()
-            if self._binary_key(executable) != key:
-                raise SwitchError('agy_binary_changed')
-            self.agy_versions[key] = version
-        return self.agy_versions[key], key
+    def _busy_child(self, process, processes):
+        servers = None
+        for child in processes.values():
+            if child.parent != process.pid:
+                continue
+            if servers is None:
+                servers = _mcp_commands(self.home)
+            try:
+                argv = _process_argv(self.proc / str(child.pid))
+            except OSError:
+                return True
+            if not any(argv[-len(server):] == server for server in servers):
+                return True
+        return False
 
     def _composer(self, reader, pane, screen):
         # Orca 1.4.263 omits the screen incarnation. Callers bracket any
         # terminal write with the D44 endpoint and process checks.
-        frame = composer_state(screen, pane, (self._agy_version(pane), reader.version))
+        frame = composer_state(screen, pane)
         if frame.top is not None and match_screen(
                 'antigravity', screen['tail'][max(0, frame.top - 8):], waiting=True):
             return ComposerFrame('waiting_confirmation', top=frame.top)
@@ -763,7 +765,7 @@ class LocalHost:
             return InputProbe('waiting_idle', None, 'endpoint_unwritable')
         if _PROXY_INPUT not in reader.capabilities:
             return InputProbe('waiting_idle', None, 'capability_missing')
-        if any(child.parent == process.pid for child in processes.values()):
+        if self._busy_child(process, processes):
             return InputProbe('waiting_idle', None, 'child_process')
         if _proxy_activity(screen, frame.top):
             return InputProbe('waiting_idle', None, 'activity_marker')
@@ -791,7 +793,7 @@ class LocalHost:
             return InputProbe('waiting_idle', None, 'output_changed')
         if processes.get(process.pid) != process:
             return InputProbe('waiting_idle', None, 'process_changed')
-        if any(child.parent == process.pid for child in processes.values()):
+        if self._busy_child(process, processes):
             return InputProbe('waiting_idle', None, 'child_process')
         if state == 'menu_open':
             if close_menu is None:
@@ -959,8 +961,7 @@ class LocalHost:
         launcher = shutil.which('agy', path=search)
         if launcher is None or not launcher.isprintable():
             return None
-        version, key = self._binary_version(Path(launcher))
-        return (launcher, key) if version in _AGY_VERSIONS else None
+        return launcher, self._binary_key(Path(launcher))
 
     @staticmethod
     def _shell_ready(pane, endpoint, shell, processes):
@@ -993,7 +994,7 @@ class LocalHost:
             reader = self.reader()
             proof = self.exit_shells.get(self._exit_shell_key(pane))
             if (proof is None or proof.output_revision is None or argv != restore_argv(pane)
-                    or conversation_arg(argv) != proof.conversation or reader.version != _ORCA_VERSION
+                    or conversation_arg(argv) != proof.conversation
                     or _PROXY_INPUT not in reader.capabilities):
                 return 'restore_review'
             first, shell, processes = self._bound_terminal(reader, pane)

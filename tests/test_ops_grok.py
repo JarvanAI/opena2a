@@ -5,7 +5,6 @@ from opena2a.quota.collect import QuotaRow
 from test_daemon_delivery import START
 
 
-VERSIONS = {'grok-switch': '0.5.0', 'grok': '1.0.89'}
 GLOBAL = '<grok-global>'
 TARGET = '<grok-next>'
 ROW = QuotaRow(TARGET, 'grok', 'default', 'weekly', 30, '2031-05-05T12:00:00Z', START,
@@ -16,7 +15,7 @@ class GrokPlaybookTests(unittest.TestCase):
     def advise(self, **changes):
         from opena2a.ops.grok import advise_isolation
 
-        params = dict(versions=VERSIONS, global_account=GLOBAL, target=TARGET, rows=(ROW,), now=START,
+        params = dict(global_account=GLOBAL, target=TARGET, rows=(ROW,), now=START,
                       quota_checks={'expired': (0, 0), 'near_expiry': (0, 0), 'unauthorized': (0, 0)},
                       shared_lock_verified=True, approved=True)
         return advise_isolation(**(params | changes))
@@ -36,7 +35,6 @@ class GrokPlaybookTests(unittest.TestCase):
         self.assertEqual(self.advise(global_account=None), 'target_unverified')
         for rows in ((), (replace(ROW, used_percent=100),), (replace(ROW, flags=('stale',)),)):
             self.assertEqual(self.advise(rows=rows), 'quota_unavailable')
-        self.assertEqual(self.advise(versions={}), 'unsupported_version')
 
     def test_unavailable_oauth_requires_human_review(self):
         from opena2a.ops.grok import isolation_result

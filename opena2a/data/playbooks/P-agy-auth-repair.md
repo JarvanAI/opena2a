@@ -1,7 +1,7 @@
 # P-agy-auth-repair
 
-Review range: agy 1.5.13 and Orca 1.4.263 with a locally verified revision of
-`repair_agy_access.py`. Stop for rootorc review if a version, the script
+Tested with agy 1.5.13 and Orca 1.4.263 and a locally verified revision of
+`repair_agy_access.py`. Other versions are tried, not refused: each step checks its real result. Stop for rootorc review if the script
 revision, the proxy dependency structure or an account binding is unknown.
 
 ## Preconditions and procedure

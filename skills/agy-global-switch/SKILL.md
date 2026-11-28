@@ -91,8 +91,8 @@ Use `restore` and `check-restore` for each tab. The executor checks the
 original shell prompt and output after exit. A supported right-side status,
 such as a zsh exit code, can follow the prompt prefix. The executor sends
 Ctrl+U alone, rereads the shell, then sends the resume command with Enter.
-The PATH binary must be agy 1.5.13 or 1.5.14. On `restore_review`, have
-rootorc check the shell and version. `shell_input_leak` identifies extra
+The executor pins the current PATH binary of any version for the resume.
+On `restore_review`, have rootorc check the shell and binary. `shell_input_leak` identifies extra
 shell output after the resume hint. Other tabs still receive a manual
 restore receipt. A manual resume with the original binding and planned
 arguments can be checked directly.

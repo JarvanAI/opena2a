@@ -16,7 +16,6 @@ from test_daemon_delivery import KEY, SCOPE, START, AFTER_15
 RESET = '2031-06-01T00:00:00Z'
 FROM = '<codex-old>'
 TARGET = '<codex-new>'
-VERSIONS = {'codex-auth': '0.11.1', 'codex': '0.169.1', 'orca': '1.4.263'}
 EVENT = 'evt_' + 'a' * 32
 
 
@@ -44,7 +43,7 @@ class CodexPlaybookTests(unittest.TestCase):
 
         args = dict(accounts=self.accounts, rows=self.rows, active=ActiveAccount(FROM, START, 'known'),
                     has_credits=False, model=self.model, compatible_accounts={TARGET}, now=START,
-                    rules=load_route_rules(), quota_rules=load_quota_rules(), versions=VERSIONS,
+                    rules=load_route_rules(), quota_rules=load_quota_rules(),
                     request=RouteRequest('suborc', 'investigation'))
         return advise_switch(self.conn, **(args | changes))
 
@@ -62,7 +61,6 @@ class CodexPlaybookTests(unittest.TestCase):
                      self.rows[:-1] + [replace(self.rows[-1], flags=('stale',))]):
             self.assertEqual(self.advise(rows=rows).code, 'compatible_quota_unavailable')
         self.assertEqual(self.advise(compatible_accounts=set()).code, 'compatible_quota_unavailable')
-        self.assertEqual(self.advise(versions={}).code, 'unsupported_version')
 
     def test_fresh_verified_stop_required(self):
         self.assertEqual(self.advise(rows=self.rows[1:]).code, 'quota_stop_unverified')

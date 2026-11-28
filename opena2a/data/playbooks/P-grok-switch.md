@@ -1,8 +1,7 @@
 # P-grok-switch
 
-Review range: GrokSwitch 0.5.0 and Grok 1.0.89. The service gives advice.
-Unknown versions, configuration changes and failed verification require
-rootorc review.
+Tested with GrokSwitch 0.5.0 and Grok 1.0.89. The service gives advice.
+Other versions are tried, not refused: each step checks its real result. Configuration changes and failed verification require rootorc review.
 
 ## Preconditions
 

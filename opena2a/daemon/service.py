@@ -37,7 +37,7 @@ from ..quota.refresh import pending_sources, request_refresh
 from ..quota.retention import prune_quota_history
 from ..router.recommend import unused_quota_windows
 from ..router.rules import load_route_rules
-from ..runner import ORCA_MAIL_REJECTIONS, CommandError, resolve_orca, run_command
+from ..runner import ORCA_MAIL_REJECTIONS, CommandError, run_command
 from ..store import open_db
 from ..timeutil import format_utc, utc_now
 from .delivery import (
@@ -52,8 +52,6 @@ from .orca import ObservationCursor, RegistryConfig, _identifier, _key, observe_
 _PACKAGE = Path(__file__).resolve().parents[1]
 _DATA = _PACKAGE / 'data'
 _NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}')
-_TOOL_VERSION = re.compile(r'(?:^|\s)[vV]?([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)')
-_TOOLS = ('agy', 'agy-auth', 'agyw', 'codex', 'codex-auth', 'grok', 'grok-switch', 'orca')
 _RESULT = re.compile(r'(?:(?:exit_-?[0-9]{1,3})|ok|timeout|not_installed|os_error|stopped|no_data|bad_json|'
                      r'output_limit|schema|orca_cli_missing|unknown)')
 _CYCLE_ERRORS = (
@@ -392,7 +390,7 @@ def record_account_authorization(conn, event_id, operation, decision, now):
     return decision
 
 
-def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=None, agy_context=None):
+def record_playbook_advice(conn, event_id, *, now, codex_context=None, agy_context=None):
     view = event_view(conn, event_id, minimal=True)
     if view is None or view['severity'] == 'human' or view['playbook'] is None:
         return 'event_unavailable'
@@ -402,20 +400,18 @@ def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=
         return 'playbook_unavailable'
     account = None
     if book.operation == 'agy_global_switch':
-        result = global_switch_advice(book.supports(tool_versions))
-    elif not book.supports(tool_versions):
-        result = 'unsupported_version'
+        result = global_switch_advice()
     elif book.operation == 'codex_switch':
         result = 'model_unverified'
         if codex_context is not None:
-            advice = advise_switch(conn, now=now, versions=tool_versions, **codex_context)
+            advice = advise_switch(conn, now=now, **codex_context)
             result, account = advice.code, advice.account
     elif book.operation == 'grok_switch':
-        result = advise_isolation(versions=tool_versions, global_account=view.get('account'),
+        result = advise_isolation(global_account=view.get('account'),
                                   target=None, rows=(), now=now,
                                   approved=account_write_status(conn, event_id, 'grok_isolated_run') == 'approved')
     elif book.operation == 'agy_auth_repair':
-        result = repair_advice(versions=tool_versions, **agy_context) if agy_context else 'repair_review_required'
+        result = repair_advice(**agy_context) if agy_context else 'repair_review_required'
     elif book.operation == 'rootorc_handoff':
         result = 'manual_review_required'
     else:
@@ -431,25 +427,6 @@ def record_playbook_advice(conn, event_id, *, now, tool_versions, codex_context=
             WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
         """, (request, book.operation, now, now, result, account, event_id)).rowcount
     return result if saved else 'already_claimed'
-
-
-def _playbook_versions(book_id, runner):
-    try:
-        book = load_playbooks()[book_id]
-    except (PlaybookError, KeyError):
-        return {}
-    versions = {}
-    for tool in (tool for tool in _TOOLS if tool in book.versions):
-        command = resolve_orca() if tool == 'orca' else tool
-        if command is None:
-            continue
-        try:
-            version = _TOOL_VERSION.search(runner([command, '--version'], timeout=5))
-        except (CommandError, OSError, ValueError, TypeError):
-            continue
-        if version:
-            versions[tool] = version[1]
-    return versions
 
 
 def _daily_summary(conn, channel, now, *, registry=None, runner=run_command):
@@ -615,15 +592,14 @@ def run_cycle(
                     SELECT 1 FROM daemon_events WHERE id = ? AND closed_at IS NULL AND resolved_at IS NULL
                         AND NOT EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = ? AND step = 'advice')
                 """, (event.id, event.id)).fetchone():
-                    schedule_advice(event.id, book_id, now)
+                    schedule_advice(event.id, now)
                     break
         if schedule_continuation is not None and snapshot.complete:
             for event in events:
                 if event.code != 'agy_unauthorized' or not conn.execute("""
                     SELECT 1 FROM daemon_events AS e
                     WHERE e.id = ? AND e.closed_at IS NULL AND e.resolved_at IS NULL
-                      AND EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = e.id AND step = 'advice'
-                                  AND result_code <> 'unsupported_version')
+                      AND EXISTS (SELECT 1 FROM playbook_runs WHERE event_id = e.id AND step = 'advice')
                       AND NOT EXISTS (SELECT 1 FROM agy_401_attempts WHERE event_id = e.id)
                 """, (event.id,)).fetchone():
                     continue
@@ -764,18 +740,14 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
         with closing(open_db(path)) as other:
             return run_event(other, root, event_id, now=now, harness=ops_harness)
 
-    def advise(event_id, book_id, now):
-        versions = _playbook_versions(book_id, managed)
+    def advise(event_id, now):
         with closing(open_db(path)) as other:
-            return record_playbook_advice(other, event_id, now=now, tool_versions=versions)
+            return record_playbook_advice(other, event_id, now=now)
 
     def continue_401(event, session, snapshot, now):
         adapter = transport if transport is not None else OrcaTransport(snapshot, summary_channel, runner=managed)
         if not hasattr(adapter, 'send_401_continue'):
             return 'agy_continue_unverified'
-        versions = _playbook_versions('P-agy-auth-repair', managed)
-        if not load_playbooks()['P-agy-auth-repair'].supports(versions):
-            return 'unsupported_version'
         with closing(open_db(path)) as other:
             return advance_401_mail(other, event, session, adapter, now=now)
 
@@ -822,12 +794,12 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                 if ops_future is None and not stop.is_set():
                     ops_future = ops_executor.submit(reason, event_id, now)
 
-            def schedule_advice(event_id, book_id, now):
+            def schedule_advice(event_id, now):
                 nonlocal recovery_future
                 if once:
-                    advise(event_id, book_id, now)
+                    advise(event_id, now)
                 elif recovery_future is None and not stop.is_set():
-                    recovery_future = recovery_executor.submit(advise, event_id, book_id, now)
+                    recovery_future = recovery_executor.submit(advise, event_id, now)
 
             def schedule_continuation(event, session, snapshot, now):
                 nonlocal recovery_future
@@ -878,8 +850,6 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                 recovery_future = None
                         if recovery_status in _DEGRADED:
                             codes.add(recovery_status)
-                        if recovery_status == 'unsupported_version':
-                            codes.add('playbook_review_required')
                         state['sources'] = _latest_sources(conn)
                         write_heartbeat()
                         codes.update(maintain(conn, root, registry.secret, accounts, now, rules, quota_rules))

@@ -16,7 +16,6 @@ from unittest.mock import Mock, patch
 from opena2a.__main__ import main
 
 
-COMPOSER_VERSIONS = ('1.5.13', '1.4.263')
 COMPOSER_RULE = '─' * 32
 AGY_STATUS_FOOTER = '[Model (XHigh)] [/project] [main] [21%] [title] [id:00000000]'
 
@@ -234,7 +233,6 @@ class AgySwitchTests(unittest.TestCase):
                     with (patch.object(host, '_bound_terminal',
                                        return_value=(_endpoint(row), processes[100], processes)),
                           patch.object(host, '_read_screen', return_value=composer_screen(census.panes[0], '>')),
-                          patch.object(host, '_agy_version', return_value='1.5.14'),
                           patch.object(reader, 'version', '1.4.263', create=True),
                           patch.object(reader, 'capabilities', {'terminal.send-approval-guard.v1'}, create=True)):
                         self.assertEqual(host.proxy_idle(census.panes[0]), ('waiting_idle', 'child_process'))
@@ -448,7 +446,6 @@ class AgySwitchTests(unittest.TestCase):
         menu['tailRows'][2]['wrapped'] = normal['tailRows'][2]['wrapped'] = True
         with (patch.object(host, 'reader', return_value=reader),
               patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})),
-              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_read_screen') as read,
               patch('opena2a.ops.agy_switch_host.draft_cli')):
             authorize = lambda action: action()
@@ -742,8 +739,8 @@ class AgySwitchTests(unittest.TestCase):
 
         pane = self.make_plan().tabs['tab-1']
 
-        def parse(screen, versions=COMPOSER_VERSIONS):
-            frame = composer_state(screen, pane, versions)
+        def parse(screen):
+            frame = composer_state(screen, pane)
             return frame.state, frame.draft
 
         self.assertEqual(parse(composer_screen(pane, '>')), ('empty', ''))
@@ -770,10 +767,6 @@ class AgySwitchTests(unittest.TestCase):
             composer_screen(pane, '>', source='stream'),
         ):
             self.assertEqual(parse(screen), ('input_unknown', None))
-        for sample in (screen, menu, composer_screen(pane, '>'), composer_screen(pane, '>', '  fixture')):
-            self.assertEqual(parse(sample, ('1.5.14', '1.4.263')), parse(sample))
-        self.assertEqual(parse(composer_screen(pane, '>'), ('1.5.15', '1.4.263')), ('input_unknown', None))
-        self.assertEqual(parse(composer_screen(pane, '>'), ('1.5.13', '1.4.264')), ('input_unknown', None))
 
         for prefix in ([], ['─' * 12, 'fixture conversation']):
             screen = composer_screen(pane, '  continuation')
@@ -809,6 +802,8 @@ class AgySwitchTests(unittest.TestCase):
 
         pane = self.make_plan().tabs['tab-1']
         host = object.__new__(LocalHost)
+        # No procfs entry or MCP configuration: every child is busy.
+        host.proc = host.home = Path('/nonexistent-fixture')
         shell = Process(100, 1, 100, 100, 15, 102, 80, 'shell')
         process = Process(102, 100, 102, 100, 15, 102, 500, 'agy')
         endpoint = SimpleNamespace(incarnation=pane.incarnation, handle=pane.handle, workspace='fixture',
@@ -820,7 +815,6 @@ class AgySwitchTests(unittest.TestCase):
         screen = composer_screen(pane, '>')
         with (patch.object(host, 'reader', return_value=reader),
               patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})) as bound,
-              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_read_screen') as read,
               patch('opena2a.ops.agy_switch_host.draft_cli')):
             for prefix, reason in (
@@ -901,7 +895,6 @@ class AgySwitchTests(unittest.TestCase):
         with (patch.object(host, 'reader', return_value=reader),
               patch.object(host, '_bound_terminal') as binding,
               patch.object(host, '_read_screen', return_value=screen),
-              patch.object(host, '_agy_version', return_value='1.5.14'),
               patch('opena2a.ops.agy_switch_host.draft_cli'),
               patch('opena2a.ops.agy_switch_host._open_pidfd', return_value=40) as pidfd,
               patch('opena2a.ops.agy_switch_host.read_process') as proc,
@@ -1002,7 +995,7 @@ class AgySwitchTests(unittest.TestCase):
             self.assertEqual(host.restore(pane, restore_argv(pane), 'fixture-nonce'), 'restore_review')
             reader.query.assert_called_once_with('terminal', 'send', '--terminal', pane.handle, '--text', '\x15')
 
-    def test_restore_launcher_pins_the_shell_path_executable_and_version(self):
+    def test_restore_launcher_pins_the_shell_path_executable_of_any_version(self):
         from opena2a.ops.agy_switch_host import LocalHost, Process
 
         host = object.__new__(LocalHost)
@@ -1016,12 +1009,35 @@ class AgySwitchTests(unittest.TestCase):
             launcher.parent.mkdir()
             launcher.touch(mode=0o700)
             with (patch.object(host, 'environment', return_value={'PATH': 'bin'}),
-                  patch.object(host, '_binary_version') as version):
-                for supported in ('1.5.13', '1.5.14', '1.5.15'):
-                    version.return_value = supported, (1, 2, 3, 4)
-                    expected = None if supported == '1.5.15' else (str(launcher), (1, 2, 3, 4))
-                    self.assertEqual(host._restore_launcher(shell), expected)
-                    version.assert_called_with(launcher)
+                  patch.object(host, '_binary_key', return_value=(1, 2, 3, 4)) as key):
+                self.assertEqual(host._restore_launcher(shell), (str(launcher), (1, 2, 3, 4)))
+                key.assert_called_with(launcher)
+
+    def test_configured_mcp_servers_do_not_count_as_busy_children(self):
+        from opena2a.ops.agy_switch_host import LocalHost, Process
+
+        host = object.__new__(LocalHost)
+        agy = Process(102, 100, 102, 100, 15, 102, 90, 'agy')
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            host.proc, host.home = root / 'proc', root / 'home'
+            config = host.home / '.gemini' / 'config' / 'mcp_config.json'
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({'mcpServers': {'fixture': {'command': '/fixture/server', 'args': ['mcp', '--serve']}}}),
+                              encoding='utf-8')
+
+            def child(pid, *argv):
+                (host.proc / str(pid)).mkdir(parents=True)
+                (host.proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in argv) + b'\0')
+                return Process(pid, agy.pid, pid, 100, 0, 0, 95, 'child')
+
+            server = child(103, '/usr/bin/python3', '/fixture/server', 'mcp', '--serve')
+            tool = child(104, '/bin/sh', '-c', 'fixture tool call')
+            self.assertFalse(host._busy_child(agy, {102: agy}))
+            self.assertFalse(host._busy_child(agy, {102: agy, 103: server}))
+            self.assertTrue(host._busy_child(agy, {102: agy, 103: server, 104: tool}))
+            config.write_text('{}', encoding='utf-8')
+            self.assertTrue(host._busy_child(agy, {102: agy, 103: server}))
 
     def test_bracketed_paste_strips_control_sequences_and_keeps_draft_out_of_os_argv(self):
         from shutil import which
@@ -1061,7 +1077,6 @@ class AgySwitchTests(unittest.TestCase):
         draft = 'fixture\nfixture\nfixture'
         with (patch.object(host, 'reader', return_value=reader),
               patch.object(host, '_bound_terminal', return_value=(endpoint, shell, {102: process})),
-              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_terminals', return_value=[row]),
               patch.object(host, '_agent_states', return_value={('fixture', 't:l'): 'idle'}) as activity,
               patch.object(host, '_read_screen') as read,
@@ -1268,8 +1283,7 @@ class AgySwitchTests(unittest.TestCase):
             accounts = AgyAccounts(home, config, lambda argv, **kwargs: calls.append(argv) or '{}')
             with (patch.object(accounts, 'registry', side_effect=[before, dict(before, unexpected={})]),
                   patch.object(accounts, 'active_account', return_value='<agy-pro>'),
-                  patch.object(accounts, 'isolated_identity', return_value=True),
-                  patch.object(accounts, 'require_versions')):
+                  patch.object(accounts, 'isolated_identity', return_value=True)):
                 self.assertEqual(accounts.import_target('<agy-free>', '<agy-pro>'), 'import_set_changed')
             self.assertEqual(calls, [['agy-auth', 'import', str(path), '--json']])
 
@@ -1391,7 +1405,6 @@ class AgySwitchTests(unittest.TestCase):
         host = object.__new__(LocalHost)
         self.host.continue_mail = host.continue_mail
         with (patch.object(host, 'reader', return_value=SimpleNamespace(query=query, version='1.4.263')),
-              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_bound_terminal', return_value=(_endpoint(row), shell, {pid: process})),
               patch.object(host, '_read_screen', return_value=screen),
               patch.object(self.host, 'continuation_input', wraps=self.host.continuation_input) as input_probe):
@@ -1446,7 +1459,6 @@ class AgySwitchTests(unittest.TestCase):
         self.host.continuation_input = host.continuation_input
         screen = composer_screen(plan.tabs['tab-1'], '>')
         with (patch.object(host, 'reader', return_value=SimpleNamespace(capabilities=(), version='1.4.263')),
-              patch.object(host, '_agy_version', return_value='1.5.13'),
               patch.object(host, '_continuation_target'),
               patch.object(host, '_read_screen', return_value=screen)):
             self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_failed')
