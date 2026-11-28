@@ -922,15 +922,27 @@ class AgySwitchTests(unittest.TestCase):
             send.assert_called_once_with(40, signal.SIGTERM)
             self.assertTrue(all(call.args[:2] == ('terminal', 'read') and '--cursor' in call.args
                                 for call in reader.query.call_args_list))
-            for lines in ([], ['agy --conversation=fixture-other']):
-                with self.subTest(lines=lines):
-                    host.exit_shells.clear()
-                    send.reset_mock()
-                    binding.side_effect = (live,) * 4 + (gone, gone)
-                    reader.query.return_value = {'terminal': dict(stream, tail=lines)}
-                    self.assertEqual(host.exit(pane, remember=Mock()), 'exit_review')
-                    send.assert_called_once_with(40, signal.SIGTERM)
-                    self.assertEqual(host.exit_shells, {})
+            live_id = '0123abcd-0000-4000-8000-00000000000a'
+            with TemporaryDirectory() as home:
+                host.home = Path(home)
+                for lines in ([], ['agy --conversation=fixture-other'], [f'agy --conversation={live_id}'],
+                              [resume, f'agy --conversation={live_id}']):
+                    with self.subTest(lines=lines):
+                        host.exit_shells.clear()
+                        send.reset_mock()
+                        binding.side_effect = (live,) * 4 + (gone, gone)
+                        reader.query.return_value = {'terminal': dict(stream, tail=lines)}
+                        self.assertEqual(host.exit(pane, remember=Mock()), 'exit_review')
+                        send.assert_called_once_with(40, signal.SIGTERM)
+                        self.assertEqual(host.exit_shells, {})
+                conversations = host.home / '.gemini' / 'antigravity-cli' / 'conversations'
+                conversations.mkdir(parents=True)
+                (conversations / f'{live_id}.db').touch()
+                host.exit_shells.clear()
+                binding.side_effect = (live,) * 4 + (gone, gone)
+                reader.query.return_value = {'terminal': dict(stream, tail=[f'agy --conversation={live_id}'])}
+                self.assertEqual(host.exit(pane, remember=Mock()), 'exit_sent')
+                self.assertEqual(host.exit_conversation(pane), live_id)
             send.reset_mock()
             binding.side_effect = (live,) * 4
             poll.return_value.poll.return_value = []
@@ -1265,6 +1277,29 @@ class AgySwitchTests(unittest.TestCase):
             self.assertEqual(accounts.verify_account(plan.target, (split_model,), True, require_available=True),
                              'verified')
 
+    def test_verify_reads_both_quotas_again_once_after_a_mismatch(self):
+        from datetime import datetime, timedelta, timezone
+        from opena2a.ops.agy_switch_accounts import AgyAccounts
+
+        now = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        reset = now + timedelta(days=7)
+        plan = self.make_plan()
+        pane = replace(plan.tabs['tab-1'], argv=('agy', '--model', 'fixture-neon-high'))
+        accounts = AgyAccounts(Path('/fixture'), Path('/fixture/accounts.toml'), Mock(), now=lambda: now)
+        snapshot = [{('gemini', 'weekly'): (percent, reset)} for percent in (92, 80, 92, 92)]
+        with (patch.object(accounts, 'active_account', return_value=plan.target),
+              patch.object(accounts, 'active_credential', return_value=(plan.target, False)),
+              patch.object(accounts, '_account'),
+              patch.object(accounts, '_snapshot'),
+              patch.object(accounts, '_needed', side_effect=snapshot),
+              patch('opena2a.ops.agy_switch_accounts.parse_live_windows',
+                    return_value={('gemini', 'weekly'): (80, reset)}),
+              patch.object(accounts, 'tool', return_value='fixture-neon-high\tNeon')):
+            self.assertEqual(accounts.verify_account(plan.target, (pane,), False, require_available=True),
+                             'verified')
+            self.assertEqual(accounts.verify_account(plan.target, (pane,), False, require_available=True),
+                             'quota_mismatch')
+
     def test_import_never_activates_and_rejects_changed_registry(self):
         from opena2a.ops.agy_switch_accounts import AgyAccounts
         from unittest.mock import patch
@@ -1310,6 +1345,25 @@ class AgySwitchTests(unittest.TestCase):
         self.assertEqual(plan.request('continue', pid=8, tab='tab-1')['code'], 'mail_accepted')
         self.assertEqual([item[0] for item in self.host.writes], ['exit', 'switch', 'restore', 'mail'])
         self.assertIn(('--conversation', 'fixture-private-conversation'), self.host.restored_args)
+
+    def test_restore_follows_the_conversation_agy_reported_at_exit(self):
+        from opena2a.ops.agy_switch import restore_argv, resumed_in
+
+        plan = self.approved_plan()
+        self.host.exit_conversations['fixture-private-tab'] = 'fixture-live-conversation'
+        self.complete_exit(plan)
+        self.assertEqual(plan.tabs['tab-1'].conversation, 'fixture-live-conversation')
+        plan.request('switch', pid=8)
+        self.assertEqual(plan.request('verify', pid=8)['code'], 'verified')
+        self.assertEqual(plan.request('restore', pid=8, tab='tab-1')['code'], 'restore_sent')
+        self.assertEqual(self.host.restored_args, [('--conversation', 'fixture-live-conversation')])
+        replacement = replace(plan.tabs['tab-1'], process=(144, 889), argv=restore_argv(plan.tabs['tab-1']))
+        self.host.census = replace(self.host.census, panes=(replacement, plan.census.panes[1]))
+        self.assertEqual(plan.request('check-restore', pid=8, tab='tab-1', evidence='history-ready')['code'],
+                         'restored')
+        launched = replace(plan.tabs['tab-1'], argv=('agy', '--x', '--conversation', 'old', '--conversation=old',
+                                                     '--model', 'fixture-model'))
+        self.assertEqual(resumed_in(launched, 'new').argv, ('agy', '--x', '--model', 'fixture-model'))
 
     def test_restore_argv_rejects_control_characters_before_terminal_delivery(self):
         from opena2a.ops.agy_switch import SwitchError, restore_argv
@@ -1845,6 +1899,7 @@ class FakeHost:
         self.menu_outcome = 'closed'
         self.readable_drafts = {}
         self.draft_result = 'draft_restored'
+        self.exit_conversations = {}
 
     def scan(self, *, scope=None, target=None, operator_proxy=False):
         return self.census
@@ -1891,6 +1946,9 @@ class FakeHost:
         if remember and pane.handle in self.readable_drafts:
             remember(self.readable_drafts.pop(pane.handle))
         return self.exit_result
+
+    def exit_conversation(self, pane):
+        return self.exit_conversations.get(pane.handle)
 
     def restore_draft(self, pane, draft, *, send):
         if send:

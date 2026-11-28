@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 _TERMINAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 _GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor'})
 _AGY_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+_CONVERSATION = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+_AGY_STATE = Path('.gemini/antigravity-cli')
 
 
 class LaunchError(ValueError):
@@ -264,6 +267,50 @@ def _copy_agy_display_settings(home, profile):
     print('launch_statusline_skipped', file=sys.stderr)
 
 
+def _conversation_running(conversation):
+    ids = {conversation.encode(), f'--conversation={conversation}'.encode()}
+    for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            if ids & set(cmdline.read_bytes().split(b'\0')):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _adopt_conversation(home, profile, conversation):
+    """Copy a stopped conversation from the one other agy HOME that holds it."""
+    from ..ops.agy_switch import agyw_home
+
+    target = agyw_home(home, profile) / _AGY_STATE
+    if (target / 'conversations' / f'{conversation}.db').is_file():
+        return
+    homes = (home / '.agyw' / 'homes')
+    sources = {}
+    for state in (home / _AGY_STATE, *(path / _AGY_STATE for path in sorted(homes.glob('*')))):
+        if (state / 'conversations' / f'{conversation}.db').is_file():
+            sources.setdefault((state / 'conversations').resolve(), state)
+    if len(sources) != 1:
+        raise LaunchError('launch_conversation_unavailable')
+    if _conversation_running(conversation):
+        raise LaunchError('launch_conversation_busy')
+    source, = sources.values()
+    copies = [(path, target / 'conversations' / path.name)
+              for path in (source / 'conversations').glob(f'{conversation}.db*')]
+    copies.append((source / 'annotations' / f'{conversation}.pbtxt',
+                   target / 'annotations' / f'{conversation}.pbtxt'))
+    try:
+        for path, destination in copies:
+            if path.is_file() and not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, destination)
+        brain = source / 'brain' / conversation
+        if brain.is_dir() and not (target / 'brain' / conversation).exists():
+            shutil.copytree(brain, target / 'brain' / conversation, symlinks=True)
+    except OSError:
+        raise LaunchError('launch_conversation_unavailable') from None
+
+
 def agy_launch_main(argv=None):
     from ..daemon.service import LockBusy
     from ..ops.agy_switch_host import default_home, launch_fence
@@ -272,9 +319,11 @@ def agy_launch_main(argv=None):
     parser.add_argument('--account', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--effort', choices=_AGY_EFFORTS)
+    parser.add_argument('--conversation', help='resume this conversation; copied from another agy HOME if needed')
     try:
         args = parser.parse_args(argv)
-        if not is_account_id(args.account) or not valid_model_id(args.model, allow_space=True):
+        if (not is_account_id(args.account) or not valid_model_id(args.model, allow_space=True)
+                or args.conversation is not None and not _CONVERSATION.fullmatch(args.conversation)):
             raise LaunchError('launch_arguments_invalid')
         if not sys.platform.startswith('linux'):
             raise LaunchError('launch_unverified')
@@ -286,8 +335,12 @@ def agy_launch_main(argv=None):
                 raise LaunchError('launch_profile_unavailable')
             guard_paused(account)
             _copy_agy_display_settings(home, account.agyw_profile)
+            resume = []
+            if args.conversation is not None:
+                _adopt_conversation(home, account.agyw_profile, args.conversation)
+                resume = ['--conversation', args.conversation]
             os.execvp('agyw', ['agyw', 'exec', account.agyw_profile, '--dangerously-skip-permissions',
-                              *_agy_model_args(args.model, args.effort)])
+                              *resume, *_agy_model_args(args.model, args.effort)])
     except LockBusy as error:
         print('launch_agy_writeback_review' if str(error) == 'agy_writeback_blocked'
               else 'launch_agy_switch_in_progress', file=sys.stderr)

@@ -98,8 +98,10 @@ confirmations require operator attention.
 For proxied tabs and eligible Dispatches, OpenA2A stores the complete draft
 in executor memory and sends one SIGTERM to the verified agy process.
 Exit verification requires the process to disappear, its shell to regain
-the foreground and fresh output to show
-the planned conversation in an `agy --conversation=<id>` hint. Stop on
+the foreground and fresh output to show one `agy --conversation=<id>` hint
+for the planned conversation or for another conversation stored in the same
+HOME, which restore then resumes. Restore reuses the launch arguments, so a
+model selected inside agy returns only when the operator selects it again. Stop on
 `exit_review` or `exit_unknown` and coordinate recovery with rootorc.
 
 The updater can replace the PATH binary while a session still runs the

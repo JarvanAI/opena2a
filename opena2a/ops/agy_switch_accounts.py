@@ -310,22 +310,25 @@ class AgyAccounts:
         if not models_available:
             return 'models_unavailable'
         configured = self._account(account)
-        expected = self._needed(configured, panes, self._snapshot(configured))
-        if not compare_windows(expected, expected, self.now(), require_available=require_available):
-            return 'quota_unavailable'
-        try:
-            live = parse_live_windows(self.tool(
-                ['agy', '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']))
-        except CommandError:
-            return 'usage_probe_failed'
-        except ValueError:
-            live = None
-        if self.active_account() != account:
-            return 'identity_unverified'
-        if live is None:
-            return 'verified' if attested else 'quota_operator'
-        return 'verified' if compare_windows(expected, live, self.now(),
-                                              require_available=require_available) else 'quota_mismatch'
+        # Another session can use the target between the two readings, so read both again once.
+        for _ in range(2):
+            expected = self._needed(configured, panes, self._snapshot(configured))
+            if not compare_windows(expected, expected, self.now(), require_available=require_available):
+                return 'quota_unavailable'
+            try:
+                live = parse_live_windows(self.tool(
+                    ['agy', '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']))
+            except CommandError:
+                return 'usage_probe_failed'
+            except ValueError:
+                live = None
+            if self.active_account() != account:
+                return 'identity_unverified'
+            if live is None:
+                return 'verified' if attested else 'quota_operator'
+            if compare_windows(expected, live, self.now(), require_available=require_available):
+                return 'verified'
+        return 'quota_mismatch'
 
     def credential_sample(self, expected):
         path = self.home / _TOKEN

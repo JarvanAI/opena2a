@@ -26,7 +26,12 @@ settings. Data collection is initially selected. Have Human confirm it.
 Confirm directory trust in the target directory. A different directory
 requires its own trust decision. Close the temporary terminal after setup.
 The launch copies `statusLine` and `title` from the default HOME when they
-are missing so Orca and Human see the same status line.
+are missing so Orca and Human see the same status line. With
+`--conversation <id>`, it resumes that conversation. When the profile's HOME
+lacks it, the launch copies the conversation, annotations and brain from the
+one other agy HOME that holds it. The original stays in place. A running
+process with that conversation stops the launch with
+`launch_conversation_busy`.
 
 ### Start and dispatch the worker
 

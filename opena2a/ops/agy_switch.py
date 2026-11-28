@@ -1,6 +1,6 @@
 """Plan and guard an operator-approved agy account transition."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import time
 from typing import NamedTuple
@@ -83,6 +83,16 @@ def conversation_arg(argv):
         elif arg.startswith('--conversation='):
             values.append(arg.partition('=')[2])
     return values[0] if len(values) == 1 and _identifier(values[0]) else None
+
+
+def resumed_in(pane, conversation):
+    """Resume the conversation agy reported at exit instead of the launch argument."""
+    argv, value = [], False
+    for arg in pane.argv:
+        if not value and arg != '--conversation' and not arg.startswith('--conversation='):
+            argv.append(arg)
+        value = arg == '--conversation' and not value
+    return replace(pane, argv=tuple(argv), conversation=conversation)
 
 
 def restore_argv(pane):
@@ -624,6 +634,9 @@ class Plan:
                 self.draft_reviews.add(tab)
         else:
             receipts[tab] = result
+            actual = self.host.exit_conversation(current) if result == 'exit_sent' and not reexit else None
+            if actual is not None and actual != conversation_arg(restore_argv(self.tabs[tab])):
+                self.tabs[tab] = resumed_in(self.tabs[tab], actual)
         self.proxy_review = result if result in ('exit_unknown', 'exit_review') else previous_review
         self.host.record(self)
         return 'waiting_idle' if result == 'waiting_confirmation' else result

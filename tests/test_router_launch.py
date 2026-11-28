@@ -67,6 +67,52 @@ class LaunchTests(unittest.TestCase):
         execute.assert_called_once_with('agyw', ['agyw', 'exec', AGY.agyw_profile,
             '--dangerously-skip-permissions', '--model', 'fixture model-high', '--effort', 'high'])
 
+    def test_agy_launch_resumes_a_conversation_copied_from_its_only_other_home(self):
+        conversation = '0123abcd-0000-4000-8000-00000000000b'
+        state = Path('.gemini/antigravity-cli')
+        old = self.home / '.agyw' / 'homes' / 'fixture-old' / state
+        for name, body in ((f'conversations/{conversation}.db', b'db'), (f'conversations/{conversation}.db-wal', b'wal'),
+                           (f'annotations/{conversation}.pbtxt', b'note'), (f'brain/{conversation}/plan.md', b'plan')):
+            (old / name).parent.mkdir(parents=True, exist_ok=True)
+            (old / name).write_bytes(body)
+        target = self.home / '.agyw' / 'homes' / AGY.agyw_profile / state
+        args = ['agy-launch', '--account', AGY.id, '--model', 'gemini-4-neon-xhigh', '--effort', 'xhigh',
+                '--conversation', conversation]
+
+        def launch():
+            err = io.StringIO()
+            with (patch('opena2a.router.launch.load_accounts', return_value=[AGY]),
+                  patch('os.execvp') as execute, redirect_stderr(err)):
+                status = main(args)
+            return status, execute, err.getvalue()
+
+        with patch('opena2a.router.launch._conversation_running', return_value=True):
+            status, execute, err = launch()
+        self.assertEqual((status, err.splitlines()[-1]), (2, 'launch_conversation_busy'))
+        execute.assert_not_called()
+        self.assertFalse((target / 'conversations').exists())
+
+        with patch('opena2a.router.launch._conversation_running', return_value=False):
+            status, execute, _ = launch()
+        self.assertEqual(status, 0)
+        execute.assert_called_once_with('agyw', ['agyw', 'exec', AGY.agyw_profile, '--dangerously-skip-permissions',
+                                                 '--conversation', conversation, '--model', 'gemini-4-neon-xhigh',
+                                                 '--effort', 'xhigh'])
+        for name, body in ((f'conversations/{conversation}.db', b'db'), (f'conversations/{conversation}.db-wal', b'wal'),
+                           (f'annotations/{conversation}.pbtxt', b'note'), (f'brain/{conversation}/plan.md', b'plan')):
+            self.assertEqual((target / name).read_bytes(), body)
+        self.assertEqual((old / f'conversations/{conversation}.db').read_bytes(), b'db')
+
+        (target / f'conversations/{conversation}.db').unlink()
+        other = self.home / '.agyw' / 'homes' / 'fixture-other' / state / 'conversations'
+        other.mkdir(parents=True)
+        (other / f'{conversation}.db').write_bytes(b'other')
+        status, execute, err = launch()
+        self.assertEqual((status, err.splitlines()[-1]), (2, 'launch_conversation_unavailable'))
+        execute.assert_not_called()
+        args[-1] = 'not-a-conversation'
+        self.assertEqual(launch()[0], 2)
+
     def _status_settings(self, *, agyw_home=None):
         relative = Path('.gemini/antigravity-cli/settings.json')
         source = self.home / relative

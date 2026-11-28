@@ -18,7 +18,15 @@ open, those sessions can write the original account back on refresh. Check
 `agy-auth status --json` and verify the current account before creating a
 plan. Leave the account in place for the planned switch.
 
-For all agy work, add `--scope all-agy --pause-until <YYYY-MM-DD>` to the preview and the foreground plan. Review the old and proposed pause dates. Preserve profile mappings, tracking, and any longer existing pauses. On the selected date, P3 reevaluates the accounts under its usual rules. After checkpoint A and preparation, call `--step exit --tab <tab-ref>` for each affected isolated session and wait for `operator_exit`. The authorized operator then closes or migrates the session. Use `--step check-exit --tab <tab-ref>` to confirm the old process is gone. Target-account isolated sessions can stay. Rootorc handles cross-HOME migration and any isolated recovery.
+For all agy work, add `--scope all-agy --pause-until <YYYY-MM-DD>` to the preview and the foreground plan. Review the old and proposed pause dates. Preserve profile mappings, tracking, and any longer existing pauses. On the selected date, P3 reevaluates the accounts under its usual rules. After checkpoint A and preparation, call `--step exit --tab <tab-ref>` for each affected isolated session and wait for `operator_exit` or `notify_only`. The authorized operator confirms an idle prompt, signals the verified agy process, and uses `--step check-exit --tab <tab-ref>` to confirm the old process is gone. Target-account isolated sessions can stay.
+
+To migrate an isolated session, wait until `finish` releases the launch fences. Then run the following in its original tab and directory:
+
+```sh
+opena2a agy-launch --account '<target>' --model <model> [--effort <effort>] --conversation <id>
+```
+
+Take the model from the session's status line. It copies the stopped conversation and the status line settings into the target HOME. A first launch in that HOME can show a trust prompt. Accept it only for the directory the session already ran in.
 
 Remove `--plan` to keep a plan executor open. If the initiating terminal will also issue step commands, run the executor as a background job in that same shell and keep it running. Refer to sessions using the returned anonymous tab references. Map those references through an approved local operator. Keep raw argv, paths, conversation IDs and rendered screen contents in the local verification environment.
 
@@ -61,13 +69,22 @@ running through recovery.
    a folded paste, ask Human to preserve the original. Resolve incomplete
    drafts before signalling.
 2. Run `--step check-exit --tab <tab-ref>`. Verify that the original process
-   is gone, its shell has the foreground and the newly printed resume hint
-   matches the planned conversation. Stop on `exit_review` or `exit_unknown`
-   and hand the result to rootorc. Resolve outstanding exits before any
-   account write.
+   is gone, its shell has the foreground and one fresh resume hint names
+   the planned conversation or another conversation stored in the same
+   HOME. A conversation switched inside agy prints its own hint, and the
+   plan then restores that conversation. Stop on `exit_review` or
+   `exit_unknown` and hand the result to rootorc. Resolve outstanding exits
+   before any account write.
 3. If only some sessions exit, keep the original account. The proxy
    executor can recover verified exits on that account after the idle
    deadline. Use `status` to check recovery.
+4. When `verify-original` reports `models_unavailable`, the original
+   account cannot take the sessions back. Revoke the plan and start a new
+   plan for the target. The exited tabs fall outside the new inventory.
+   After the new plan verifies the target, resume each of them from the
+   old manifest's directory, arguments and conversation. `finish` then
+   reports `inventory_changed`, and the executor keeps observing until it
+   exits.
 
 ## Account steps and rollback
 

@@ -46,6 +46,7 @@ _PROXY_ACTIVITY = re.compile(r'^▸\s*\S|\b(?:background (?:task|process)(?:es|s
                              r'timer running|esc to interrupt|to edit queued messages)\b', re.I)
 _PROXY_INPUT = 'terminal.send-approval-guard.v1'
 _RESUME = re.compile(r'agy --conversation=([^\s]+)')
+_CONVERSATION_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _PROMPT_END = re.compile(r'[$#%❯](?= |$)')
 _PROMPT_STATUS = (
     re.compile(r'[✓✗✘](?: +\[[0-9]+\])?'),
@@ -865,15 +866,27 @@ class LocalHost:
                 if latest > cursor and current.output_revision == first.output_revision:
                     hints = [(index, hit[1]) for index, line in enumerate(lines)
                              if (hit := _RESUME.fullmatch(line.strip()))]
-                    if len(hints) != 1 or hints[0][1] != expected:
+                    # A conversation switched inside agy prints its own fresh resume hint.
+                    if len(hints) != 1 or hints[0][1] != expected and not self._known_conversation(hints[0][1]):
                         return 'exit_review'
                     next_row = hints[0][0] + 1
                     prefix = _shell_prompt_prefix(lines[next_row]) if next_row < len(lines) else None
                     self.exit_shells[self._exit_shell_key(pane)] = ExitShell(
-                        expected, current.output_revision, latest, prefix)
+                        hints[0][1], current.output_revision, latest, prefix)
                     return 'exit_sent'
             time.sleep(0.1)
         return 'exit_review' if exited else 'exit_unknown'
+
+    def _known_conversation(self, conversation):
+        try:
+            return (_CONVERSATION_ID.fullmatch(conversation) is not None and (
+                self.home / '.gemini' / 'antigravity-cli' / 'conversations' / f'{conversation}.db').is_file())
+        except OSError:
+            return False
+
+    def exit_conversation(self, pane):
+        proof = self.exit_shells.get(self._exit_shell_key(pane))
+        return proof.conversation if proof is not None else None
 
     def exit(self, pane, *, remember=None, attested=False, close_menu=None):
         if pane.home != 'default':
