@@ -1,10 +1,9 @@
-"""Shared launch primitives for the version-bound DSH harnesses."""
+"""Shared launch primitives for the DSH harnesses."""
 
 import re
 
-from ..runner import CommandError, run_command
+from ..runner import run_command
 
-VERSION = '0.2.2-rc.3'
 _SESSION_ID = re.compile(r'session-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 
 
@@ -17,8 +16,3 @@ def run_dsh(runner, argv, env, *, timeout, max_bytes, stop=None):
     if runner is run_command:
         options.update(stop=stop, cwd='/')
     return runner(argv, **options)
-
-
-def require_version(runner, env, *, stop=None):
-    if run_dsh(runner, ['dsh', '--version'], env, timeout=5, max_bytes=4096, stop=stop).strip() != VERSION:
-        raise CommandError('harness_unverified')

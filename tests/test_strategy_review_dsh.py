@@ -41,7 +41,6 @@ class DshTests(unittest.TestCase):
         self.turns = []
         self.runner_failure = None
         self.prove_on_error = False
-        self.version = '0.2.2-rc.3'
         self.payload = PAYLOAD
 
     def runner(self, argv, *, env, timeout, max_bytes):
@@ -52,9 +51,6 @@ class DshTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(turn.stat().st_mode), 0o700)
         self.assertNotIn('UNRELATED_TEST_VAR', env)
         self.assertEqual(turn.parent, self.root / 'strategy' / 'review-dsh')
-        if argv == ['dsh', '--version']:
-            self.assertNotIn('DEEPSEEK_API_KEY', env)
-            return self.version + '\n'
         self.turns.append((turn, env.copy()))
         self.assertEqual(argv, ['dsh', '--profile', 'headless', '--patch', str(turn / 'patch.yml'),
                                 '--json', 'opena2a-strategy-review'])
@@ -132,12 +128,7 @@ class DshTests(unittest.TestCase):
         self.assertFalse(raised.exception.attempted)
         runner.assert_not_called()
 
-    def test_wrong_version_and_fail_closed_errors(self):
-        self.version = '0.2.2'
-        with self.assertRaisesRegex(ReviewError, 'review_provider_unavailable'):
-            self.reviewer().review(PAYLOAD, timeout=45)
-        self.assertEqual(self.turns, [])
-        self.version = '0.2.2-rc.3'
+    def test_fail_closed_errors(self):
         for failure, proof, expected, attempted in (
             (CommandError('timeout'), False, 'review_timeout', True),
             (CommandError('exit_1'), False, 'review_provider_unavailable', False),
@@ -165,8 +156,7 @@ class DshTests(unittest.TestCase):
             self.prove_on_error = proof
 
             def runner(argv, **options):
-                if argv != ['dsh', '--version']:
-                    stop.set()
+                stop.set()
                 return self.runner(argv, **options)
 
             provider = DshStrategyReviewer(self.root, settings.model, runner=runner)

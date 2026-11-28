@@ -194,8 +194,6 @@ class A2AOpsTests(unittest.TestCase):
         from opena2a.ops.a2aops import NativeDsh
 
         def runner(argv, *, env, timeout, max_bytes):
-            if argv == ['dsh', '--version']:
-                return '0.2.2-rc.3\n'
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
             (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}), encoding='utf-8')
             raise CommandError('timeout')
@@ -223,8 +221,6 @@ class A2AOpsTests(unittest.TestCase):
         events = []
 
         def runner(argv, *, env, timeout, max_bytes):
-            if argv == ['dsh', '--version']:
-                return '0.2.2-rc.3\n'
             events.append(argv)
             self.assertEqual(env['DEEPSEEK_API_KEY'], 'fixture-key')
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
@@ -256,8 +252,6 @@ class A2AOpsTests(unittest.TestCase):
         atomic_private_text(self.root / 'agy-switch' / 'events' / (event['id'] + '.json'), json.dumps(receipt))
 
         def runner(argv, *, env, timeout, max_bytes):
-            if argv[-1] == '--version':
-                return '0.2.2-rc.3'
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
             view = json.loads((turn / 'input.json').read_text(encoding='utf-8'))
             self.assertEqual(view['agy_switch'], {'state': 'restored', 'observation': 'observing'})

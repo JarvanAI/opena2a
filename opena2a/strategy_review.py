@@ -13,7 +13,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from .daemon.delivery import atomic_private_text
-from .ops.dsh import require_version, run_dsh, valid_session_id
+from .ops.dsh import run_dsh, valid_session_id
 from .paths import _secret_from_lines, config_dir
 from .platform_compat import open_nofollow, private_exact_mode_ok, private_mode_ok, private_owner_ok
 from .quota.deepseek import read_dsh_key
@@ -356,7 +356,6 @@ class DshStrategyReviewer:
                     'PATH': os.environ.get('PATH', os.defpath), 'HOME': name, 'DSH_HOME': name,
                     'DSH_TELEMETRY_MODE': 'OFF', 'OPENA2A_STRATEGY_REVIEW_TURN': name,
                 }
-                require_version(self.runner, env, stop=stop)
                 if probe:
                     env['OPENA2A_STRATEGY_REVIEW_PROBE'] = '1'
                 else:
