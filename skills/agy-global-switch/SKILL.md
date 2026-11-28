@@ -133,7 +133,7 @@ manual refill. Human tabs under proxy approval receive no continuation.
 4. For a definitive `mail_failed`, recheck the Dispatch and its empty composer. The command claims at most one terminal fallback for this switch and may submit it or return `terminal_operator` for the verified operator. With that receipt, recheck the current input and submit “继续” once. Include the instruction to recreate a timer if the plan recorded `history-timer`. Unknown delivery is a status check, not a second attempt. Confirm actual progress using `--step check-continue --tab <tab-ref> --evidence progress-observed` after observing the recovered turn.
 5. For rollback after a partial restore, use `--step exit-restored` and `--step check-exit` for each restarted process before `--step rollback`. Use the same draft and protected-tab steps. Then restore on the verified former account.
 
-Record remaining manual work and send `--step finish` once recovery is verified. This releases normal launch restrictions. Keep the foreground executor running through credential observation.
+Record remaining manual work and send `--step finish` once recovery is verified. This releases normal launch restrictions. Keep the foreground executor running through credential observation. An executor that stops before `finish` reports a `tool_failed` event with its final code to rootorc.
 
 ## Observe credentials
 

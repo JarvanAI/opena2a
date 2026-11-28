@@ -28,6 +28,7 @@ class LaunchTests(unittest.TestCase):
         self.enterContext(patch('opena2a.ops.agy_switch_host.default_home', return_value=self.home))
         self.enterContext(patch.dict(os.environ, {'HOME': str(self.home)}))
         self.enterContext(patch('sys.platform', 'linux'))
+        self.reported = self.enterContext(patch('opena2a.ops.repairs.report_failure'))
         self.candidate = SimpleNamespace(
             agent='antigravity', account=AGY.id, cli_model_id='fixture model-high', effort='high',
             covers=('suborc',),
@@ -157,6 +158,7 @@ class LaunchTests(unittest.TestCase):
     def test_agy_launch_creates_private_settings_when_absent(self):
         target, shared, _ = self._status_settings()
         self.assertEqual(self._launch_with_settings(), '')
+        self.reported.assert_not_called()
         self.assertTrue(target.is_file())
         self.assertEqual(json.loads(target.read_text(encoding='utf-8')), shared)
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
@@ -183,6 +185,7 @@ class LaunchTests(unittest.TestCase):
                 command.chmod(mode)
                 self.assertEqual(self._launch_with_settings(), 'launch_statusline_skipped\n')
                 self.assertEqual(target.read_bytes(), original)
+                self.reported.assert_called_with('agy_launch', 'launch_statusline_skipped')
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux agyw integration')
     def test_agy_launch_copies_safe_key_when_other_command_is_invalid(self):

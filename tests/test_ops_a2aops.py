@@ -8,6 +8,7 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from opena2a.daemon.events import _open, event_view
@@ -94,6 +95,53 @@ class A2AOpsTests(unittest.TestCase):
         status = self.run_agent(first, lambda view, sess, req: (SESSION, ['events', 'resolve', other, '--code', 'verified']))
         self.assertEqual(status, 'a2aops_invalid_intent')
 
+    def tool_failure(self, code='launch_statusline_skipped'):
+        from opena2a.daemon.events import open_tool_failure
+
+        with closing(open_db(self.database)) as conn:
+            open_tool_failure(conn, 'agy_launch', code, START)
+            return conn.execute("SELECT id FROM daemon_events WHERE code = 'tool_failed' ORDER BY rowid DESC").fetchone()[0]
+
+    def disposition(self, event):
+        with closing(open_db(self.database)) as conn:
+            row = conn.execute('SELECT resolution_code, escalation_code FROM daemon_events WHERE id = ?', (event,)).fetchone()
+            return row['resolution_code'] or row['escalation_code']
+
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
+    def test_listed_repair_runs_in_the_service_and_records_its_result(self):
+        from opena2a.ops import repairs
+
+        for works, status, code in ((True, 'resolved', 'recovered'), (False, 'escalated', 'operation_failed')):
+            with self.subTest(works=works), patch.dict(repairs.REPAIRS, {'agy_display_settings': lambda: works}):
+                event = self.tool_failure()
+                self.assertEqual(self.run_agent(event, lambda view, s, r: (SESSION, ['repair', 'agy_display_settings', view['id']])),
+                                 status)
+                self.assertEqual(self.disposition(event), code)
+                with closing(open_db(self.database)) as conn:
+                    conn.execute("UPDATE daemon_events SET closed_at = ? WHERE id = ?", (START, event))
+                    conn.commit()
+
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
+    def test_repair_scope_is_the_failure_and_its_listed_repairs(self):
+        from opena2a.ops.a2aops import authorize_intent
+
+        failure, other, stalled = self.tool_failure(), self.tool_failure('launch_unavailable'), self.event()
+        with closing(open_db(self.database)) as conn:
+            views = {event: event_view(conn, event, minimal=True) for event in (failure, other, stalled)}
+        self.assertEqual(authorize_intent(views[failure], ['repair', 'agy_display_settings', failure]),
+                         ('repair', 'agy_display_settings'))
+        for view, intent in ((views[failure], ['repair', 'agy_display_settings', other]),
+                             (views[failure], ['repair', 'bash', failure]),
+                             (views[failure], ['repair', 'agy_display_settings', failure, '--all']),
+                             (views[other], ['repair', 'agy_display_settings', other]),
+                             (views[stalled], ['repair', 'agy_display_settings', stalled])):
+            with self.subTest(intent=intent):
+                self.assertIsNone(authorize_intent(view, intent))
+        ran = []
+        with patch.dict('opena2a.ops.repairs.REPAIRS', {'agy_display_settings': lambda: ran.append(1) or True}):
+            status = self.run_agent(other, lambda view, s, r: (SESSION, ['repair', 'agy_display_settings', view['id']]))
+        self.assertEqual((status, ran), ('a2aops_invalid_intent', []))
+
     @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
     def test_crash_or_timeout_retains_known_session_for_next_event(self):
         self.assertEqual(self.run_agent(self.event(), lambda *args: (SESSION, None)), 'a2aops_no_result')
@@ -178,16 +226,20 @@ class A2AOpsTests(unittest.TestCase):
             if argv == ['dsh', '--version']:
                 return '0.2.2-rc.3\n'
             events.append(argv)
+            self.assertEqual(env['DEEPSEEK_API_KEY'], 'fixture-key')
             turn = Path(env['OPENA2A_A2AOPS_TURN'])
             self.assertIn('model: deepseek-flash', (turn / 'patch.yml').read_text(encoding='utf-8'))
-            event = json.loads((turn / 'input.json').read_text(encoding='utf-8'))['event']
+            record = json.loads((turn / 'input.json').read_text(encoding='utf-8'))
+            self.assertEqual(record['repairs'], [])
+            event = record['event']
             (turn / 'session.json').write_text(json.dumps({'session_id': SESSION, 'ready': True}), encoding='utf-8')
             (turn / 'intent.json').write_text(json.dumps(['events', 'resolve', event['id'], '--code', 'verified']), encoding='utf-8')
             return json.dumps({'type': 'session', 'sessionId': SESSION}) + '\n'
 
         invoke = NativeDsh(self.root, runner=runner)
         event = self.event()
-        self.assertEqual(self.run_agent(event, invoke), 'resolved')
+        with patch('opena2a.strategy_review.dsh_api_key', return_value='fixture-key'):
+            self.assertEqual(self.run_agent(event, invoke), 'resolved')
         self.assertEqual(events[0][:3], ['dsh', '--profile', 'headless'])
         self.assertEqual(events[0][-2:], ['--json', event])
         self.assertNotIn('--session-id', events[0])
@@ -253,3 +305,51 @@ if (tools.has('bash') || tools.has('agy_switch_apply')) throw Error('unexpected 
                                 env={'OPENA2A_A2AOPS_TURN': str(self.root)}, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(which('node'), 'Node is needed to exercise the DSH harness module.')
+    def test_harness_offers_only_the_listed_repairs_for_its_event(self):
+        event_id = 'evt_' + 'a' * 32
+        harness = Path(__file__).resolve().parents[1] / 'opena2a/data/a2aops/harness.mjs'
+        script = '''
+import { readFileSync } from 'node:fs';
+const { apply } = await import(process.argv[1]);
+const eventId = process.argv[2];
+const tools = new Map();
+apply({
+  headlessStartup: { task: eventId },
+  tools: { register(tool) { tools.set(tool.name, tool); } },
+  on() {},
+  provide() {}
+});
+const repair = tools.get('repair_run');
+if (process.argv[3] === 'none') {
+  if (repair) throw Error('unlisted repair tool');
+  process.exit(0);
+}
+if (JSON.stringify(repair.parameters.properties.action.enum) !== '["agy_display_settings"]') throw Error('enum');
+for (const args of [{ event_id: 'evt_' + 'b'.repeat(32), action: 'agy_display_settings' },
+                    { event_id: eventId, action: 'bash' },
+                    { event_id: eventId, action: 'agy_display_settings', all: 'yes' }]) {
+  try {
+    await repair.execute(args);
+  } catch (error) {
+    if (error.message === 'opena2a_scope_denied') continue;
+    throw error;
+  }
+  throw Error('scope violation');
+}
+await repair.execute({ event_id: eventId, action: 'agy_display_settings' });
+const intent = JSON.parse(readFileSync('intent.json', 'utf8'));
+if (JSON.stringify(intent) !== JSON.stringify(['repair', 'agy_display_settings', eventId])) throw Error('intent');
+'''
+        for repairs in (['agy_display_settings'], []):
+            with self.subTest(repairs=repairs):
+                (self.root / 'intent.json').unlink(missing_ok=True)
+                body = {'event': {'id': event_id, 'playbook': 'P-tool-failure'}, 'body': 'fixture',
+                        'codes': {'resolve': ['recovered'], 'escalate': ['manual_review']}, 'repairs': repairs}
+                (self.root / 'input.json').write_text(json.dumps(body), encoding='utf-8')
+                result = subprocess.run([which('node'), '--input-type=module', '-e', script,
+                                         harness.as_uri(), event_id, 'listed' if repairs else 'none'],
+                                        cwd=self.root, env={'OPENA2A_A2AOPS_TURN': str(self.root)}, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)

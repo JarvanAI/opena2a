@@ -13,7 +13,7 @@ function exact(args, keys) {
 export function apply(ctx) {
   process.umask(0o077);
   const root = process.env.OPENA2A_A2AOPS_TURN;
-  const { event, body, codes, agy_switch } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
+  const { event, body, codes, agy_switch, repairs = [] } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
   if (!/^evt_[a-f0-9]{32}$/.test(event.id) || ctx.headlessStartup.task !== event.id) {
     throw new Error('opena2a_event_unbound');
   }
@@ -49,10 +49,25 @@ export function apply(ctx) {
       },
     };
   }
+  if (repairs.length > 0) {
+    handlers.repair_run = {
+      description: 'Ask the service to run one listed repair for the current failure and record its result.',
+      keys: ['event_id', 'action'],
+      enums: { action: repairs },
+      read(args) {
+        if (args.event_id !== event.id || !repairs.includes(args.action)) {
+          throw new Error('opena2a_scope_denied');
+        }
+        persist('intent.json', ['repair', args.action, event.id]);
+        return 'Recorded for the service to run and verify.';
+      },
+    };
+  }
   for (const action of ['resolve', 'escalate']) {
     handlers['events_' + action] = {
       description: `Request ${action} for the current event with a fixed code.`,
       keys: ['event_id', 'code'],
+      enums: { code: codes[action] },
       read(args) {
         if (args.event_id !== event.id || !codes[action].includes(args.code)) {
           throw new Error('opena2a_scope_denied');
@@ -73,7 +88,7 @@ export function apply(ctx) {
         required: handler.keys,
         properties: Object.fromEntries(handler.keys.map((key) => [key, {
           type: 'string',
-          ...(key === 'code' ? { enum: codes[tool.slice('events_'.length)] } : {}),
+          ...(handler.enums?.[key] ? { enum: handler.enums[key] } : {}),
         }])),
       },
       output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },

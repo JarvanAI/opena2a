@@ -181,7 +181,7 @@ class DshTests(unittest.TestCase):
         self.assertEqual(run_review(folder, diff, settings, self.reviewer())['status'], 'ok')
 
     def test_probe_uses_no_credentials(self):
-        with patch('opena2a.strategy_review._credential', side_effect=AssertionError('probe read credentials')):
+        with patch('opena2a.strategy_review.dsh_api_key', side_effect=AssertionError('probe read credentials')):
             self.assertEqual(self.reviewer().probe(), 'strategy_review_harness_verified')
         self.assertNotIn('DEEPSEEK_API_KEY', self.turns[0][1])
         self.assertEqual(self.turns[0][1]['OPENA2A_STRATEGY_REVIEW_PROBE'], '1')

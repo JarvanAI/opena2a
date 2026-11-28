@@ -25,8 +25,11 @@ Let Human complete login and choose the theme, service terms and data-use
 settings. Data collection is initially selected. Have Human confirm it.
 Confirm directory trust in the target directory. A different directory
 requires its own trust decision. Close the temporary terminal after setup.
-The launch copies `statusLine` and `title` from the default HOME when they
-are missing so Orca and Human see the same status line. With
+agyw keeps `settings.json` per profile, so this bootstrap leaves the HOME
+without the default HOME's `statusLine` and `title`. The launch copies any
+missing one, and the daemon does the same for every tracked profile HOME
+that agy has started in, however it was started. agy reads them only at
+start, so restart a running session to show the status line. With
 `--conversation <id>`, it resumes that conversation. When the profile's HOME
 lacks it, the launch copies the conversation, annotations and brain from the
 one other agy HOME that holds it. The original stays in place. A running

@@ -23,10 +23,15 @@ harness alone, have a local operator handle the question and approval from
 the same terminal. Report `observing` as pending and use
 `insufficient_evidence` if the observation is missing.
 
-The DSH scope exposes the event and playbook tools plus the agy receipt for
-the assigned switch event. Account operations, login, command execution,
-other events, terminal actions and arbitrary files are outside the scope.
-For uncertainty, escalate with `insufficient_evidence`.
+For a `tool_failed` event, follow `P-tool-failure`. When `repair_run` is
+available, call it once with the listed repair. The service runs the repair,
+checks it and records `recovered` or `operation_failed`.
+
+The DSH scope exposes the event and playbook tools, the agy receipt for the
+assigned switch event and the repairs listed for a reported failure. Account
+operations, login, command execution, other events, terminal actions and
+arbitrary files are outside the scope. For uncertainty, escalate with
+`insufficient_evidence`.
 
 The service owns the persistent session and reuses it for subsequent events.
 A missing original session requires rootorc review before replacement.

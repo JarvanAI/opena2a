@@ -29,6 +29,10 @@ def composer_screen(pane, *body, prefix=(), suffix=('? [fixture]',), **updates):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
 class AgySwitchTests(unittest.TestCase):
+    def setUp(self):
+        # Failure reports go to the service database; keep them out of the real one.
+        self.reported = self.enterContext(patch('opena2a.cli_agy.report_failure'))
+
     def test_public_command_is_available_and_invalid_values_are_redacted(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -58,6 +62,7 @@ class AgySwitchTests(unittest.TestCase):
                 code = main(['agy', 'switch', '--to', '<agy-pro>', '--plan', '--json'])
                 self.assertEqual(code, 2)
                 self.assertEqual(json.loads(out.getvalue()), {'code': expected})
+        self.reported.assert_called_once_with('agy_switch', 'switch_unavailable')
 
     def make_plan(self, **changes):
         from opena2a.ops.agy_switch import Census, Pane, Plan
@@ -607,6 +612,7 @@ class AgySwitchTests(unittest.TestCase):
                   patch.object(plan, 'poll_recovery', side_effect=(AccountError('missing'), None, None))):
                 self.assertEqual(_serve(self.host, plan, machine=True, release_launches=lambda: None), 1)
         self.assertEqual(receive.call_count, 2)
+        self.reported.assert_called_once_with('agy_switch', 'plan_expired')
         self.assertIn('"code": "drafts_held"', out.getvalue())
         self.assertNotIn('fixture private draft', out.getvalue())
         self.assertFalse(plan.has_drafts)

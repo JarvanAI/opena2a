@@ -99,6 +99,8 @@ At the start of each rootorc turn, run `opena2a daemon --health --json` once. If
 
 Read alerts in your Orca Run mailbox. Once you have seen an alert, record its receipt with `opena2a daemon --ack '<receipt-id>'`. Inspect the event and its recommendation with `opena2a events show '<event-id>'`. After verifying the outcome, record it with `opena2a events resolve '<event-id>' --code verified`. Use `events escalate --help` for the available escalation codes.
 
+A `tool_failed` alert means an OpenA2A tool tried the installed versions and could not finish. Its evidence is `<tool>:<code>`. With `a2aops = true` in the daemon configuration, a2aops runs a listed repair first and resolves the event as `recovered`; an escalated one is yours to fix. `opena2a playbook show P-tool-failure` lists the codes and repairs.
+
 Read the latest daily Human summary with `opena2a daemon --summary --json`. The service delivers one summary per local date through its configured Human channel. The private alert file receives the summary when a channel has yet to be configured. Items that need a Human decision are reported immediately.
 
 Codex, Grok and agy account changes remain manual for this release. Read the relevant playbook and confirm authorization before operating on an account. If the service-managed DSH session is enabled, a missing or unknown session requires rootorc review before restoration or replacement.

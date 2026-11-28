@@ -17,6 +17,7 @@ from ..timeutil import format_utc
 from .agy_switch_receipts import event_receipt
 from .dsh import require_version, run_dsh, valid_session_id as _session_id
 from .playbooks import load_playbooks, read_body
+from .repairs import repairs_for, run_repair
 
 
 _STARTING = 'starting\n'
@@ -26,7 +27,8 @@ _FAILURE = {
     'timeout': 'a2aops_timeout',
     'session_missing': 'a2aops_session_unknown',
 }
-_REASONING_EVENTS = frozenset({'stalled', 'start_unconfirmed', 'catalog_unmapped', 'catalog_slug_missing'})
+_REASONING_EVENTS = frozenset({'stalled', 'start_unconfirmed', 'catalog_unmapped', 'catalog_slug_missing',
+                               'tool_failed'})
 
 
 def needs_reasoning(event):
@@ -34,6 +36,11 @@ def needs_reasoning(event):
 
 
 def authorize_intent(view, intent):
+    if isinstance(intent, list) and len(intent) == 3 and intent[0] == 'repair':
+        _, action, event_id = intent
+        if event_id == view['id'] and isinstance(action, str) and action in repairs_for(view):
+            return 'repair', action
+        return None
     if not isinstance(intent, list) or len(intent) != 5:
         return None
     name, action, event_id, flag, code = intent
@@ -122,6 +129,10 @@ def run_event(conn, root, event_id, *, now, harness):
                 elif (decision := authorize_intent(view, intent)) is None:
                     result = 'a2aops_invalid_intent'
                 else:
+                    if decision[0] == 'repair':
+                        # The service runs the repair; a2aops only chose it from the event's fixed list.
+                        decision = (('resolve', 'recovered') if run_repair(decision[1])
+                                    else ('escalate', 'operation_failed'))
                     result = write_disposition(conn, event_id, *decision, now=format_utc(),
                                                claim=('a2aops_runs', request))
         except CommandError as error:
@@ -168,8 +179,12 @@ class NativeDsh:
             raise CommandError('harness_unverified')
         env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(home), 'DSH_HOME': str(home),
                'DSH_TELEMETRY_MODE': 'OFF'}
-        if not probe and 'DEEPSEEK_API_KEY' in os.environ:
-            env['DEEPSEEK_API_KEY'] = os.environ['DEEPSEEK_API_KEY']
+        if not probe:
+            from ..strategy_review import ReviewError, dsh_api_key
+
+            # The same lookup as the strategy reviewer: environment, private secrets file, then DSH's own store.
+            with suppress(ReviewError):
+                env['DEEPSEEK_API_KEY'] = dsh_api_key()
         require_version(self.runner, env, stop=self.stop)
         route = load_route_rules().a2aops_model
         if route is None:
@@ -183,7 +198,8 @@ class NativeDsh:
             book_id = event['playbook']
             book = load_playbooks().get(book_id)
             record = {'event': event, 'body': read_body(book) if book else None,
-                      'codes': {action: sorted(codes) for action, codes in DISPOSITION_CODES.items()}}
+                      'codes': {action: sorted(codes) for action, codes in DISPOSITION_CODES.items()},
+                      'repairs': list(repairs_for(event))}
             receipt = event_receipt(self.root, event)
             if receipt is not None:
                 record['agy_switch'] = receipt

@@ -299,7 +299,7 @@ def _file_credential(name):
         os.close(fd)
 
 
-def _credential():
+def dsh_api_key():
     name = 'DEEPSEEK_API_KEY'
     if key := (os.environ.get(name) or '').strip():
         return key
@@ -344,7 +344,7 @@ class DshStrategyReviewer:
                     raise RouteRulesError('review_payload_rejected')
             except RouteRulesError:
                 raise ReviewError('review_payload_rejected', attempted=False) from None
-        key = None if probe else _credential()
+        key = None if probe else dsh_api_key()
         home = self.folder / 'review-dsh'
         attempted = False
         try:

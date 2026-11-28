@@ -62,7 +62,7 @@ _CYCLE_ERRORS = (
 )
 _DEGRADED = frozenset({
     'account_home_unknown', 'accounts_missing', 'accounts_invalid', 'catalog_check_failed',
-    'daily_maintenance_failed', 'quota_collection_failed', 'orca_budget', 'orca_cli_missing',
+    'daily_maintenance_failed', 'quota_collection_failed', 'agy_statusline_unsynced', 'orca_budget', 'orca_cli_missing',
     'orca_dispatch_changed', 'orca_dispatch_history_unverifiable', 'orca_endpoint_changed', 'orca_endpoint_unknown',
     'orca_mail_incomplete',
     'orca_run_incomplete', 'orca_run_unknown', 'orca_runtime_changed', 'orca_schema', 'orca_screen_incomplete',
@@ -357,6 +357,12 @@ def maintain(conn, root, secret, accounts, now, rules, quota_rules):
             atomic_private_text(path, json.dumps(state))
         except (OSError, ValueError, sqlite3.Error):
             codes.append('catalog_check_failed')
+    from ..ops.agy_switch_host import default_home
+    from ..ops.repairs import sync_agy_profiles
+
+    # agyw keeps settings.json per profile, so HOMEs started outside `opena2a agy-launch` lack the status line.
+    if sync_agy_profiles(default_home(), accounts):
+        codes.append('agy_statusline_unsynced')
     return codes
 
 
@@ -414,6 +420,8 @@ def record_playbook_advice(conn, event_id, *, now, codex_context=None, agy_conte
         result = repair_advice(**agy_context) if agy_context else 'repair_review_required'
     elif book.operation == 'rootorc_handoff':
         result = 'manual_review_required'
+    elif book.operation == 'tool_repair':
+        result = 'advice_only'
     else:
         return 'playbook_unavailable'
     now = format_utc(now)

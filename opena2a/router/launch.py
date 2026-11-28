@@ -218,13 +218,21 @@ def _settings_revision(metadata):
     return metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns
 
 
-def _copy_agy_display_settings(home, profile):
+def sync_agy_display_settings(home, profile, *, bootstrapped_only=False):
+    """Fill a missing statusLine or title in an agyw profile HOME from the default HOME.
+
+    agyw keeps settings.json per profile, so a HOME bootstrapped with plain
+    `agyw exec` starts without them. Returns whether both keys are present,
+    or True for a profile HOME that agy never started in when `bootstrapped_only`.
+    """
     from ..daemon.delivery import atomic_private_text
     from ..ops.agy_switch import agyw_home
 
     settings = Path('.gemini/antigravity-cli/settings.json')
     try:
         target = agyw_home(Path.home().resolve(), profile) / settings
+        if bootstrapped_only and not target.parent.is_dir():
+            return True
         if target.parent.resolve() != target.parent:
             raise ValueError
         try:
@@ -242,7 +250,7 @@ def _copy_agy_display_settings(home, profile):
             raise ValueError
         missing = [key for key in ('statusLine', 'title') if key not in current]
         if not missing:
-            return
+            return True
 
         source = home / settings
         if not source.is_file():
@@ -260,11 +268,9 @@ def _copy_agy_display_settings(home, profile):
             if latest != original:
                 raise ValueError
             atomic_private_text(target, json.dumps({**current, **updates}, indent=2, allow_nan=False) + '\n')
-        if len(updates) == len(missing):
-            return
+        return len(updates) == len(missing)
     except (OSError, RuntimeError, ValueError):
-        pass
-    print('launch_statusline_skipped', file=sys.stderr)
+        return False
 
 
 def _conversation_running(conversation):
@@ -314,6 +320,7 @@ def _adopt_conversation(home, profile, conversation):
 def agy_launch_main(argv=None):
     from ..daemon.service import LockBusy
     from ..ops.agy_switch_host import default_home, launch_fence
+    from ..ops.repairs import report_failure
 
     parser = _LaunchParser(prog='opena2a agy-launch', description='Start an isolated agy process locally.')
     parser.add_argument('--account', required=True)
@@ -334,7 +341,9 @@ def agy_launch_main(argv=None):
             if account is None or not is_agyw_profile(account.agyw_profile):
                 raise LaunchError('launch_profile_unavailable')
             guard_paused(account)
-            _copy_agy_display_settings(home, account.agyw_profile)
+            if not sync_agy_display_settings(home, account.agyw_profile):
+                print('launch_statusline_skipped', file=sys.stderr)
+                report_failure('agy_launch', 'launch_statusline_skipped')
             resume = []
             if args.conversation is not None:
                 _adopt_conversation(home, account.agyw_profile, args.conversation)
@@ -347,11 +356,14 @@ def agy_launch_main(argv=None):
         return 2
     except LaunchError as error:
         print(error.code, file=sys.stderr)
+        if error.code == 'launch_conversation_unavailable':
+            report_failure('agy_launch', error.code)
         return 2
     except AccountError:
         print('launch_profile_unavailable', file=sys.stderr)
         return 2
     except OSError:
         print('launch_unavailable', file=sys.stderr)
+        report_failure('agy_launch', 'launch_unavailable')
         return 2
     return 0

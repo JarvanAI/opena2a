@@ -27,13 +27,15 @@ _EVENT_CODES = frozenset((*_SESSION_CODES, 'reset_card_available', 'unused_quota
                           'catalog_unmapped', 'catalog_slug_missing', 'claude_quota_stale',
                           'rootorc_backup_threshold', 'rootorc_backup_ready', 'rootorc_backup_review',
                           'rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review',
-                          'rootorc_takeover_complete', DAEMON_CODE_STALE))
+                          'rootorc_takeover_complete', 'tool_failed', DAEMON_CODE_STALE))
 _EVIDENCE_CODES = frozenset((*_WAIT, 'owner_unknown', 'runtime_census', 'agent_wait', 'launch_state',
     'activity_state', 'structured_stall', 'terminal_marker', 'stop_without_worker_done',
     'explicit_account_source_code', 'fresh_quota', 'verified_reset_credit', 'limiting_reset_near',
     'cached_catalog_delta', 'claude_quota_unusable', 'claude_quota_unattributed', 'claude_threshold',
     'backup_handoff_ready', 'backup_needs_review', 'handoff_missing',
     'takeover_due', 'takeover_unconfirmed', 'takeover_verified', 'package_code_changed'))
+# Tools that report a failed run as a `tool_failed` event for a2aops.
+FAILING_TOOLS = ('agy_launch', 'agy_switch')
 RESULT_CODES = frozenset({'verified', 'recovered', 'no_action_required'})
 ESCALATION_CODES = frozenset({'manual_review', 'insufficient_evidence', 'unsupported_version',
                              'operation_failed', 'human_required', 'outcome_unknown'})
@@ -103,7 +105,30 @@ def playbook_for(code, agent):
                 'antigravity': 'P-agy-global-switch'}.get(agent)
     if code in _AUTH and agent == 'antigravity':
         return 'P-agy-auth-repair'
+    if code == 'tool_failed':
+        return 'P-tool-failure'
     return None
+
+
+def tool_failure(evidence):
+    """Split `tool:code` evidence into its fixed tool and failure code."""
+    tool, _, code = evidence.partition(':') if isinstance(evidence, str) else ('', '', '')
+    return (tool, code) if tool in FAILING_TOOLS and BACKUP_REVIEW_CODE.fullmatch(code) else None
+
+
+def open_tool_failure(conn, tool, code, now, *, agent=None):
+    """Open one event per tool and failure code; a repeat after resolution opens a new one."""
+    evidence = f'{tool}:{code}'
+    if tool_failure(evidence) is None:
+        raise ValueError('invalid_failure')
+    key = _digest('tool_failed', tool, code)
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        conn.execute("""
+            UPDATE daemon_events SET closed_at = ?, close_reason = 'failure_repeated'
+            WHERE fingerprint = ? AND closed_at IS NULL AND resolved_at IS NOT NULL
+        """, (now, _digest('tool_failed', 'local', key)))
+        _open(conn, 'tool_failed', 'local', key, evidence, now, agent=agent)
 
 
 def event_view(conn, event_id, *, minimal=False):
@@ -120,7 +145,8 @@ def event_view(conn, event_id, *, minimal=False):
     prefix = 'backup_needs_review:'
     valid_evidence = evidence in _EVIDENCE_CODES or (
         code == 'rootorc_backup_review' and isinstance(evidence, str) and evidence.startswith(prefix)
-        and BACKUP_REVIEW_CODE.fullmatch(evidence[len(prefix):]))
+        and BACKUP_REVIEW_CODE.fullmatch(evidence[len(prefix):])) or (
+        code == 'tool_failed' and tool_failure(evidence) is not None)
     view = dict(id=row['id'], code=code, severity=row['severity'], scope=row['scope'],
                 evidence=evidence if valid_evidence else 'unknown',
                 playbook=playbook_for(code, row['agent']))

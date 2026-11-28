@@ -167,6 +167,21 @@ class ServiceTests(unittest.TestCase):
                     maintain(self.conn, self.root, self.registry.secret, [], now, rules, self.quota)
         self.assertEqual(seen, ['quota', 'quota'])
 
+    def test_maintenance_keeps_the_status_line_in_agyw_profiles(self):
+        from opena2a.daemon.service import DaemonRules, maintain
+
+        accounts = [object()]
+        with (patch('opena2a.ops.repairs.sync_agy_profiles', side_effect=([], ['fixture-profile'])) as sync,
+              patch('opena2a.ops.agy_switch_host.default_home', return_value=self.root),
+              patch('opena2a.daemon.service.prune_quota_history'),
+              patch('opena2a.daemon.service.prune_closed_events', return_value=0),
+              patch('opena2a.daemon.service.catalog_check', return_value={})):
+            self.assertNotIn('agy_statusline_unsynced',
+                             maintain(self.conn, self.root, self.registry.secret, accounts, NOW, DaemonRules(), self.quota))
+            self.assertIn('agy_statusline_unsynced',
+                          maintain(self.conn, self.root, self.registry.secret, accounts, NOW, DaemonRules(), self.quota))
+        self.assertEqual([call.args for call in sync.call_args_list], [(self.root, accounts)] * 2)
+
     def test_daily_catalog_check_uses_cached_inputs_only(self):
         from opena2a.catalog.build import Catalog
         from opena2a.daemon.service import catalog_check

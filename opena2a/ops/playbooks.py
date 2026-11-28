@@ -16,6 +16,7 @@ OPERATION_BY_ID = {
     'P-session-relocate': 'session_relocate',
     'P-rootorc-handoff': 'rootorc_handoff',
     'P-strategy-rule-checklist': 'strategy_rule_checklist',
+    'P-tool-failure': 'tool_repair',
 }
 VERSION = re.compile(r'[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}')
 
@@ -67,7 +68,8 @@ def load_playbooks(root=None):
                 raise ValueError('invalid title or path')
             _file(root, row['file'])
             versions = row['versions']
-            if not isinstance(versions, dict) or (not versions and operation != 'strategy_rule_checklist'):
+            if not isinstance(versions, dict) or (not versions and operation not in ('strategy_rule_checklist',
+                                                                                     'tool_repair')):
                 raise ValueError('missing versions')
             for bounds in versions.values():
                 if _version(bounds['min']) > _version(bounds['max']):

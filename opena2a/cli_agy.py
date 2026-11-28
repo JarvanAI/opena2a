@@ -14,6 +14,7 @@ import sys
 from .daemon.service import LockBusy
 from .ops.agy_switch import RESTORE_EVIDENCE, STEPS, Plan, SwitchError
 from .ops.agy_switch_host import LocalHost, launch_fence, switch_fence
+from .ops.repairs import report_failure
 from .paths import data_dir
 from .platform_compat import chmod_private, private_dir_ok, private_file_ok
 from .quota.accounts import AccountError, is_account_id
@@ -161,6 +162,8 @@ def _serve(host, plan, *, machine, release_launches):
     if plan.finished:
         code = 'finished' if state in ('not_started', 'observed') else state
     _emit(plan.view(code), machine)
+    if not plan.finished:
+        report_failure('agy_switch', code)
     return 0 if code == 'finished' else 1
 
 
@@ -269,4 +272,6 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StoreError, sqlite3.Error, RecursionError):
         code = 'switch_unavailable'
     _emit({'code': code}, machine)
+    if code in ('switch_unavailable', 'control_failed'):
+        report_failure('agy_switch', code)
     return 2

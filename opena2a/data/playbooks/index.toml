@@ -70,3 +70,10 @@ title = "Review a strategy rule change"
 operation = "strategy_rule_checklist"
 file = "P-strategy-rule-checklist.md"
 versions = {}
+
+[[playbooks]]
+id = "P-tool-failure"
+title = "Repair or escalate a failed tool run"
+operation = "tool_repair"
+file = "P-tool-failure.md"
+versions = {}
