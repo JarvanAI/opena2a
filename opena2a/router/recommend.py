@@ -359,6 +359,24 @@ def _limiting_used_percent(quota: QuotaEvidence) -> float:
     return window.row.used_percent if window else math.inf
 
 
+def _primary_reset_rank(quota: QuotaEvidence, now: str) -> tuple[int, str]:
+    """Rank pools by their primary (longest) tracked window's next reset time."""
+    if quota.expected_periods:
+        primary_period = max(quota.expected_periods, key=PERIODS.index)
+        windows = [window for window in quota.windows if window.estimate.period == primary_period]
+    else:
+        windows = [window for window in quota.windows if window.estimate.period in PERIODS]
+    valid = [
+        window for window in windows
+        if window.status == 'ok' and window.row is not None
+        and window.row.resets_at is not None and window.row.resets_at > now
+    ]
+    if not valid:
+        return 1, ''
+    primary = max(valid, key=lambda window: PERIODS.index(window.estimate.period))
+    return 0, primary.row.resets_at
+
+
 def _facts_as_of(primary: Candidate | None) -> str | None:
     if primary is None:
         return None
@@ -566,10 +584,11 @@ def recommend(
                             cursor_rank = 1
                     # An eligible specialty keeps precedence over the task default.
                     specialty_rank = priority if super_suborc and defaults else 0
+                    reset_rank = _primary_reset_rank(quota, now) if role == 'worker' else (0, '')
                     default_rank = preference if use_default else 0
                     order = (
-                        chain_rank, capacity_limited, reserved, specialty_rank, default_rank, capacity_group,
-                        priority, cursor_rank, remaining_rank, *model_order,
+                        chain_rank, capacity_limited, reserved, specialty_rank, reset_rank, default_rank,
+                        capacity_group, priority, cursor_rank, remaining_rank, *model_order,
                         _limiting_used_percent(quota),
                         agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
                     )
@@ -588,7 +607,7 @@ def recommend(
         def shadow_key(index):
             # Preserve the rootorc chain and all policy priorities through default_rank.
             order = result[index][0]
-            return (*order[:5], *shadow_order(evidence[index]), *order[5:])
+            return (*order[:6], *shadow_order(evidence[index]), *order[6:])
 
         shadow_ranks = {index: rank for rank, index in enumerate(sorted(range(len(result)), key=shadow_key), 1)}
         return [

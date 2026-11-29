@@ -818,3 +818,40 @@ research = ["codex/gpt-6.2-astra/xhigh"]
         self.assertEqual(detect_events(self.conn, snapshot, (), now=NOW, rules=DetectionRules())[0].code,
                          'authentication_failed')
         self.assertEqual(self.route(models, [CODEX])['primary'], baseline)
+
+    def test_worker_ranks_earliest_primary_window_reset_first(self):
+        codex_plus = replace(CODEX, plan='plus')
+        self.active('codex-auth', codex_plus)
+        self.active('grok-switch', GROK)
+        # Codex has an earlier 5h reset, but Grok's primary (weekly) window resets sooner.
+        self.usage(codex_plus, 'default', 20, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(codex_plus, 'default', 55, period='weekly', reset='2030-01-03T00:00:00Z')
+        self.usage(GROK, 'default', 12, period='weekly', reset='2030-01-02T00:00:00Z')
+        self.usage(CURSOR, 'cursor-models', 20, period='monthly', reset='2030-01-20T00:00:00Z')
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
+            combo('grok', 'grok-4.7', 'high'),
+            combo('cursor', 'grok-4.7-high', pool='cursor-models'),
+            combo('dsh', 'deepseek-flash'),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
+        ]
+        accounts = [codex_plus, GROK, CURSOR, DSH]
+        route = self.route(models, accounts, role='worker', task='implement')
+        shortlist = [route['primary'], *route['fallbacks']]
+        self.assertEqual([item['agent'] for item in shortlist], ['grok', 'codex', 'cursor', 'dsh'])
+
+        # Capacity-limited worker still drops behind quota-sufficient workers despite earlier reset.
+        self.usage(GROK, 'default', 98, period='weekly', reset='2030-01-02T00:00:00Z')
+        limited = self.route(models, accounts, role='worker', task='implement')
+        self.assertEqual(
+            [item['agent'] for item in (limited['primary'], *limited['fallbacks'])],
+            ['codex', 'cursor', 'dsh', 'grok'],
+        )
+
+        # Suborc ordering is unchanged even when Codex resets earlier than Antigravity.
+        self.active('agy-auth', ULTRA)
+        self.usage(ULTRA, 'gemini', 20, period='5h', reset='2030-01-01T17:00:00Z')
+        self.usage(ULTRA, 'gemini', 25, period='weekly', reset='2030-01-05T00:00:00Z')
+        suborc = self.route(models, [ULTRA, codex_plus], role='suborc', task='design')
+        self.assertEqual(suborc['primary']['agent'], 'antigravity')

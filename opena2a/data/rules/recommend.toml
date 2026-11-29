@@ -1,4 +1,4 @@
-version = 9
+version = 10
 
 [rootorc]
 chain = [
@@ -155,8 +155,8 @@ basis = "0010 section 6"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "Human 2026-11-23"
-premise = "Human 2026-11-23. implement 由 worker 执行，首选 Codex Sol high，排除 Luna 与全部 grok-4.6，grok-4.7 仅用 high 档，额度紧张时依次回退到 Grok、Cursor、DSH。"
+basis = "Human 2026-11-29"
+premise = "Human 2026-11-29. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。排除 Luna 与全部 grok-4.6，grok-4.7 仅用 high 档。"
 confirm_with_human = true
 # Review the Grok subscription premise used by this fallback order.
 expires = "2026-12-20"
