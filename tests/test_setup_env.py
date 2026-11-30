@@ -273,7 +273,7 @@ class SetupTest(unittest.TestCase):
     def test_windows_service_supports_custom_web_port(self):
         result = apply_setup(**self.options, install_service=True, web_port=48765, platform='win32')
         launch = (self.data / 'service' / 'start-opena2a.ps1').read_text(encoding='utf-8-sig')
-        self.assertIn("'--port' '48765' '--no-open'", launch)
+        self.assertIn("'--port', '48765', '--no-open'", launch)
         self.assertEqual(result['service']['status'], 'available')
         with self.assertRaises(SetupError) as raised:
             apply_setup(**self.options, install_service=True, web_port=70000, platform='win32')
@@ -301,10 +301,19 @@ class SetupTest(unittest.TestCase):
         root = self.data / 'service'
         launch = (root / 'start-opena2a.ps1').read_text(encoding='utf-8-sig')
         register = (root / 'register-tasks.ps1').read_text(encoding='utf-8-sig')
-        self.assertIn(f"& '{executable}' 'daemon'", launch)
-        self.assertIn('--no-open', launch)
-        self.assertIn('New-ScheduledTaskAction', register)
-        self.assertIn('Register-ScheduledTask', register)
+        self.assertIn(f"$DaemonExe = '{executable}'", launch)
+        self.assertIn("$DaemonArgs = @('daemon')", launch)
+        self.assertIn("'--no-open'", launch)
+        self.assertIn('CreateNoWindow = $true', launch)
+        self.assertIn("ValidateSet('All', 'Daemon', 'Web')", launch)
+        self.assertIn(r"System32\conhost.exe", register)
+        self.assertIn('--headless "{0}"', register)
+        self.assertIn('-ExecutionTimeLimit (New-TimeSpan -Seconds 0)', register)
+        self.assertIn('-RestartCount 3', register)
+        self.assertIn("-TaskName 'OpenA2A'", register)
+        self.assertIn("('OpenA2A-Daemon', 'OpenA2A-Web')", register)
+        self.assertIn('Unregister-ScheduledTask', register)
+        self.assertEqual(register.count('Register-ScheduledTask '), 1)
         self.assertEqual(result['tools']['codex']['path'], which('codex'))
         self.assertEqual(len(result['service']['files']), 2)
 

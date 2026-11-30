@@ -187,30 +187,95 @@ def _ps_literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def _ps_array(values):
+    return '@(' + ', '.join(map(_ps_literal, values)) + ')'
+
+
 def _windows_scripts(command, web, environment):
-    daemon = ' '.join(map(_ps_literal, [*command, 'daemon']))
-    web = ' '.join(map(_ps_literal, web))
+    daemon_cmd = [*command, 'daemon']
+    daemon_exe = _ps_literal(daemon_cmd[0])
+    daemon_args = _ps_array(daemon_cmd[1:])
+    web_exe = _ps_literal(web[0])
+    web_args = _ps_array(web[1:])
     assignments = '\n'.join(f'$env:{key} = {_ps_literal(value)}' for key, value in environment.items())
-    launch = f"""param([Parameter(Mandatory=$true)][ValidateSet('Daemon', 'Web')][string]$Mode)
+    launch = f"""param([ValidateSet('All', 'Daemon', 'Web')][string]$Mode = 'All')
 $ErrorActionPreference = 'Stop'
 {assignments}
+$DaemonExe = {daemon_exe}
+$DaemonArgs = {daemon_args}
+$WebExe = {web_exe}
+$WebArgs = {web_args}
 if ($Mode -eq 'Daemon') {{
-    & {daemon}
-}} else {{
-    & {web}
+    & $DaemonExe @DaemonArgs
+    exit $LASTEXITCODE
 }}
-exit $LASTEXITCODE
+if ($Mode -eq 'Web') {{
+    & $WebExe @WebArgs
+    exit $LASTEXITCODE
+}}
+function Start-HiddenProcess([string]$FilePath, [string[]]$ArgumentList) {{
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $quoted = foreach ($arg in $ArgumentList) {{
+        if ($arg -eq '' -or $arg -match '[\\s"]') {{
+            '"' + ($arg -replace '(\\\\*)"', '$1$1\\"' -replace '(\\\\+)$', '$1$1') + '"'
+        }} else {{
+            $arg
+        }}
+    }}
+    $psi.Arguments = $quoted -join ' '
+    return [System.Diagnostics.Process]::Start($psi)
+}}
+$Children = @(
+    @{{ Exe = $DaemonExe; Args = $DaemonArgs; Proc = $null }},
+    @{{ Exe = $WebExe; Args = $WebArgs; Proc = $null }}
+)
+try {{
+    while ($true) {{
+        foreach ($Child in $Children) {{
+            if ($null -eq $Child.Proc -or $Child.Proc.HasExited) {{
+                try {{
+                    $Child.Proc = Start-HiddenProcess $Child.Exe $Child.Args
+                }} catch {{
+                    $Child.Proc = $null
+                }}
+            }}
+        }}
+        Start-Sleep -Seconds 5
+    }}
+}} finally {{
+    foreach ($Child in $Children) {{
+        if ($null -ne $Child.Proc -and -not $Child.Proc.HasExited) {{
+            try {{ $Child.Proc.Kill() }} catch {{}}
+        }}
+    }}
+}}
 """
     register = r"""$ErrorActionPreference = 'Stop'
 $User = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Launcher = Join-Path $PSScriptRoot 'start-opena2a.ps1'
+$Conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
 $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
-foreach ($Mode in @('Daemon', 'Web')) {
-    $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -Mode {1}' -f $Launcher, $Mode
-    $Action = New-ScheduledTaskAction -Execute $PowerShell -Argument $Arguments
-    Register-ScheduledTask -TaskName "OpenA2A-$Mode" -Action $Action -Trigger $Trigger -User $User -RunLevel Limited -Force
+$Settings = New-ScheduledTaskSettingsSet `
+    -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew
+foreach ($Legacy in @('OpenA2A-Daemon', 'OpenA2A-Web')) {
+    $Existing = Get-ScheduledTask -TaskName $Legacy -ErrorAction SilentlyContinue
+    if ($null -ne $Existing) {
+        Stop-ScheduledTask -TaskName $Legacy -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $Legacy -Confirm:$false
+    }
 }
+$Arguments = '--headless "{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -Mode All' -f $PowerShell, $Launcher
+$Action = New-ScheduledTaskAction -Execute $Conhost -Argument $Arguments
+Register-ScheduledTask -TaskName 'OpenA2A' -Action $Action -Trigger $Trigger -Settings $Settings -User $User -RunLevel Limited -Force
 """
     return {'start-opena2a.ps1': launch.encode('utf-8-sig'), 'register-tasks.ps1': register.encode('utf-8-sig')}
 
