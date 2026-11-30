@@ -308,7 +308,8 @@ public sealed class OpenA2AJob : IDisposable {{
 '@ -ErrorAction Stop
     }}
     $Job = New-Object OpenA2AJob
-    Write-SupervisorLog "supervisor started (pid=$PID, job_object=enabled)"
+    $SelfAssigned = $Job.AddProcess([System.Diagnostics.Process]::GetCurrentProcess().Handle)
+    Write-SupervisorLog ("supervisor started (pid=$PID, job_object=enabled, self_assigned=$SelfAssigned)")
 }} catch {{
     Write-SupervisorLog ("supervisor started (pid=$PID, job_object=unavailable: " + $_.Exception.Message + ")")
 }}
@@ -325,13 +326,7 @@ function Start-HiddenProcess([string]$FilePath, [string[]]$ArgumentList) {{
         }}
     }}
     $psi.Arguments = $quoted -join ' '
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    if ($null -ne $Job -and $null -ne $proc) {{
-        if (-not $Job.AddProcess($proc.Handle)) {{
-            Write-SupervisorLog ("warning: failed to assign child pid=$($proc.Id) to job object")
-        }}
-    }}
-    return $proc
+    return [System.Diagnostics.Process]::Start($psi)
 }}
 $Children = @(
     @{{ Name = 'daemon'; Exe = $DaemonExe; Args = $DaemonArgs; Proc = $null }},

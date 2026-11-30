@@ -307,6 +307,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn('CreateNoWindow = $true', launch)
         self.assertIn('JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE', launch)
         self.assertIn('AssignProcessToJobObject', launch)
+        self.assertIn('GetCurrentProcess().Handle', launch)
         self.assertIn("\n'@ -ErrorAction Stop", launch)
         self.assertIn('supervisor.log', launch)
         self.assertIn("ValidateSet('All', 'Daemon', 'Web')", launch)
