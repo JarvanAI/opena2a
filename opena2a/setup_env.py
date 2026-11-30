@@ -213,6 +213,105 @@ if ($Mode -eq 'Web') {{
     & $WebExe @WebArgs
     exit $LASTEXITCODE
 }}
+$LogPath = Join-Path $PSScriptRoot 'supervisor.log'
+function Write-SupervisorLog([string]$Message) {{
+    try {{
+        if ((Test-Path $LogPath) -and ((Get-Item $LogPath).Length -gt 1048576)) {{
+            Move-Item -Path $LogPath -Destination ($LogPath + '.1') -Force
+        }}
+        $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Add-Content -Path $LogPath -Value ("[$stamp] $Message") -Encoding UTF8
+    }} catch {{}}
+}}
+$Job = $null
+try {{
+    if (-not ('OpenA2AJob' -as [type])) {{
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public sealed class OpenA2AJob : IDisposable {{
+    private IntPtr _handle;
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION {{
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }}
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS {{
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }}
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {{
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }}
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr hJob, int infoType, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    public OpenA2AJob() {{
+        _handle = CreateJobObject(IntPtr.Zero, null);
+        if (_handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        int len = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        IntPtr ptr = Marshal.AllocHGlobal(len);
+        try {{
+            Marshal.StructureToPtr(info, ptr, false);
+            if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ptr, (uint)len))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }} finally {{
+            Marshal.FreeHGlobal(ptr);
+        }}
+    }}
+
+    public bool AddProcess(IntPtr processHandle) {{
+        return _handle != IntPtr.Zero && AssignProcessToJobObject(_handle, processHandle);
+    }}
+
+    public void Dispose() {{
+        if (_handle != IntPtr.Zero) {{ CloseHandle(_handle); _handle = IntPtr.Zero; }}
+    }}
+}}
+'@ -ErrorAction Stop
+    }}
+    $Job = New-Object OpenA2AJob
+    Write-SupervisorLog "supervisor started (pid=$PID, job_object=enabled)"
+}} catch {{
+    Write-SupervisorLog ("supervisor started (pid=$PID, job_object=unavailable: " + $_.Exception.Message + ")")
+}}
 function Start-HiddenProcess([string]$FilePath, [string[]]$ArgumentList) {{
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FilePath
@@ -226,19 +325,32 @@ function Start-HiddenProcess([string]$FilePath, [string[]]$ArgumentList) {{
         }}
     }}
     $psi.Arguments = $quoted -join ' '
-    return [System.Diagnostics.Process]::Start($psi)
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $Job -and $null -ne $proc) {{
+        if (-not $Job.AddProcess($proc.Handle)) {{
+            Write-SupervisorLog ("warning: failed to assign child pid=$($proc.Id) to job object")
+        }}
+    }}
+    return $proc
 }}
 $Children = @(
-    @{{ Exe = $DaemonExe; Args = $DaemonArgs; Proc = $null }},
-    @{{ Exe = $WebExe; Args = $WebArgs; Proc = $null }}
+    @{{ Name = 'daemon'; Exe = $DaemonExe; Args = $DaemonArgs; Proc = $null }},
+    @{{ Name = 'web'; Exe = $WebExe; Args = $WebArgs; Proc = $null }}
 )
 try {{
     while ($true) {{
         foreach ($Child in $Children) {{
-            if ($null -eq $Child.Proc -or $Child.Proc.HasExited) {{
+            if ($null -ne $Child.Proc -and $Child.Proc.HasExited) {{
+                Write-SupervisorLog ("child $($Child.Name) exited (pid=$($Child.Proc.Id), code=$($Child.Proc.ExitCode)); restarting")
+                $Child.Proc.Dispose()
+                $Child.Proc = $null
+            }}
+            if ($null -eq $Child.Proc) {{
                 try {{
                     $Child.Proc = Start-HiddenProcess $Child.Exe $Child.Args
+                    Write-SupervisorLog ("started child $($Child.Name) (pid=$($Child.Proc.Id))")
                 }} catch {{
+                    Write-SupervisorLog ("error starting child $($Child.Name): " + $_.Exception.Message)
                     $Child.Proc = $null
                 }}
             }}
@@ -247,17 +359,23 @@ try {{
     }}
 }} finally {{
     foreach ($Child in $Children) {{
-        if ($null -ne $Child.Proc -and -not $Child.Proc.HasExited) {{
-            try {{ $Child.Proc.Kill() }} catch {{}}
+        if ($null -ne $Child.Proc) {{
+            if (-not $Child.Proc.HasExited) {{
+                try {{ $Child.Proc.Kill() }} catch {{}}
+            }}
+            $Child.Proc.Dispose()
         }}
     }}
+    if ($null -ne $Job) {{ $Job.Dispose() }}
 }}
 """
-    register = r"""$ErrorActionPreference = 'Stop'
+    register = f"""$ErrorActionPreference = 'Stop'
 $User = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Launcher = Join-Path $PSScriptRoot 'start-opena2a.ps1'
-$Conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
-$PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$Conhost = Join-Path $env:SystemRoot 'System32\\conhost.exe'
+$PowerShell = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+$TaskKill = Join-Path $env:SystemRoot 'System32\\taskkill.exe'
+$ConfigFile = {_ps_literal(str(Path(environment['OPENA2A_CONFIG_DIR']) / 'ao-directory.json'))}
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
 $Settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
@@ -266,14 +384,34 @@ $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew
-foreach ($Legacy in @('OpenA2A-Daemon', 'OpenA2A-Web')) {
-    $Existing = Get-ScheduledTask -TaskName $Legacy -ErrorAction SilentlyContinue
-    if ($null -ne $Existing) {
-        Stop-ScheduledTask -TaskName $Legacy -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $Legacy -Confirm:$false
-    }
-}
-$Arguments = '--headless "{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -Mode All' -f $PowerShell, $Launcher
+foreach ($TaskName in @('OpenA2A-Daemon', 'OpenA2A-Web', 'OpenA2A')) {{
+    $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($null -ne $Existing) {{
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        if ($TaskName -ne 'OpenA2A') {{
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        }}
+    }}
+}}
+try {{
+    $Stale = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {{
+        $_.ProcessId -ne $PID -and $null -ne $_.CommandLine -and (
+            $_.CommandLine.IndexOf($Launcher, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.CommandLine.IndexOf($ConfigFile, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            ($_.Name -match '^(opena2a|pythonw?)\\.exe$' -and $_.CommandLine -match '\\bopena2a(?:\\.exe)?\\b.*\\bdaemon\\s*$')
+        )
+    }}
+    foreach ($Proc in $Stale) {{
+        $PrevPref = $ErrorActionPreference
+        try {{
+            $ErrorActionPreference = 'Continue'
+            & $TaskKill /PID $Proc.ProcessId /T /F 2>$null | Out-Null
+        }} catch {{}} finally {{
+            $ErrorActionPreference = $PrevPref
+        }}
+    }}
+}} catch {{}}
+$Arguments = '--headless "{{0}}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{{1}}" -Mode All' -f $PowerShell, $Launcher
 $Action = New-ScheduledTaskAction -Execute $Conhost -Argument $Arguments
 Register-ScheduledTask -TaskName 'OpenA2A' -Action $Action -Trigger $Trigger -Settings $Settings -User $User -RunLevel Limited -Force
 """
