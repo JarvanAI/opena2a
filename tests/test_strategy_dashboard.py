@@ -79,6 +79,9 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertEqual((data['snapshot'], data['confirmed'], data['comparison']['baseline']),
                          (latest, approved, 'confirmed'))
         self.assertEqual(data['comparison']['human_review_count'], 6)
+        roles_in_order = [row['role'] for row in data['routes']]
+        self.assertLess(max(i for i, r in enumerate(roles_in_order) if r == 'suborc'),
+                        min(i for i, r in enumerate(roles_in_order) if r == 'worker'))
         route = next(row for row in data['routes'] if row['role'] == 'rootorc')
         self.assertEqual(route['primary']['account'], '<fixture-current>')
         self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-23', 'confirm_with_human': True},

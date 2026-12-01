@@ -32,6 +32,14 @@ def _shortlist(route: dict | None) -> dict | None:
     return {'primary': _choice(route['primary']), 'fallbacks': [_choice(row) for row in route['fallbacks'][:3]]}
 
 
+_ROLE_ORDER = {'rootorc': 0, 'suborc': 1, 'worker': 2}
+
+
+def _route_sort_key(route: dict) -> tuple:
+    specialty = route.get('specialty')
+    return (_ROLE_ORDER.get(route.get('role'), 99), specialty is not None, specialty or '', route.get('task_kind') or '')
+
+
 def _key(route):
     return route['role'], route['task_kind'], route['specialty']
 
@@ -114,6 +122,7 @@ def strategy_view(root: Path) -> dict:
             'role': row['role'], 'task_kind': row['task_kind'], 'specialty': row['specialty'],
             'primary': None, 'fallbacks': [], 'rules': [], 'difference': _change(row),
         })
+    view['routes'].sort(key=_route_sort_key)
     return view
 
 

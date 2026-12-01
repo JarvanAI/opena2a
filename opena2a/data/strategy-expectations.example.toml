@@ -43,13 +43,13 @@ origin = "Human 2030-01-01"
 summary = "示例要求设计任务用 Astra high 或 Neon high"
 
 [[expectation]]
-id = "review-neon-high-sol-xhigh"
+id = "review-neon-high-astra-high"
 kind = "allow_only"
 role = "suborc"
 task = "review"
-models = ["codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon/high"]
+models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求审查任务用 Sol xhigh 或 Neon high"
+summary = "示例要求审查任务用 Astra high 或 Neon high"
 
 [[expectation]]
 id = "frontier-neon"

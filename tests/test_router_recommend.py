@@ -150,7 +150,7 @@ class RecommendTests(unittest.TestCase):
             combo('codex', 'gpt-6.2-astra', 'high', 'high'),
             combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
         ]
-        for task, fallback in (('design', ('gpt-6.2-astra', 'high')), ('review', ('gpt-6.2-sol', 'xhigh'))):
+        for task, fallback in (('design', ('gpt-6.2-astra', 'high')), ('review', ('gpt-6.2-astra', 'high'))):
             with self.subTest(task=task):
                 route = self.route(models, [ULTRA, CODEX], task=task)
                 shortlist = [route['primary'], *route['fallbacks']]
@@ -194,8 +194,8 @@ class RecommendTests(unittest.TestCase):
         for task, expected, wrong_effort, sol_medium_reason in (
             ('design', [('gpt-6.2-astra', 'high'), ('gemini-4-neon', 'high')], 'medium',
              ('R-daily-medium', 'daily_model_not_allowed')),
-            ('review', [('gemini-4-neon', 'high'), ('gpt-6.2-sol', 'xhigh')], 'medium',
-             ('R-daily-medium', 'task_effort_required')),
+            ('review', [('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high')], 'medium',
+             ('R-daily-medium', 'daily_model_not_allowed')),
             ('investigation', [('gemini-4-neon', 'medium'), ('gpt-6.2-sol', 'high')], 'high',
              ('R-pareto-knee', 'knee')),
         ):

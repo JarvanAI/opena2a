@@ -1,6 +1,49 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
+const {groupRoutes, routeLabel, reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
+
+test('orders suborc specialty right after suborc and merges identical strategies', () => {
+  const sameRoot = {
+    primary: {agent: 'claude', model: 'opus', effort: 'xhigh', account: '<c>'},
+    fallbacks: [{agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', account: '<g>'}],
+    rules: [{id: 'R-rootorc-chain', basis: 'Human 2026-11-23', confirm_with_human: true}],
+    difference: {status: 'unchanged', confirm_rules: [], before: null},
+  };
+  const sameWorker = {
+    primary: {agent: 'grok', model: 'grok-4.7', effort: 'high', account: '<k>'},
+    fallbacks: [],
+    rules: [{id: 'R-worker-order', basis: 'Human 2026-11-29', confirm_with_human: true}],
+    difference: null,
+  };
+  const subDaily = {
+    primary: {agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', account: '<g>'},
+    fallbacks: [{agent: 'codex', model: 'gpt-6.2-astra', effort: 'high', account: '<x>'}],
+    rules: [{id: 'R-daily-medium', basis: 'Human 2026-12-01', confirm_with_human: true}],
+    difference: null,
+  };
+  const subSec = {
+    primary: {agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high', account: '<g>'},
+    fallbacks: [],
+    rules: [{id: 'R-specialty', basis: 'Human 2026-11-23', confirm_with_human: false}],
+    difference: null,
+  };
+  const grouped = groupRoutes([
+    {role: 'rootorc', task_kind: 'review', specialty: null, ...sameRoot},
+    {role: 'rootorc', task_kind: 'design', specialty: null, ...sameRoot},
+    {role: 'worker', task_kind: 'implement', specialty: null, ...sameWorker},
+    {role: 'worker', task_kind: 'design', specialty: null, ...sameWorker},
+    {role: 'suborc', task_kind: 'review', specialty: null, ...subDaily},
+    {role: 'suborc', task_kind: 'design', specialty: null, ...subDaily},
+    {role: 'suborc', task_kind: 'research', specialty: 'security', ...subSec},
+    {role: 'suborc', task_kind: '3d', specialty: 'security', ...subSec},
+  ]);
+  assert.deepEqual(grouped.map(routeLabel), [
+    'rootorc [design, review]',
+    'suborc [design, review]',
+    'suborc [3d, research] +security',
+    'worker [design, implement]',
+  ]);
+});
 
 test('maps all review verdicts to fixed labels and classes', () => {
   const labels = [

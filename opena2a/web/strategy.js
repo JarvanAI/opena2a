@@ -11,8 +11,49 @@ function node(tag, text, cssClass) {
   return element;
 }
 
+const roleOrder = { rootorc: 0, suborc: 1, worker: 2 };
+
+function routeSortCompare(left, right) {
+  const roleDiff = (roleOrder[left.role] ?? 99) - (roleOrder[right.role] ?? 99);
+  if (roleDiff !== 0) return roleDiff;
+  const leftSpec = left.specialty || '';
+  const rightSpec = right.specialty || '';
+  if (Boolean(leftSpec) !== Boolean(rightSpec)) return leftSpec ? 1 : -1;
+  if (leftSpec !== rightSpec) return leftSpec.localeCompare(rightSpec);
+  return String(left.task_kind || '').localeCompare(String(right.task_kind || ''));
+}
+
+function groupRoutes(routes) {
+  const sorted = [...(routes || [])].sort(routeSortCompare);
+  const groups = [];
+  const indexByKey = new Map();
+  for (const route of sorted) {
+    const key = JSON.stringify([
+      route.role,
+      route.specialty || '',
+      route.primary || null,
+      (route.fallbacks || []).slice(0, 3),
+      route.rules || [],
+      route.difference || null,
+    ]);
+    if (indexByKey.has(key)) {
+      const group = groups[indexByKey.get(key)];
+      if (route.task_kind && !group.task_kinds.includes(route.task_kind)) {
+        group.task_kinds.push(route.task_kind);
+      }
+    } else {
+      indexByKey.set(key, groups.length);
+      groups.push({ ...route, task_kinds: route.task_kind ? [route.task_kind] : [] });
+    }
+  }
+  return groups;
+}
+
 function routeLabel(route) {
-  return [route.role, route.task_kind, route.specialty ? `+${route.specialty}` : null].filter(Boolean).join(' ');
+  const tasks = Array.isArray(route.task_kinds) && route.task_kinds.length
+    ? (route.task_kinds.length > 1 ? `[${route.task_kinds.join(', ')}]` : route.task_kinds[0])
+    : route.task_kind;
+  return [route.role, tasks, route.specialty ? `+${route.specialty}` : null].filter(Boolean).join(' ');
 }
 
 function choices(route) {
@@ -57,7 +98,7 @@ function difference(change) {
 }
 
 function renderRoutes(view) {
-  const rows = view.routes.map((route) => {
+  const rows = groupRoutes(view.routes).map((route) => {
     const row = node('tr');
     const header = node('th', routeLabel(route), 'tuple');
     header.scope = 'row';
@@ -198,7 +239,7 @@ async function refresh() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { reviewViewModel, renderReview, renderLifecycle };
+  module.exports = { groupRoutes, routeLabel, reviewViewModel, renderReview, renderLifecycle };
 }
 if (typeof document !== 'undefined') {
   byId('reload').addEventListener('click', refresh);
