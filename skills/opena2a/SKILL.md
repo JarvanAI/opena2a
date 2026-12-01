@@ -189,6 +189,12 @@ compaction summaries. Verify later instructions and completion against
 current evidence. Keep session IDs, transcripts, indexes and generated
 handoff artifacts outside the checkout.
 
+When the `continue` header reports `compactions=N`, read from the last
+`[compaction summary]` to the end first: it matches what the source agent
+resumes with. Then search the earlier dialogue for user constraints and
+requests the summary dropped. A Codex remote summary is encrypted and a note
+stands in its place, so the earlier dialogue is its only record.
+
 For worktree relocation, start with `opena2a playbook show P-session-relocate`
 and the read-only `opena2a session relocate --terminal <handle> --to
 <worktree> --dry-run`. Use the same plan ID for approval, execution,
