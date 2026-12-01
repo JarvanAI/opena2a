@@ -16,7 +16,7 @@ from .timeutil import format_utc
 
 
 _CONFIG_FILES = frozenset({
-    'accounts.toml', 'account-labels.toml', 'labels.toml', 'purchase-prices.toml',
+    'aa-map.toml', 'accounts.toml', 'account-labels.toml', 'labels.toml', 'purchase-prices.toml',
     'rsi.toml', 'strategy-expectations.toml',
 })
 _EXCLUDED = frozenset({

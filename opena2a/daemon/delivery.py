@@ -779,27 +779,6 @@ class OrcaTransport:
             raise CommandError('target_unknown')
         return endpoint
 
-    def _sender(self):
-        result = self.reader.query('terminal', 'list', '--limit', '1000')
-        rows = result.get('terminals')
-        if (not isinstance(rows, list) or result.get('truncated') is not False
-                or result.get('totalCount', len(rows)) != len(rows)):
-            raise CommandError('orca_sender_missing')
-        matches = [row for row in rows if isinstance(row, dict) and row.get('title') == _SENDER_TITLE]
-        if len(matches) != 1:
-            raise CommandError('orca_sender_missing')
-        try:
-            expected = _endpoint(matches[0])
-            shown = _object(self.reader.query('terminal', 'show', '--terminal', expected.handle).get('terminal'))
-            current = _endpoint(shown)
-        except CommandError:
-            raise CommandError('orca_sender_stale') from None
-        if (not _same_endpoint(expected, current) or shown.get('title') != _SENDER_TITLE
-                or not current.connected or not current.writable
-                or shown.get('agentIdentity') not in (None, 'shell')):
-            raise CommandError('orca_sender_stale')
-        return current.handle
-
     def status(self, recipient, event, receipt):
         try:
             self._verified(recipient)
@@ -817,10 +796,9 @@ class OrcaTransport:
     def send_mail(self, recipient, event, receipt):
         try:
             self._verified(recipient)
-            sender = self._sender()
             result = self.reader.query(
                 'orchestration', 'send', '--type', 'status', '--to', recipient.mailbox,
-                '--from', sender, '--subject', _TITLE, '--body', _body(event, receipt, detail=True),
+                '--from', _SENDER_TITLE, '--subject', _TITLE, '--body', _body(event, receipt, detail=True),
                 '--payload', json.dumps({'eventId': event.id, 'receiptId': receipt}),
                 '--retry-request', _request_id('mail', receipt), '--full',
             )
@@ -872,10 +850,9 @@ class OrcaTransport:
             actual = _endpoint(_object(reader.query('terminal', 'show', '--terminal', current.handle).get('terminal')))
             if not _same_endpoint(current, actual) or not actual.connected or actual.waiting is not False:
                 return 'unsafe'
-            sender = self._sender()
             result = reader.query(
                 'orchestration', 'send', '--type', 'status', '--to', 'dispatch:' + binding.dispatch,
-                '--from', sender, '--subject', 'OpenA2A agy continuation', '--body', '继续',
+                '--from', _SENDER_TITLE, '--subject', 'OpenA2A agy continuation', '--body', '继续',
                 '--payload', json.dumps({'eventId': event.id}), '--retry-request', nonce, '--full',
             )
             message = result.get('message')

@@ -163,7 +163,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     try:
         conn = open_db()
         rules = load_tier_rules(DATA_DIR / 'rules' / 'tiers.toml')
-        mapping = load_mapping(DATA_DIR / 'aa-map.toml')
+        mapping = load_mapping([DATA_DIR / 'aa-map.toml', config_dir() / 'aa-map.toml'])
         labels = load_labels([DATA_DIR / 'labels.toml', config_dir() / 'labels.toml'])
         cat = build_catalog(
             conn,

@@ -200,6 +200,70 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(set(self.conn.execute("SELECT code FROM daemon_events WHERE scope='local'").fetchall()[i][0]
                              for i in range(2)), {'catalog_unmapped', 'catalog_slug_missing'})
 
+    def test_catalog_check_collapses_many_deltas_into_single_summary_event_and_closes_on_recovery(self):
+        from opena2a.catalog.build import Catalog
+        from opena2a.daemon.service import catalog_check
+
+        with patch('opena2a.daemon.service.build_catalog') as build:
+            build.return_value = Catalog([{'agent': 'codex', 'model': 'known', 'effort': None,
+                                            'tier': 'high', 'aa_slug': 'known-slug', 'facts_as_of': NOW}],
+                                         [], {'fetched_at': NOW}, {})
+            first = catalog_check(self.conn, self.registry.secret, NOW, None)
+            for idx in range(5):
+                build.return_value.rows.append(
+                    {'agent': 'cursor', 'model': f'new-{idx}', 'effort': None, 'tier': 'unmapped'}
+                )
+            second = catalog_check(self.conn, self.registry.secret, NOW, first)
+            rows = self.conn.execute(
+                "SELECT code, closed_at FROM daemon_events WHERE scope='local' AND code='catalog_unmapped'"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertIsNone(rows[0]['closed_at'])
+            # Removing all unmapped rows closes the summary event.
+            build.return_value.rows[:] = [build.return_value.rows[0]]
+            catalog_check(self.conn, self.registry.secret, NOW, second)
+            closed = self.conn.execute(
+                "SELECT closed_at, close_reason FROM daemon_events WHERE scope='local' AND code='catalog_unmapped'"
+            ).fetchone()
+            self.assertEqual(closed['closed_at'], NOW)
+            self.assertEqual(closed['close_reason'], 'catalog_recovered')
+
+            # Repeat delta after resolution supersedes resolved row and opens a new event.
+            build.return_value.rows.append(
+                {'agent': 'cursor', 'model': 'day2-new', 'effort': None, 'tier': 'unmapped'}
+            )
+            third = catalog_check(self.conn, self.registry.secret, NOW, first)
+            with self.conn:
+                self.conn.execute("""
+                    UPDATE daemon_events SET resolved_at = ?, resolution_code = 'recovered'
+                    WHERE scope='local' AND code='catalog_unmapped' AND closed_at IS NULL
+                """, (NOW,))
+            build.return_value.rows.append(
+                {'agent': 'cursor', 'model': 'day3-new', 'effort': None, 'tier': 'unmapped'}
+            )
+            catalog_check(self.conn, self.registry.secret, NOW, third)
+            open_rows = self.conn.execute("""
+                SELECT resolved_at FROM daemon_events
+                WHERE scope='local' AND code='catalog_unmapped' AND closed_at IS NULL
+            """).fetchall()
+            self.assertEqual(len(open_rows), 1)
+            self.assertIsNone(open_rows[0]['resolved_at'])
+
+            # Missing AA snapshot must NOT prematurely close catalog_slug_missing.
+            build.return_value = Catalog([{'agent': 'codex', 'model': 'known', 'effort': None,
+                                            'tier': 'unknown', 'aa_slug': 'known-slug', 'facts_as_of': None}],
+                                         ['aa_slug_missing:known-slug'], {'fetched_at': NOW}, {})
+            missing_state = catalog_check(self.conn, self.registry.secret, NOW, first)
+            build.return_value = Catalog([{'agent': 'codex', 'model': 'known', 'effort': None,
+                                            'tier': 'unknown', 'aa_slug': 'known-slug', 'facts_as_of': None}],
+                                         ['aa_snapshot_missing'], None, {})
+            catalog_check(self.conn, self.registry.secret, NOW, missing_state)
+            still_open = self.conn.execute("""
+                SELECT closed_at FROM daemon_events
+                WHERE scope='local' AND code='catalog_slug_missing'
+            """).fetchone()
+            self.assertIsNone(still_open['closed_at'])
+
     def test_heartbeat_and_delivery_continue_during_slow_quota_source(self):
         from opena2a.daemon.service import DaemonConfig, DaemonRules, serve
         stop, entered, delivered = Event(), Event(), Event()
@@ -251,7 +315,7 @@ class ServiceTests(unittest.TestCase):
 
         with self.conn:
             _open(self.conn, 'catalog_unmapped', 'local', KEY, 'cached_catalog_delta', NOW)
-        snapshot = replace(self.snapshot, recipients=(Recipient('3' * 64, ('fixture',), 'run:fixture'),))
+        snapshot = replace(self.snapshot, recipients=(Recipient('3' * 64, ('a2a-rootorc',), 'run:fixture'),))
         options = dict(root=self.root, registry=self.registry, accounts=[], rules=DaemonRules(),
                        quota_rules=self.quota, now=NOW, transport=Hook(),
                        schedule_ops=lambda *_: observed.append('ops'))
@@ -559,3 +623,41 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(strategy.call_count, 2)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].startswith('opena2a-strategy-review'))
+
+    def test_delivery_degraded_persists_until_mail_succeeds(self):
+        from opena2a.daemon.service import CycleResult, DaemonConfig, DaemonRules, serve
+
+        cycles = iter([
+            CycleResult(self.snapshot, False, delivery=('orca_sender_rejected', 'recorded'),
+                        event_count=1, codes=('orca_sender_rejected',)),
+            CycleResult(self.snapshot, False, delivery=(), event_count=1, codes=()),
+            CycleResult(self.snapshot, False, delivery=('mail_accepted',), event_count=1, codes=()),
+        ])
+        snapshots = []
+        stop = Event()
+
+        def fake_cycle(*args, **kwargs):
+            return next(cycles)
+
+        def watch(*args, **kwargs):
+            return ()
+
+        orig_write = None
+
+        class CapturingStop(Event):
+            def wait(self, timeout=None):
+                snapshots.append(json.loads((self.root / 'daemon-health.json').read_text(encoding='utf-8')))
+                if len(snapshots) >= 3:
+                    self.set()
+                return self.is_set()
+
+        stop = CapturingStop()
+        stop.root = self.root
+        with (patch('opena2a.daemon.service.run_cycle', side_effect=fake_cycle),
+              patch('opena2a.daemon.service.maintain', return_value=()),
+              patch('opena2a.daemon.strategy.watch_strategy', side_effect=watch)):
+            serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(poll_seconds=0),
+                  quota_rules=self.quota, accounts=[], stop=stop, clock=lambda: NOW)
+        self.assertIn('orca_sender_rejected', snapshots[0]['degraded'])
+        self.assertIn('orca_sender_rejected', snapshots[1]['degraded'])
+        self.assertNotIn('orca_sender_rejected', snapshots[2]['degraded'])

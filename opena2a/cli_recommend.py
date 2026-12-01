@@ -45,7 +45,7 @@ def _clock() -> tuple[str, date]:
 
 def build_routing_catalog(conn, today):
     labels = load_labels([DATA_DIR / 'labels.toml', config_dir() / 'labels.toml'])
-    mapping = load_mapping(DATA_DIR / 'aa-map.toml')
+    mapping = load_mapping([DATA_DIR / 'aa-map.toml', config_dir() / 'aa-map.toml'])
     tiers = load_tier_rules(DATA_DIR / 'rules' / 'tiers.toml')
     return build_catalog(
         conn, labels=labels, mapping=mapping, rules=tiers, today=today, record_label_history=False,

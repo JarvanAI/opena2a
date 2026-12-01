@@ -35,6 +35,12 @@
       escalate to rootorc for the interactive Skill steps or any account action.
       For a reported tool failure, call repair_run when it lists a repair for
       that failure; the service runs it and records the result.
+      For catalog_unmapped or catalog_slug_missing events, call catalog_inspect and
+      config_read(target="aa_map") to inspect unmapped combos, missing slugs, and
+      available local AA slugs. When you can safely map them (or mark non-AA models
+      with agent/model/effort/pool without aa_slug), call config_write with the
+      complete valid TOML (starting with schema_version = 1); the service backs up,
+      validates, and rolls back automatically on any error.
       Otherwise request a verified disposition with events_resolve or events_escalate.
       When evidence is insufficient, escalate with insufficient_evidence.
 - insert:

@@ -109,7 +109,7 @@ def backup_routes(models, accounts, today, *, rules=None):
 
 def catalog_routes(conn, accounts, now):
     catalog = build_catalog(conn, labels=load_labels([_DATA / 'labels.toml', config_dir() / 'labels.toml']),
-                            mapping=load_mapping(_DATA / 'aa-map.toml'),
+                            mapping=load_mapping([_DATA / 'aa-map.toml', config_dir() / 'aa-map.toml']),
                             rules=load_tier_rules(_DATA / 'rules' / 'tiers.toml'), today=utc_now(now).date(),
                             record_label_history=False)
     return backup_routes(catalog.rows, accounts, utc_now(now).astimezone().date())

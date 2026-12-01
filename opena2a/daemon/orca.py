@@ -793,10 +793,15 @@ def resume_action(*, original, current, switch_verified, interactive, git_checke
     )
 
 
+_PLATFORM_LOCAL_CODES = frozenset({'catalog_unmapped', 'catalog_slug_missing', 'tool_failed'})
+_PLATFORM_OWNER = 'a2a-rootorc'
+
+
 def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]:
     if not (snapshot.complete if snapshot.routing_ready is None else snapshot.routing_ready):
         return ()
-    if getattr(event, 'code', None) in ('rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review'):
+    code = getattr(event, 'code', None)
+    if code in ('rootorc_handoff_missing', 'rootorc_takeover_due', 'rootorc_takeover_review'):
         return ()
     if event.scope == 'session':
         keys = {session.owner for session in snapshot.sessions if session.key == event.scope_key}
@@ -812,7 +817,11 @@ def recipients_for(event, snapshot, *, active_accounts) -> tuple[Recipient, ...]
             keys = {s.owner for s in snapshot.sessions if s.live and s.agent == event.agent and s.home == 'default'
                     and (not s.pools or event.pool in s.pools)}
     elif event.scope == 'local':
-        keys = {recipient.key for recipient in snapshot.recipients}
+        if code in _PLATFORM_LOCAL_CODES:
+            keys = {recipient.key for recipient in snapshot.recipients
+                    if recipient.canonical and recipient.canonical[-1] == _PLATFORM_OWNER}
+        else:
+            keys = {recipient.key for recipient in snapshot.recipients}
     else:
         return ()
     unique = {}

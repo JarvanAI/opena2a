@@ -441,6 +441,36 @@ class CatalogBuildTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.index, expected_idx)
                 self.assertIn(f'index={expected_idx}', str(ctx.exception))
 
+    def test_load_mapping_merges_optional_user_override_file(self):
+        base = self.root / 'base-aa-map.toml'
+        override = self.root / 'user-aa-map.toml'
+        base.write_text(
+            'schema_version = 1\n'
+            '[[entries]]\nagent = "codex"\nmodel = "gpt-5"\neffort = "high"\npool = "default"\naa_slug = "old-slug"\n',
+            encoding='utf-8',
+        )
+        # Missing optional override file is cleanly skipped.
+        self.assertEqual(load_mapping([base, override]), [
+            {'agent': 'codex', 'model': 'gpt-5', 'effort': 'high', 'pool': 'default', 'aa_slug': 'old-slug'},
+        ])
+        # Existing override updates matching key and appends new key.
+        override.write_text(
+            'schema_version = 1\n'
+            '[[entries]]\nagent = "codex"\nmodel = "gpt-5"\neffort = "high"\npool = "default"\naa_slug = "new-slug"\n'
+            '[[entries]]\nagent = "cursor"\nmodel = "auto"\npool = "cursor-models"\n',
+            encoding='utf-8',
+        )
+        merged = load_mapping([base, override])
+        by_key = {(row['agent'], row['model'], row.get('effort')): row for row in merged}
+        self.assertEqual(by_key[('codex', 'gpt-5', 'high')]['aa_slug'], 'new-slug')
+        self.assertEqual(by_key[('cursor', 'auto', None)]['pool'], 'cursor-models')
+        self.assertNotIn('aa_slug', by_key[('cursor', 'auto', None)])
+        # Invalid override raises MappingError.
+        override.write_text('schema_version = 99\n', encoding='utf-8')
+        with self.assertRaises(MappingError) as ctx:
+            load_mapping([base, override])
+        self.assertEqual(ctx.exception.code, 'schema_version')
+
 
 if __name__ == '__main__':
     unittest.main()

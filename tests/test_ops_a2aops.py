@@ -347,3 +347,179 @@ if (JSON.stringify(intent) !== JSON.stringify(['repair', 'agy_display_settings',
                                         cwd=self.root, env={'OPENA2A_A2AOPS_TURN': str(self.root)}, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _catalog_event(self, code='catalog_unmapped'):
+        with closing(open_db(self.database)) as conn, conn:
+            _open(conn, code, 'local', uuid4().hex, 'cached_catalog_delta', START)
+            return conn.execute('SELECT id FROM daemon_events ORDER BY rowid DESC').fetchone()[0]
+
+    @unittest.skipUnless(os.name == 'posix', 'A2AOps persistence is supported on POSIX')
+    def test_scoped_config_write_validates_backs_up_and_rolls_back_on_error(self):
+        from opena2a.ops.a2aops import authorize_intent
+
+        cfg = self.root / 'cfg'
+        cfg.mkdir()
+        aa_map = cfg / 'aa-map.toml'
+        original = (
+            'schema_version = 1\n'
+            '[[entries]]\nagent = "codex"\nmodel = "existing"\npool = "default"\n'
+        )
+        aa_map.write_text(original, encoding='utf-8')
+        aa_map.chmod(0o600)
+
+        with closing(open_db(self.database)) as conn, conn:
+            cur = conn.execute("""
+                INSERT INTO inventory_runs(agent, observed_at, ok, error, source)
+                VALUES ('cursor', ?, 1, NULL, 'cli:cursor-agent')
+            """, (START,))
+            conn.execute("""
+                INSERT INTO inventory_models(run_id, model, effort, cli_model_id)
+                VALUES (?, 'custom-model', NULL, 'custom-model')
+            """, (cur.lastrowid,))
+
+        ev = self._catalog_event('catalog_unmapped')
+        stalled = self.event()
+        with closing(open_db(self.database)) as conn:
+            ev_view = event_view(conn, ev, minimal=True)
+            stalled_view = event_view(conn, stalled, minimal=True)
+
+        # Out-of-whitelist and out-of-scope targets are rejected.
+        for bad in (
+            ['config_write', 'secrets.env', ev, 'KEY=1'],
+            ['config_write', 'accounts.toml', ev, 'schema_version = 1\n'],
+            ['config_write', '../daemon.toml', ev, 'a2aops = true\n'],
+            ['config_write', 'agyw_settings:profile1', ev, '{}'],
+            ['config_write', 'labels', ev, 'schema_version = 1\n'],
+            ['config_write', 'aa_map', stalled, original],
+            ['config_write', 'aa_map', ev, 'bad\x00content'],
+        ):
+            self.assertIsNone(authorize_intent(ev_view, bad))
+        self.assertIsNone(authorize_intent(stalled_view, ['config_write', 'aa_map', stalled, original]))
+
+        with closing(open_db(self.database)) as conn, conn:
+            conn.execute("""
+                INSERT INTO aa_snapshots(id, fetched_at, ii_version, model_count)
+                VALUES (1, ?, 4, 1)
+            """, (START,))
+            conn.execute("""
+                INSERT INTO aa_models(snapshot_id, slug, name, ii)
+                VALUES (1, 'real-slug', 'Real Model', 60.0)
+            """)
+
+        with patch.dict(os.environ, {'OPENA2A_CONFIG_DIR': str(cfg)}):
+            # Invalid TOML automatically rolls back and escalates operation_failed.
+            ev_bad = self._catalog_event('catalog_unmapped')
+            status = self.run_agent(ev_bad, lambda view, s, r: (
+                SESSION, ['config_write', 'aa_map', view['id'], 'not valid toml = ['],
+            ))
+            self.assertEqual(status, 'escalated')
+            self.assertEqual(self.disposition(ev_bad), 'operation_failed')
+            self.assertEqual(aa_map.read_text(encoding='utf-8'), original)
+
+            # Hallucinated aa_slug introduces aa_slug_missing -> automatically rolls back.
+            ev_hallucinated = self._catalog_event('catalog_unmapped')
+            hallucinated = (
+                original
+                + '[[entries]]\nagent = "cursor"\nmodel = "custom-model"\npool = "cursor-models"\naa_slug = "nonexistent-slug"\n'
+            )
+            status = self.run_agent(ev_hallucinated, lambda view, s, r: (
+                SESSION, ['config_write', 'aa_map', view['id'], hallucinated],
+            ))
+            self.assertEqual(status, 'escalated')
+            self.assertEqual(self.disposition(ev_hallucinated), 'operation_failed')
+            self.assertEqual(aa_map.read_text(encoding='utf-8'), original)
+
+            # No-op valid TOML that does not reduce unmapped combos rolls back and escalates operation_failed.
+            ev_noop = self._catalog_event('catalog_unmapped')
+            status = self.run_agent(ev_noop, lambda view, s, r: (
+                SESSION, ['config_write', 'aa_map', view['id'], original],
+            ))
+            self.assertEqual(status, 'escalated')
+            self.assertEqual(self.disposition(ev_noop), 'operation_failed')
+            self.assertEqual(aa_map.read_text(encoding='utf-8'), original)
+
+            # Valid mapping resolves the unmapped combo and creates a 0600 backup.
+            fixed = (
+                original
+                + '[[entries]]\nagent = "cursor"\nmodel = "custom-model"\npool = "cursor-models"\n'
+            )
+            status = self.run_agent(ev, lambda view, s, r: (
+                SESSION, ['config_write', 'aa_map', view['id'], fixed],
+            ))
+            self.assertEqual(status, 'resolved')
+            self.assertEqual(self.disposition(ev), 'recovered')
+            self.assertEqual(aa_map.read_text(encoding='utf-8'), fixed)
+            self.assertEqual(stat.S_IMODE(aa_map.stat().st_mode), 0o600)
+            backups = list((self.root / 'backups' / 'a2aops').glob('aa_map.*.bak'))
+            self.assertTrue(backups)
+            self.assertEqual(backups[-1].read_text(encoding='utf-8'), original)
+
+            # Symlink target is strictly refused and never followed.
+            secret = self.root / 'secrets.env'
+            secret.write_text('KEEP=1\n', encoding='utf-8')
+            aa_map.unlink()
+            aa_map.symlink_to(secret)
+            ev_sym = self._catalog_event('catalog_unmapped')
+            status = self.run_agent(ev_sym, lambda view, s, r: (
+                SESSION, ['config_write', 'aa_map', view['id'], fixed],
+            ))
+            self.assertEqual(status, 'escalated')
+            self.assertEqual(self.disposition(ev_sym), 'operation_failed')
+            self.assertEqual(secret.read_text(encoding='utf-8'), 'KEEP=1\n')
+
+    @unittest.skipUnless(which('node'), 'Node is needed to exercise the DSH harness module.')
+    def test_harness_scoped_config_tools_enforce_whitelist(self):
+        event_id = 'evt_' + 'a' * 32
+        harness = Path(__file__).resolve().parents[1] / 'opena2a/data/a2aops/harness.mjs'
+        body = {
+            'event': {'id': event_id, 'code': 'catalog_unmapped', 'playbook': None},
+            'body': None,
+            'codes': {'resolve': ['recovered'], 'escalate': ['manual_review']},
+            'repairs': [],
+            'writable_targets': ['aa_map'],
+            'config_files': {'aa_map': 'schema_version = 1\n'},
+            'catalog': {'unmapped_total': 1, 'unmapped': [{'agent': 'cursor', 'model': 'm', 'effort': None}],
+                        'missing_slugs': [], 'aa_slugs': ['gpt-5']},
+        }
+        (self.root / 'input.json').write_text(json.dumps(body), encoding='utf-8')
+        script = '''
+import { readFileSync } from 'node:fs';
+const { apply } = await import(process.argv[1]);
+const eventId = process.argv[2];
+const tools = new Map();
+apply({
+  headlessStartup: { task: eventId },
+  tools: { register(tool) { tools.set(tool.name, tool); } },
+  on() {},
+  provide() {}
+});
+if (tools.has('bash') || tools.has('credentials')) throw Error('unexpected unrestricted tool');
+if (await tools.get('config_read').execute({ target: 'aa_map' }) !== 'schema_version = 1\\n') throw Error('read');
+const cat = JSON.parse(await tools.get('catalog_inspect').execute({ event_id: eventId }));
+if (cat.unmapped_total !== 1) throw Error('catalog');
+for (const [name, args] of [
+  ['config_read', { target: 'secrets.env' }],
+  ['config_read', { target: '__proto__' }],
+  ['catalog_inspect', { event_id: 'evt_' + 'b'.repeat(32) }],
+  ['config_write', { event_id: eventId, target: 'secrets.env', content: 'x' }],
+  ['config_write', { event_id: 'evt_' + 'b'.repeat(32), target: 'aa_map', content: 'x' }],
+]) {
+  try {
+    await tools.get(name).execute(args);
+  } catch (error) {
+    if (error.message === 'opena2a_scope_denied') continue;
+    throw error;
+  }
+  throw Error('scope violation for ' + name);
+}
+await tools.get('config_write').execute({ event_id: eventId, target: 'aa_map', content: 'schema_version = 1\\n' });
+const intent = JSON.parse(readFileSync('intent.json', 'utf8'));
+if (JSON.stringify(intent) !== JSON.stringify(['config_write', 'aa_map', eventId, 'schema_version = 1\\n'])) {
+  throw Error('intent');
+}
+'''
+        result = subprocess.run([which('node'), '--input-type=module', '-e', script,
+                                 harness.as_uri(), event_id], cwd=self.root,
+                                env={'OPENA2A_A2AOPS_TURN': str(self.root)}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

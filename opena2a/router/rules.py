@@ -10,7 +10,7 @@ import re
 import tomllib
 from typing import NamedTuple
 
-from ..catalog.build import MappingError, load_mapping
+from ..catalog.build import MappingError, default_mapping_paths, load_mapping
 from ..catalog.inventory import AGENTS, EFFORTS, EFFORT_ORDER
 from ..paths import config_dir
 from ..quota.accounts import Account, is_account_id
@@ -424,7 +424,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     if daily_tasks & super_tasks or worker_tasks & (daily_tasks | super_tasks):
         raise RouteRulesError('task_kind')
     try:
-        mapping = load_mapping(_DATA_PATH / 'aa-map.toml')
+        mapping = load_mapping(default_mapping_paths(_DATA_PATH))
     except MappingError:
         raise RouteRulesError('combination') from None
     combos = {(row['agent'], row['model'], row.get('effort')) for row in mapping}

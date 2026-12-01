@@ -1,10 +1,11 @@
 """Run one scoped event in a persistent, service-owned DSH session."""
 
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from importlib.resources import files
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 from uuid import uuid4
 
@@ -13,11 +14,15 @@ from ..daemon.events import DISPOSITION_CODES, event_view, write_disposition
 from ..platform_compat import file_lock, file_unlock, is_posix, open_nofollow, private_exact_mode_ok
 from ..router.rules import RouteRulesError, load_route_rules
 from ..runner import CommandError, run_command
+from ..store import StoreError, open_db
 from ..timeutil import format_utc
 from .agy_switch_receipts import event_receipt
 from .dsh import run_dsh, valid_session_id as _session_id
 from .playbooks import load_playbooks, read_body
-from .repairs import repairs_for, run_repair
+from .repairs import (
+    MAX_CONFIG_WRITE_BYTES, apply_scoped_config_write, catalog_diagnostic_context, read_scoped_configs,
+    repairs_for, run_repair, writable_targets_for,
+)
 
 
 _STARTING = 'starting\n'
@@ -40,6 +45,13 @@ def authorize_intent(view, intent):
         _, action, event_id = intent
         if event_id == view['id'] and isinstance(action, str) and action in repairs_for(view):
             return 'repair', action
+        return None
+    if isinstance(intent, list) and len(intent) == 4 and intent[0] == 'config_write':
+        _, target, event_id, content = intent
+        if (event_id == view['id'] and isinstance(target, str) and target in writable_targets_for(view)
+                and isinstance(content, str) and '\x00' not in content
+                and len(content.encode('utf-8')) <= MAX_CONFIG_WRITE_BYTES):
+            return 'config_write', target, content
         return None
     if not isinstance(intent, list) or len(intent) != 5:
         return None
@@ -133,6 +145,9 @@ def run_event(conn, root, event_id, *, now, harness):
                         # The service runs the repair; a2aops only chose it from the event's fixed list.
                         decision = (('resolve', 'recovered') if run_repair(decision[1])
                                     else ('escalate', 'operation_failed'))
+                    elif decision[0] == 'config_write':
+                        # The service validates, backs up, writes, and rolls back on any schema/catalog failure.
+                        decision = apply_scoped_config_write(conn, root, view, decision[1], decision[2])
                     result = write_disposition(conn, event_id, *decision, now=format_utc(),
                                                claim=('a2aops_runs', request))
         except CommandError as error:
@@ -196,9 +211,18 @@ class NativeDsh:
                 env['OPENA2A_A2AOPS_PROBE'] = '1'
             book_id = event['playbook']
             book = load_playbooks().get(book_id)
+            writable = () if probe else writable_targets_for(event)
             record = {'event': event, 'body': read_body(book) if book else None,
                       'codes': {action: sorted(codes) for action, codes in DISPOSITION_CODES.items()},
-                      'repairs': list(repairs_for(event))}
+                      'repairs': list(repairs_for(event)),
+                      'writable_targets': list(writable),
+                      'config_files': read_scoped_configs(writable) if writable else {}}
+            if not probe and event.get('code') in ('catalog_unmapped', 'catalog_slug_missing'):
+                db_path = self.root / 'opena2a.sqlite'
+                if db_path.is_file():
+                    with suppress(OSError, ValueError, StoreError, sqlite3.Error):
+                        with closing(open_db(db_path)) as conn:
+                            record['catalog'] = catalog_diagnostic_context(conn)
             receipt = event_receipt(self.root, event)
             if receipt is not None:
                 record['agy_switch'] = receipt

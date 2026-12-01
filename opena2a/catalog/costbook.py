@@ -16,7 +16,7 @@ from ..router.launch import valid_model_id
 from ..router.records import lookup_candidate
 from ..timeutil import format_utc, utc_now
 from .aa import latest_snapshot
-from .build import load_mapping
+from .build import default_mapping_paths, load_mapping
 from .inventory import AGENTS, EFFORTS
 
 _DATA_DIR = Path(__file__).resolve().parents[1] / 'data'
@@ -239,7 +239,7 @@ def effective_cost_report(conn, *, prices_path=None, months=3):
     capacities = _observed_capacity(monthly_pool_capacity(conn, months=months, now=now))
     attempts, successes, cash = _observed_outcomes(conn, start, end, prices)
     mapping = {(row['agent'], row['model'], row.get('effort')): row.get('aa_slug')
-               for row in load_mapping(_DATA_DIR / 'aa-map.toml')}
+               for row in load_mapping(default_mapping_paths(_DATA_DIR))}
     aa_snapshot, facts = latest_snapshot(conn) or (None, {})
 
     rows = []

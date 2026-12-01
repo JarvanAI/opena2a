@@ -7,13 +7,22 @@ export const inject = ['headlessStartup', 'tools'];
 function exact(args, keys) {
   return args !== null && typeof args === 'object' && !Array.isArray(args)
     && Object.keys(args).length === keys.length
-    && keys.every((key) => typeof args[key] === 'string');
+    && keys.every((key) => Object.prototype.hasOwnProperty.call(args, key) && typeof args[key] === 'string');
 }
 
 export function apply(ctx) {
   process.umask(0o077);
   const root = process.env.OPENA2A_A2AOPS_TURN;
-  const { event, body, codes, agy_switch, repairs = [] } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
+  const {
+    event,
+    body,
+    codes,
+    agy_switch,
+    repairs = [],
+    writable_targets = [],
+    config_files = {},
+    catalog = null,
+  } = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
   if (!/^evt_[a-f0-9]{32}$/.test(event.id) || ctx.headlessStartup.task !== event.id) {
     throw new Error('opena2a_event_unbound');
   }
@@ -60,6 +69,46 @@ export function apply(ctx) {
         }
         persist('intent.json', ['repair', args.action, event.id]);
         return 'Recorded for the service to run and verify.';
+      },
+    };
+  }
+  const readableTargets = Object.keys(config_files);
+  if (readableTargets.length > 0) {
+    handlers.config_read = {
+      description: 'Read a whitelisted non-secret OpenA2A user config file.',
+      keys: ['target'],
+      enums: { target: readableTargets },
+      read(args) {
+        if (!Object.prototype.hasOwnProperty.call(config_files, args.target)) {
+          throw new Error('opena2a_scope_denied');
+        }
+        return config_files[args.target];
+      },
+    };
+  }
+  if (catalog !== null) {
+    handlers.catalog_inspect = {
+      description: 'Inspect current unmapped model combos, missing AA slugs, and available local AA slugs.',
+      keys: ['event_id'],
+      read(args) {
+        if (args.event_id !== event.id) throw new Error('opena2a_scope_denied');
+        return JSON.stringify(catalog);
+      },
+    };
+  }
+  if (writable_targets.length > 0) {
+    handlers.config_write = {
+      description: 'Propose complete content for a whitelisted non-secret OpenA2A config file; the service backs up, validates, and rolls back automatically on error.',
+      keys: ['event_id', 'target', 'content'],
+      enums: { target: writable_targets },
+      read(args) {
+        if (args.event_id !== event.id || !writable_targets.includes(args.target)
+            || typeof args.content !== 'string' || args.content.includes('\0')
+            || Buffer.byteLength(args.content, 'utf8') > 262144) {
+          throw new Error('opena2a_scope_denied');
+        }
+        persist('intent.json', ['config_write', args.target, event.id, args.content]);
+        return 'Recorded for service validation, backup, and rollback-protected write.';
       },
     };
   }

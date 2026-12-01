@@ -54,6 +54,7 @@ def _fingerprint(conn, rules_path, inputs, *, routing=False) -> str:
     if routing:
         data['routing'] = [
             _file_digest(config_dir() / 'labels.toml'),
+            _file_digest(config_dir() / 'aa-map.toml'),
             *(_file_digest(rules_path.parent.parent / name) for name in (
                 'labels.toml', 'aa-map.toml', 'rules/tiers.toml', 'rules/quota.toml',
             )),

@@ -425,3 +425,18 @@ class ObservationTests(unittest.TestCase):
         active = {'codex': ActiveAccount('<codex-a>', NOW, 'known')}
         self.assertEqual(len(recipients_for(event, snap, active_accounts=active)), 2)
         self.assertEqual(recipients_for(event, self.observe(runtime), active_accounts=active), ())
+
+    def test_platform_local_events_route_only_to_a2a_rootorc(self):
+        from opena2a.daemon.orca import Recipient, RuntimeSnapshot, recipients_for
+
+        a2a = Recipient('1' * 64, ('main', 'development', 'a2a-rootorc'), 'run:run-a2a')
+        other = Recipient('2' * 64, ('main', 'development', 'ar-rootorc'), 'run:run-ar')
+        snap = RuntimeSnapshot('active', True, 'scope', recipients=(a2a, other))
+        for code in ('catalog_unmapped', 'catalog_slug_missing', 'tool_failed'):
+            event = SimpleNamespace(scope='local', code=code)
+            self.assertEqual(recipients_for(event, snap, active_accounts={}), (a2a,))
+        no_a2a = RuntimeSnapshot('active', True, 'scope', recipients=(other,))
+        self.assertEqual(recipients_for(SimpleNamespace(scope='local', code='catalog_unmapped'),
+                                        no_a2a, active_accounts={}), ())
+        other_local = SimpleNamespace(scope='local', code='claude_quota_stale')
+        self.assertEqual(recipients_for(other_local, snap, active_accounts={}), (a2a, other))

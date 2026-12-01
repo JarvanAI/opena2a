@@ -83,6 +83,15 @@ _DELIVERY_RESULT = frozenset({
     'nudge_unreachable', 'nudge_unsupported', 'acknowledged', 'event_closed',
     'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected', FEISHU_FAILED,
 })
+_PERSISTENT_MAIL_DEGRADED = frozenset({
+    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected', 'delivery_degraded',
+})
+_MAIL_FAILURE_RESULTS = frozenset({
+    'orca_sender_missing', 'orca_sender_stale', 'orca_sender_rejected', 'target_unknown', 'mail_unknown',
+})
+_HUMAN_FAILURE_RESULTS = frozenset({
+    'write_failed', 'desktop_unavailable', FEISHU_FAILED,
+})
 
 
 class DaemonError(ValueError):
@@ -306,7 +315,8 @@ def _package_fingerprint():
 def catalog_check(conn, secret, now, previous):
     catalog = build_catalog(
         conn, labels=load_labels([_DATA / 'labels.toml', config_dir() / 'labels.toml']),
-        mapping=load_mapping(_DATA / 'aa-map.toml'), rules=load_tier_rules(_DATA / 'rules' / 'tiers.toml'),
+        mapping=load_mapping([_DATA / 'aa-map.toml', config_dir() / 'aa-map.toml']),
+        rules=load_tier_rules(_DATA / 'rules' / 'tiers.toml'),
         today=utc_now(now).date(), include_unmapped=True, record_label_history=False,
     )
     subjects = {}
@@ -319,18 +329,40 @@ def catalog_check(conn, secret, now, previous):
         for warning in catalog.warnings:
             if warning.startswith('aa_slug_missing:'):
                 subjects[_key(secret, 'catalog-slug', warning.split(':', 1)[1])] = 'missing'
+    unmapped_key = _key(secret, 'catalog-unmapped-summary')
+    missing_key = _key(secret, 'catalog-slug-missing-summary')
     if previous is not None:
+        new_unmapped = any(status == 'unmapped' and previous.get(key) != 'unmapped'
+                           for key, status in subjects.items())
+        has_unmapped = any(status == 'unmapped' for status in subjects.values())
+        new_missing = any(status == 'missing' and previous.get(key) == 'mapped'
+                          for key, status in subjects.items())
+        has_missing = any(status == 'missing' for status in subjects.values())
         with conn:
-            for key, status in subjects.items():
-                if status == 'unmapped' and previous.get(key) != 'unmapped':
-                    _open(conn, 'catalog_unmapped', 'local', key, 'cached_catalog_delta', now)
-                elif status == 'missing' and previous.get(key) == 'mapped':
-                    _open(conn, 'catalog_slug_missing', 'local', key, 'cached_catalog_delta', now)
-                elif status == 'mapped':
-                    _close(conn, 'local', key, 'catalog_slug_missing', now, 'catalog_recovered')
-            for key, status in previous.items():
-                if status == 'unmapped' and subjects.get(key) != 'unmapped':
-                    _close(conn, 'local', key, 'catalog_unmapped', now, 'catalog_recovered')
+            if new_unmapped:
+                conn.execute("""
+                    UPDATE daemon_events SET closed_at = ?, close_reason = 'superseded'
+                    WHERE scope = 'local' AND scope_key = ? AND code = 'catalog_unmapped'
+                      AND closed_at IS NULL AND resolved_at IS NOT NULL
+                """, (now, unmapped_key))
+                _open(conn, 'catalog_unmapped', 'local', unmapped_key, 'cached_catalog_delta', now)
+            elif not has_unmapped:
+                conn.execute("""
+                    UPDATE daemon_events SET closed_at = ?, close_reason = 'catalog_recovered'
+                    WHERE scope = 'local' AND code = 'catalog_unmapped' AND closed_at IS NULL
+                """, (now,))
+            if new_missing:
+                conn.execute("""
+                    UPDATE daemon_events SET closed_at = ?, close_reason = 'superseded'
+                    WHERE scope = 'local' AND scope_key = ? AND code = 'catalog_slug_missing'
+                      AND closed_at IS NULL AND resolved_at IS NOT NULL
+                """, (now, missing_key))
+                _open(conn, 'catalog_slug_missing', 'local', missing_key, 'cached_catalog_delta', now)
+            elif catalog.aa_meta is not None and not has_missing:
+                conn.execute("""
+                    UPDATE daemon_events SET closed_at = ?, close_reason = 'catalog_recovered'
+                    WHERE scope = 'local' AND code = 'catalog_slug_missing' AND closed_at IS NULL
+                """, (now,))
     return subjects
 
 
@@ -766,6 +798,23 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                   config.recipients)
         loaded_fingerprint = _package_fingerprint()
         state = {'mode': mode, 'degraded': list(initial_codes), 'code_loaded_at': format_utc(clock())}
+        mail_issue = set()
+        human_issue = set()
+        if not dry_run:
+            maint_path = root / 'daemon-maintenance.json'
+            try:
+                saved = _read_json(maint_path) or {}
+                if saved.get('delivery_degraded_fp') == loaded_fingerprint:
+                    raw_mail = saved.get('delivery_degraded_mail', ())
+                    if isinstance(raw_mail, list):
+                        mail_issue.update(c for c in raw_mail if c in _PERSISTENT_MAIL_DEGRADED)
+                    raw_human = saved.get('delivery_degraded_human', ())
+                    if isinstance(raw_human, list):
+                        human_issue.update(c for c in raw_human if c in ('delivery_degraded', FEISHU_FAILED))
+            except (OSError, ValueError, RecursionError):
+                pass
+        if mail_issue or human_issue:
+            state['degraded'] = sorted({*state['degraded'], *mail_issue, *human_issue})
         code_key = _key(registry.secret, 'daemon-code')
         code_alert_opened = False
         summary_channel = HumanChannel(root, mode=config.human_channel or 'file', transport=config.transport,
@@ -869,6 +918,39 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                                           schedule_advice=schedule_advice, summary_channel=summary_channel,
                                           schedule_continuation=None if once else schedule_continuation)
                         codes.update(cycle.codes)
+                        previous_issues = (frozenset(mail_issue), frozenset(human_issue))
+                        cycle_mail_errors = {c for c in cycle.delivery if c in _MAIL_FAILURE_RESULTS}
+                        if cycle_mail_errors:
+                            for code in cycle_mail_errors:
+                                mail_issue.add(code if code in _PERSISTENT_MAIL_DEGRADED else 'delivery_degraded')
+                        elif 'mail_accepted' in cycle.delivery:
+                            mail_issue.clear()
+                        cycle_human_errors = {c for c in cycle.delivery if c in _HUMAN_FAILURE_RESULTS}
+                        if cycle_human_errors:
+                            for code in cycle_human_errors:
+                                human_issue.add(FEISHU_FAILED if code == FEISHU_FAILED else 'delivery_degraded')
+                        elif 'recorded' in cycle.delivery:
+                            human_issue.clear()
+                        codes.update(mail_issue)
+                        codes.update(human_issue)
+                        if not dry_run and (frozenset(mail_issue), frozenset(human_issue)) != previous_issues:
+                            maint_path = root / 'daemon-maintenance.json'
+                            try:
+                                saved = _read_json(maint_path) or {}
+                            except (OSError, ValueError, RecursionError):
+                                saved = {}
+                            if mail_issue or human_issue:
+                                saved['delivery_degraded_mail'] = sorted(mail_issue)
+                                saved['delivery_degraded_human'] = sorted(human_issue)
+                                saved['delivery_degraded_fp'] = loaded_fingerprint
+                            else:
+                                saved.pop('delivery_degraded_mail', None)
+                                saved.pop('delivery_degraded_human', None)
+                                saved.pop('delivery_degraded_fp', None)
+                            try:
+                                atomic_private_text(maint_path, json.dumps(saved))
+                            except OSError:
+                                pass
                         if not dry_run and not stop.is_set():
                             from ..strategy_version import refresh_version
                             from .strategy import watch_strategy

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from .catalog.build import load_mapping
+from .catalog.build import MappingError, default_mapping_paths, load_mapping
 from .paths import config_dir
 from .platform_compat import private_exact_mode_ok
 from .router.rules import ModelSelector, ROLES, RULES_PATH, RouteRules, RouteRulesError, _selectors
@@ -153,7 +153,10 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
     entries = data.get('expectation', [])
     if not isinstance(entries, list) or not entries:
         raise RouteRulesError(code)
-    mapping = load_mapping(RULES_PATH.parents[1] / 'aa-map.toml')
+    try:
+        mapping = load_mapping(default_mapping_paths(RULES_PATH.parents[1]))
+    except MappingError:
+        raise RouteRulesError(code) from None
     combos = {(row['agent'], row['model'], row.get('effort')) for row in mapping}
 
     expectations = []

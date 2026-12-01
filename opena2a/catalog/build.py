@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -9,6 +10,7 @@ import sqlite3
 import tomllib
 from typing import Any
 
+from ..paths import config_dir
 from .aa import latest_snapshot
 from .inventory import AGENTS, EFFORTS, EFFORT_ORDER, STATIC_AGENTS, latest_inventory
 from .labels import LabelSet, resolve, sync_history
@@ -40,9 +42,16 @@ class Catalog:
     inventory_meta: dict[str, dict[str, Any]]
 
 
-def load_mapping(path: Path) -> list[dict[str, Any]]:
-    """Load and validate public combo-to-AA-slug mapping entries from aa-map.toml."""
-    file_path = Path(path)
+_DATA_DIR = Path(__file__).resolve().parents[1] / 'data'
+
+
+def default_mapping_paths(data_dir: Path | None = None) -> list[Path]:
+    """Return shipped aa-map.toml followed by the optional user override path."""
+    base = Path(data_dir) if data_dir is not None else _DATA_DIR
+    return [base / 'aa-map.toml', config_dir() / 'aa-map.toml']
+
+
+def _load_mapping_file(file_path: Path) -> list[dict[str, Any]]:
     try:
         with file_path.open('rb') as fp:
             data = tomllib.load(fp)
@@ -92,6 +101,23 @@ def load_mapping(path: Path) -> list[dict[str, Any]]:
         seen_keys.add(key)
         validated.append(dict(entry))
     return validated
+
+
+def load_mapping(paths: Path | str | Sequence[Path | str]) -> list[dict[str, Any]]:
+    """Load and validate combo-to-AA-slug mapping entries; later files override earlier keys."""
+    if isinstance(paths, (Path, str)):
+        return _load_mapping_file(Path(paths))
+    path_list = [Path(p) for p in paths]
+    if not path_list:
+        return []
+    merged: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    for index, file_path in enumerate(path_list):
+        if index > 0 and not file_path.exists():
+            continue
+        for entry in _load_mapping_file(file_path):
+            key = (entry['agent'], entry['model'], entry.get('effort'))
+            merged[key] = entry
+    return list(merged.values())
 
 
 def _parse_iso_date(value: str) -> date | None:
