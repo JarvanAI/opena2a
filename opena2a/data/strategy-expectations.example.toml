@@ -49,7 +49,7 @@ role = "suborc"
 task = "review"
 models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求审查任务用 Astra high 或 Neon high"
+summary = "示例要求审查任务优先 Astra high（GPT 更谨慎），回退 Neon high"
 
 [[expectation]]
 id = "frontier-neon"
@@ -65,12 +65,12 @@ id = "rootorc-chain-order"
 kind = "chain"
 role = "rootorc"
 models = [
-  "claude/opus/xhigh",
-  "antigravity/claude-opus-5-5",
   "antigravity/gemini-4-neon/high",
+  "claude/opus/high",
+  "antigravity/claude-opus-5-5",
   "codex/gpt-6.2-astra/high",
 ]
 # Each plan lines up with the model above. An asterisk means the rule has no plan restriction.
-plans = ["pro", "ultra", "*", "*"]
+plans = ["*", "pro", "ultra", "*"]
 origin = "Human 2030-01-01"
-summary = "示例顺序为 Claude Pro Opus xhigh、Antigravity Ultra Opus、Neon high、Astra high"
+summary = "示例顺序为 Antigravity Neon high、Claude Pro Opus high、Antigravity Ultra Opus、Astra high"

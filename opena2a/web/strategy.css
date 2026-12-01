@@ -211,7 +211,9 @@ tbody tr.row-changed:hover { background: #fef8e8; }
 .role-suborc { background: #e0e7ff; color: #312e81; }
 .role-worker { background: #fef3c7; color: #78350f; }
 .spec-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -221,13 +223,57 @@ tbody tr.row-changed:hover { background: #fef8e8; }
 }
 .task-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .task-chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 7px;
   border-radius: 5px;
   font-size: 12px;
   font-weight: 500;
   background: #eef4f1;
   color: #2b473f;
+}
+.chip-tip {
+  width: 14px;
+  height: 14px;
+  font-size: 10px;
+  margin-left: 1px;
+}
+.exp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border: 1px solid #e1ede8;
+  border-radius: 9px;
+  background: #fafdfb;
+}
+.exp-item.exp-fail {
+  background: #fff7f7;
+  border-color: #fecaca;
+}
+.exp-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.exp-kind {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eef4f1;
+  color: #2a4c43;
+  font-weight: 600;
+}
+.exp-origin { font-size: 12px; color: #5b736c; }
+.exp-summary { font-size: 13px; color: #243b35; line-height: 1.5; }
+.exp-detail { font-size: 12px; color: #536b63; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.exp-detail code {
+  font-size: 11.5px;
+  background: #eff5f2;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 ul, ol { margin: 0; padding-left: 1.3rem; }
@@ -384,6 +430,7 @@ details .choices { margin-top: 6px; padding: 8px 10px; border-radius: 8px; backg
   border-radius: 8px;
   background: #fbfdfc;
   border: 1px solid #e1ede8;
+  white-space: pre-line;
   line-height: 1.65;
 }
 .rule-dialog-note {

@@ -36,6 +36,7 @@ class Expectation:
     origin: str
     chain_plans: tuple[str | None, ...] | None = None
     require_default: bool = False
+    summary: str = ''
 
 
 @dataclass(frozen=True)
@@ -177,7 +178,8 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             except ValueError:
                 raise RouteRulesError(code) from None
             ids.add(identifier)
-            expectations.append(Expectation(identifier, kind, None, None, None, (), None, origin))
+            expectations.append(Expectation(identifier, kind, None, None, None, (), None, origin,
+                                            summary=summary.strip()))
             continue
         if not _matches(identifier, _IDENTIFIER) or identifier in ids or role not in ROLES:
             raise RouteRulesError(code)
@@ -229,5 +231,6 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         ids.add(identifier)
         expectations.append(Expectation(
             identifier, kind, role, task, specialty, models, plan, origin, chain_plans, require_default,
+            summary=summary.strip(),
         ))
     return tuple(expectations), digest

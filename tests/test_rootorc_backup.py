@@ -43,7 +43,7 @@ class RootorcBackupTests(unittest.TestCase):
         ]
         routes = backup_routes(rows, [AGY], date(2031, 5, 1))
         self.assertEqual([(item['model'], item['effort']) for item in routes],
-                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'high')])
+                         [('gemini-4-neon', 'high'), ('claude-opus-5-5', 'high')])
         paused = replace(AGY, paused_until=date(2031, 5, 2))
         self.assertEqual(backup_routes(rows, [paused], date(2031, 5, 1)), [])
         self.assertEqual(backup_routes(rows, [paused], date(2031, 5, 2)), routes)

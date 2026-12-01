@@ -80,7 +80,7 @@ class RecommendTests(unittest.TestCase):
         self.active('codex-auth', CODEX)
         models = [
             combo('claude', 'fable', 'high', 'frontier', cost=1),
-            combo('claude', 'opus', 'xhigh', 'frontier', cost=4, flags=('knee',)),
+            combo('claude', 'opus', 'high', 'frontier', cost=4, flags=('knee',)),
             combo('claude', 'sonnet', 'high', 'medium', cost=6),
             combo('antigravity', 'claude-opus-5-5', 'medium', 'high', pool='claude-gpt'),
             combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt'),
@@ -96,10 +96,10 @@ class RecommendTests(unittest.TestCase):
         route = self.route(models, accounts, role='rootorc', specialty='security')
         shortlist = [route['primary'], *route['fallbacks']]
         self.assertEqual(list(dict.fromkeys((row['model'], row['effort']) for row in shortlist)), [
-            ('opus', 'xhigh'), ('claude-opus-5-5', 'high'), ('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high'),
+            ('gemini-4-neon', 'high'), ('opus', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.2-astra', 'high'),
         ])
-        self.assertEqual(shortlist[1]['account'], ULTRA.id)
-        self.assertEqual(shortlist[1]['launch']['method'], 'agyw')
+        self.assertEqual(shortlist[0]['account'], AGY.id)
+        self.assertEqual(next(row for row in shortlist if row['account'] == ULTRA.id)['launch']['method'], 'agyw')
         self.assertEqual(shortlist[-1]['launch']['method'], 'orca')
         excluded = {(row['model'], row['account'], row['rule']) for row in route['excluded']}
         self.assertIn(('fable', CLAUDE.id, 'R-plan-exclusions'), excluded)
@@ -107,7 +107,7 @@ class RecommendTests(unittest.TestCase):
         agy_models = [row for row in models if row['agent'] == 'antigravity' and row['effort'] != 'high']
         self.assertEqual(self.route(agy_models, [ULTRA], role='rootorc')['primary']['effort'], 'medium')
         self.usage(CLAUDE, 'default', 100)
-        self.assertEqual(self.route(models, accounts, role='rootorc')['primary']['account'], ULTRA.id)
+        self.assertEqual(self.route(models, [ULTRA, CODEX, CLAUDE], role='rootorc')['primary']['account'], ULTRA.id)
         unavailable = [replace(CLAUDE, plan='max'), AGY, CODEX]
         self.assertEqual(self.route(models, unavailable, role='rootorc')['primary']['model'], 'gemini-4-neon')
         self.assertEqual(self.route(models, [CODEX], role='rootorc')['primary']['model'], 'gpt-6.2-astra')
@@ -150,14 +150,16 @@ class RecommendTests(unittest.TestCase):
             combo('codex', 'gpt-6.2-astra', 'high', 'high'),
             combo('codex', 'gpt-6.2-astra', 'xhigh', 'frontier'),
         ]
-        for task, fallback in (('design', ('gpt-6.2-astra', 'high')), ('review', ('gpt-6.2-astra', 'high'))):
+        for task, primary, fallback in (
+            ('design', ('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high')),
+            ('review', ('gpt-6.2-astra', 'high'), ('gemini-4-neon', 'high')),
+        ):
             with self.subTest(task=task):
                 route = self.route(models, [ULTRA, CODEX], task=task)
                 shortlist = [route['primary'], *route['fallbacks']]
                 self.assertEqual({(item['model'], item['effort']) for item in shortlist},
-                                 {('gemini-4-neon', 'high'), fallback})
-                self.assertEqual((route['primary']['model'], route['primary']['effort']),
-                                 ('gemini-4-neon', 'high'))
+                                 {primary, fallback})
+                self.assertEqual((route['primary']['model'], route['primary']['effort']), primary)
                 self.assertIn('configured_default', reason_codes(route['primary']))
 
     def test_investigation_defaults_to_neon_medium_and_allows_multiple_sol_efforts(self):
@@ -194,7 +196,7 @@ class RecommendTests(unittest.TestCase):
         for task, expected, wrong_effort, sol_medium_reason in (
             ('design', [('gpt-6.2-astra', 'high'), ('gemini-4-neon', 'high')], 'medium',
              ('R-daily-medium', 'daily_model_not_allowed')),
-            ('review', [('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high')], 'medium',
+            ('review', [('gpt-6.2-astra', 'high'), ('gemini-4-neon', 'high')], 'medium',
              ('R-daily-medium', 'daily_model_not_allowed')),
             ('investigation', [('gemini-4-neon', 'medium'), ('gpt-6.2-sol', 'high')], 'high',
              ('R-pareto-knee', 'knee')),
@@ -428,7 +430,7 @@ research = ["codex/gpt-6.2-astra/xhigh"]
     def test_fixed_claude_and_worker_order_with_expiry(self):
         self.active('grok-switch', GROK)
         models = [
-            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'xhigh', 'high'),
+            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'high', 'high'),
             combo('cursor', 'grok-4.7-high', pool='cursor-models', cost=7),
             combo('cursor', 'composer-2.5', tier='unknown', pool='cursor-models', cost=None),
             combo('cursor', 'cursor-grok-4.6-high', pool='cursor-models', cost=1),
@@ -446,7 +448,7 @@ research = ["codex/gpt-6.2-astra/xhigh"]
         self.assertIn('launch_unverified', reason_codes(worker['primary']))
         expired = self.route(models, [CURSOR, DSH, replace(GROK, expires=date(2029, 12, 30))], role='worker')
         self.assertEqual(expired['primary']['model'], 'grok-4.7-high')
-        self.assertEqual(expired['fallbacks'][0]['model'], 'composer-2.5')
+        self.assertNotIn('composer-2.5', [row['model'] for row in expired['fallbacks']])
         self.assertIn('R-subscription-expiry', {row['rule'] for row in expired['excluded']})
 
     def test_active_account_gates_and_agy_argon_pool(self):

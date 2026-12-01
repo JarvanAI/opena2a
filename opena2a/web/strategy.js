@@ -3,6 +3,22 @@
 const byId = (id) => document.getElementById(id);
 const statusLabels = { added: '新增', removed: '已移除', changed: '有变化', unchanged: '相同' };
 const expectationLabels = { pass: '通过', fail: '违反', not_applicable: '不适用' };
+const expectationKindLabels = {
+  exclude: '禁止使用',
+  allow_only: '白名单限定',
+  prefer_when_present: '优先使用',
+  chain: '链式顺序',
+  dispatch_recorded: '派活必须记录',
+};
+const TASK_TIPS = {
+  implement: '实现与编码：按已批准方案改代码、写测试，由 worker 执行。',
+  design: '方案设计：系统架构、接口定义与实现取舍（日常 suborc）。',
+  review: '代码/方案审查：找出缺陷、边界问题与风险（日常 suborc，优先用更谨慎的 GPT Astra）。',
+  investigation: '日常调研：读代码、查资料、对比工具（日常 suborc）。',
+  research: '科研推理：需要前沿深度推理的复杂研究问题（高难 super 池）。',
+  frontier: '前沿疑难问题：跨模块复杂架构、疑难故障定位、创新方案探索等需要最强推理能力的高难度任务（区别于日常常规任务，走高难 super 池）。',
+  '3d': '三维建模、图形渲染等 3D 专项任务（高难 super 池）。',
+};
 const roleOrder = { rootorc: 0, suborc: 1, worker: 2 };
 const RULE_TITLES = {
   'R-rootorc-chain': 'Rootorc 固定接管链顺序',
@@ -33,8 +49,8 @@ function node(tag, text, cssClass) {
   return element;
 }
 
-function tipBadge(text, label) {
-  const badge = node('span', '?', 'tip');
+function tipBadge(text, label, extraClass) {
+  const badge = node('span', '?', extraClass ? `tip ${extraClass}` : 'tip');
   badge.tabIndex = 0;
   badge.setAttribute('role', 'button');
   badge.setAttribute('aria-label', label || '说明');
@@ -157,7 +173,13 @@ function tupleCell(route) {
   const roleClass = roleOrder[route.role] !== undefined ? `role-badge role-${route.role}` : 'role-badge';
   roleLine.append(node('span', route.role, roleClass));
   if (route.specialty) {
-    roleLine.append(node('span', `+${route.specialty}`, 'spec-badge'));
+    const spec = node('span', `+${route.specialty}`, 'spec-badge');
+    spec.append(tipBadge(
+      `专长限定标签（+${route.specialty}）：粉色带 + 表示“专长修饰”，只有派活显式指定 --specialty ${route.specialty}（如安全审计）时才走此行路由，与常规任务区分。`,
+      `专长 ${route.specialty} 说明`,
+      'chip-tip',
+    ));
+    roleLine.append(spec);
   }
   wrap.append(roleLine);
 
@@ -166,7 +188,13 @@ function tupleCell(route) {
     : (route.task_kind ? [route.task_kind] : []);
   if (tasks.length) {
     const chips = node('div', undefined, 'task-chips');
-    tasks.forEach((task) => chips.append(node('span', task, 'task-chip')));
+    tasks.forEach((task) => {
+      const chip = node('span', task, 'task-chip');
+      if (own(TASK_TIPS, task)) {
+        chip.append(tipBadge(TASK_TIPS[task], `${task} 任务说明`, 'chip-tip'));
+      }
+      chips.append(chip);
+    });
     wrap.append(chips);
   }
   header.append(wrap);
@@ -197,7 +225,15 @@ function rules(rows) {
     const item = node('li');
     item.append(ruleButton(rule.id, rule));
     if (rule.basis) item.append(node('span', rule.basis, 'rule-basis'));
-    if (rule.confirm_with_human) item.append(node('span', '需确认', 'protect-tag'));
+    if (rule.confirm_with_human) {
+      const tag = node('span', '需确认', 'protect-tag');
+      tag.append(tipBadge(
+        '受保护规则（confirm_with_human）：只要这条规则改动或导致候选相对基线变化，系统不会静默放行，会在“基线差异”标黄提醒 Human 核对确认后才能更新基线。',
+        '需确认标签说明',
+        'chip-tip',
+      ));
+      item.append(tag);
+    }
     list.append(item);
   });
   return list.children.length ? list : node('span', '—', 'muted');
@@ -248,6 +284,67 @@ function renderRoutes(view) {
   byId('baseline-status').textContent = baseline + compared + changes;
 }
 
+function openExpectationDetail(result) {
+  const dialog = byId('rule-dialog');
+  if (!dialog) return;
+  const kindLabel = own(expectationKindLabels, result.kind) ? expectationKindLabels[result.kind] : '自定义期望';
+  byId('rule-dialog-id').textContent = result.id;
+  byId('rule-dialog-title').textContent = `期望规则 · ${kindLabel}`;
+  byId('rule-dialog-basis').textContent = result.origin || '策略期望配置';
+
+  const badges = byId('rule-dialog-badges');
+  badges.replaceChildren();
+  const statusText = own(expectationLabels, result.status) ? expectationLabels[result.status] : result.status;
+  const pillCls = result.status === 'fail' ? 'status-pill status-removed'
+    : result.status === 'pass' ? 'status-pill status-unchanged' : 'status-pill status-pending';
+  badges.append(node('span', statusText, pillCls));
+  badges.append(node('span', kindLabel, 'exp-kind'));
+
+  const expiresRow = byId('rule-dialog-expires-row');
+  expiresRow.hidden = true;
+
+  const lines = [];
+  if (result.summary) lines.push(`说明：${result.summary}`);
+  const scopeParts = [
+    result.role ? `角色 ${result.role}` : null,
+    result.task ? `任务 ${result.task}` : null,
+    result.specialty ? `专长 +${result.specialty}` : null,
+    result.plan ? `订阅 ${result.plan}` : null,
+  ].filter(Boolean);
+  if (scopeParts.length) lines.push(`适用范围：${scopeParts.join(' · ')}`);
+  if (Array.isArray(result.models) && result.models.length) {
+    if (result.kind === 'chain' && Array.isArray(result.chain_plans)) {
+      const chainText = result.models.map((m, i) => {
+        const plan = result.chain_plans[i];
+        return plan && plan !== '*' ? `${m} (${plan})` : m;
+      }).join(' → ');
+      lines.push(`要求顺序：${chainText}`);
+    } else {
+      const verb = result.kind === 'exclude' ? '禁止模型' : result.kind === 'prefer_when_present' ? '优先模型' : '允许模型';
+      lines.push(`${verb}：${result.models.join('、')}`);
+    }
+  }
+  if (result.require_default) lines.push('默认档要求：必须作为该组合的默认首选。');
+  if (result.kind === 'dispatch_recorded' && typeof result.unrecorded === 'number') {
+    lines.push(`当前对账：发现 ${result.unrecorded} 次派活没有 opena2a 记录。`);
+  }
+  if (Array.isArray(result.routes) && result.routes.length) {
+    lines.push(`违反组合：${result.routes.map(routeLabel).join('、')}`);
+  }
+  byId('rule-dialog-premise').textContent = lines.join('\n') || '暂无额外详情。';
+
+  const protectNote = byId('rule-dialog-protect-note');
+  protectNote.hidden = result.status !== 'fail';
+  if (result.status === 'fail') {
+    protectNote.textContent = '该期望当前处于违反状态：在修复路由/派活问题或显式更新 strategy-expectations.toml 之前，无法将这份快照确认为新基线。';
+  }
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
 function renderExpectations(report) {
   const statusEl = byId('expectations-status');
   statusEl.textContent = report?.configured
@@ -257,9 +354,48 @@ function renderExpectations(report) {
     ? 'muted card-summary'
     : (report.violations > 0 ? 'warning card-summary' : 'ok-text card-summary');
   const rows = (report?.results || []).map((result) => {
-    const changed = result.routes.map(routeLabel).join('、');
-    const text = [expectationLabels[result.status], result.id, result.origin, changed].filter(Boolean).join(' · ');
-    return node('li', text, result.status === 'fail' ? 'warning' : '');
+    const item = node('li', undefined, result.status === 'fail' ? 'exp-item exp-fail' : 'exp-item');
+    const head = node('div', undefined, 'exp-head');
+    const statusText = own(expectationLabels, result.status) ? expectationLabels[result.status] : result.status;
+    const statusCls = result.status === 'fail' ? 'status-pill status-removed'
+      : result.status === 'pass' ? 'status-pill status-unchanged' : 'status-pill status-pending';
+    head.append(node('span', statusText, statusCls));
+    const btn = node('button', result.id, 'rule-link');
+    btn.type = 'button';
+    btn.title = '点击查看期望详情';
+    btn.addEventListener('click', () => openExpectationDetail(result));
+    head.append(btn);
+    if (own(expectationKindLabels, result.kind)) {
+      head.append(node('span', expectationKindLabels[result.kind], 'exp-kind'));
+    }
+    if (result.origin) head.append(node('span', result.origin, 'exp-origin'));
+    item.append(head);
+
+    if (result.summary) {
+      item.append(node('div', result.summary, 'exp-summary'));
+    }
+
+    const detail = node('div', undefined, 'exp-detail');
+    const scope = [
+      result.role,
+      result.task,
+      result.specialty ? `+${result.specialty}` : null,
+      result.plan ? `plan=${result.plan}` : null,
+    ].filter(Boolean).join(' ');
+    if (scope) detail.append(node('span', `范围：${scope}`));
+    if (Array.isArray(result.models) && result.models.length) {
+      const sep = result.kind === 'chain' ? ' → ' : ', ';
+      detail.append(node('code', result.models.join(sep)));
+    }
+    if (result.kind === 'dispatch_recorded' && typeof result.unrecorded === 'number') {
+      detail.append(node('span', result.unrecorded > 0 ? `未记录派活：${result.unrecorded} 次` : '全部派活均有记录',
+        result.unrecorded > 0 ? 'warning' : 'ok-text'));
+    }
+    if (Array.isArray(result.routes) && result.routes.length) {
+      detail.append(node('span', `违反组合：${result.routes.map(routeLabel).join('、')}`, 'warning'));
+    }
+    if (detail.children.length) item.append(detail);
+    return item;
   });
   byId('expectations').replaceChildren(...rows);
 }

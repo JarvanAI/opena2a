@@ -10,7 +10,7 @@ from .router.launch import valid_model_id
 from .router.rules import A2AOPS_RULE, RouteRulesError, load_route_rules
 from .store import open_db_readonly
 from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
-from .strategy_config import load_settings
+from .strategy_config import load_expectations, load_settings
 from .strategy_lifecycle import refresh_rule_lifecycle
 from .strategy_review import review_status
 from .strategy_review_diff import build_diff
@@ -24,6 +24,52 @@ def _choice(candidate: dict | None) -> dict | None:
             or (effort is not None and effort not in EFFORTS)):
         raise RouteRulesError('strategy_snapshot_invalid')
     return {'agent': agent, 'model': model, 'effort': effort, 'account': account}
+
+
+def _selector_text(selector) -> str:
+    return f'{selector.agent}/{selector.model}/{selector.effort}' if selector.effort else f'{selector.agent}/{selector.model}'
+
+
+def _enrich_expectations(report, rules):
+    if not isinstance(report, dict):
+        return report
+    results = report.get('results')
+    if not isinstance(results, list):
+        return report
+    by_id = {}
+    if rules is not None:
+        try:
+            configured, _ = load_expectations(rules)
+            by_id = {item.id: item for item in configured}
+        except (RouteRulesError, OSError):
+            by_id = {}
+    enriched = []
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        spec = by_id.get(item.get('id'))
+        if spec is not None:
+            item.setdefault('kind', spec.kind)
+            item['summary'] = spec.summary
+            if spec.role is not None:
+                item['role'] = spec.role
+            if spec.task is not None:
+                item['task'] = spec.task
+            if spec.specialty is not None:
+                item['specialty'] = spec.specialty
+            if spec.plan is not None:
+                item['plan'] = spec.plan
+            if spec.models:
+                item['models'] = [_selector_text(model) for model in spec.models]
+            if spec.chain_plans is not None:
+                item['chain_plans'] = [plan or '*' for plan in spec.chain_plans]
+            if spec.require_default:
+                item['require_default'] = True
+        elif item.get('kind') == 'dispatch_recorded':
+            item.setdefault('summary', '所有派活必须经过 opena2a 记录')
+        enriched.append(item)
+    return {**report, 'results': enriched}
 
 
 def _shortlist(route: dict | None) -> dict | None:
@@ -83,8 +129,10 @@ def strategy_view(root: Path) -> dict:
         view['gaps'] = []
     settings = load_settings()
     protected = set(settings.confirm_rules)
+    shipped_rules = None
     try:
-        shipped_meta = load_route_rules().metadata
+        shipped_rules = load_route_rules()
+        shipped_meta = shipped_rules.metadata
     except RouteRulesError:
         shipped_meta = {}
     rule_ids = sorted(set(metadata) | set(shipped_meta))
@@ -104,7 +152,8 @@ def strategy_view(root: Path) -> dict:
             'expires': info.get('expires') or (shipped.expires if shipped else None),
         }
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
-                confirmed=baseline.name if baseline else None, expectations=current.get('expectations'),
+                confirmed=baseline.name if baseline else None,
+                expectations=_enrich_expectations(current.get('expectations'), shipped_rules),
                 backup_coverage=current.get('backup_coverage', []), quota_context=current.get('quota_context'))
     if (lifecycle := current.get('rule_lifecycle')) is not None:
         view['rule_lifecycle'] = refresh_rule_lifecycle(lifecycle, root)

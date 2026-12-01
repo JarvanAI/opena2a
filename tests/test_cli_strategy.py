@@ -81,7 +81,7 @@ summary = "Fixture private rule summary"
         self.expectation()
         self.assert_check_passes()
         self.assertFalse((self.data / 'strategy').exists())
-        proposal = self.expectation('claude/opus/xhigh', path=self.root / 'proposal.toml')
+        proposal = self.expectation('claude/opus/high', path=self.root / 'proposal.toml')
         code, out, err = self.invoke('check', '--expectations', str(proposal))
         self.assertEqual((code, err), (1, ''))
         self.assertIn('fixture-pro-model', out)
@@ -177,7 +177,7 @@ summary = "Fixture private rule summary"
         unchecked = self.snapshot()
         self.assertEqual(self.invoke('confirm', '--snapshot', unchecked.name),
                          (2, '', 'strategy_expectations_unchecked\n'))
-        self.expectation('claude/opus/xhigh')
+        self.expectation('claude/opus/high')
         failed = self.snapshot()
         self.assertEqual(self.invoke('confirm', '--snapshot', failed.name),
                          (2, '', 'strategy_expectations_failed\n'))
@@ -247,7 +247,7 @@ summary = "Fixture private rule summary"
         self.assertIn('R-account-paused', {item['rule'] for item in row['exclusions']['added']})
         code, out, err = self.invoke('diff', '--from', str(old), '--to', new.name)
         self.assertEqual((code, err), (0, ''))
-        self.assertIn('opus/xhigh <claude-test> → —', out)
+        self.assertIn('opus/high <claude-test> → —', out)
         self.assertIn('R-account-paused account_paused', out)
         self.assertIn('11/25 combinations changed', out)
 
@@ -307,7 +307,7 @@ summary = "Fixture private rule summary"
             self.assertEqual(self.invoke('check', '--run', 'fixture-run'), (2, '', 'timeout\n'))
 
     def test_review_empty_or_confirmed_self_comparison_uses_no_provider_call(self):
-        self.expectation('claude/opus/xhigh')
+        self.expectation('claude/opus/high')
         after = self.snapshot()
         with patch('opena2a.strategy_review.DshStrategyReviewer') as provider:
             code, out, err = self.invoke('review', '--from', after.name, '--to', after.name, '--json')

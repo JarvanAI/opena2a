@@ -1,10 +1,10 @@
-version = 11
+version = 12
 
 [rootorc]
 chain = [
-  { model = "claude/opus/xhigh", pool = "default", plan = "pro" },
-  { model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra" },
   { model = "antigravity/gemini-4-neon/high", pool = "gemini" },
+  { model = "claude/opus/high", pool = "default", plan = "pro" },
+  { model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra" },
   { model = "codex/gpt-6.2-astra/high", pool = "default" },
 ]
 
@@ -14,8 +14,8 @@ tiers = ["medium", "high"]
 models = ["codex/gpt-6.2-sol", "codex/gpt-6.2-astra", "antigravity/gemini-4-neon"]
 defaults = ["antigravity/gemini-4-neon/high"]
 exclude_models = ["codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
-task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high"], review = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
-task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
+task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high"], review = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
+task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.2-astra/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
 
 [super]
 tasks = ["research", "frontier", "3d"]
@@ -34,7 +34,7 @@ tiers = ["low", "medium"]
 models = [
   "codex/gpt-6.2-sol/high",
   "grok/grok-4.5", "grok/grok-4.7/high",
-  "cursor/grok-4.7-high", "cursor/composer-2.5",
+  "cursor/grok-4.7-high",
   "cursor/cursor-grok-4.5-high",
   "dsh/deepseek-flash", "dsh/deepseek-v4-pro",
 ]
@@ -42,11 +42,12 @@ defaults = ["codex/gpt-6.2-sol/high"]
 exclude_models = [
   "codex/gpt-6-luna",
   "grok/grok-4.6", "grok/grok-4.7/low", "grok/grok-4.7/xhigh",
+  "cursor/composer-2.5",
   "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
   "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
   "cursor/grok-4.7-low", "cursor/grok-4.7-xhigh",
 ]
-cursor_models = ["cursor/grok-4.7-high", "cursor/composer-2.5"]
+cursor_models = ["cursor/grok-4.7-high"]
 
 [a2aops]
 model = "dsh/deepseek-flash"
@@ -123,8 +124,8 @@ push_reset_minutes = 120
 push_min_credits = 2
 
 [rules.R-rootorc-chain]
-basis = "Human 2026-11-23"
-premise = "Human 2026-11-23. Rootorc ranks Claude Pro Opus 5.5 xhigh, Ultra Antigravity Opus 5.5, Neon high (downgraded from xhigh because rootorc tasks are diverse and xhigh costs 2x quota for +1 score), then Codex Astra high."
+basis = "Human 2026-12-01"
+premise = "Human 2026-12-01. Rootorc ranks Antigravity Neon high first, then Claude Pro Opus 5.5 high (downgraded from xhigh), Ultra Antigravity Opus 5.5, and Codex Astra high."
 confirm_with_human = true
 
 [rules.R-plan-exclusions]
@@ -134,7 +135,7 @@ confirm_with_human = true
 
 [rules.R-daily-medium]
 basis = "Human 2026-12-01"
-premise = "Human 2026-12-01. Design and review both pair Neon high with Codex Astra high (review upgraded from Sol xhigh to Astra high). Investigation retains Neon medium and Codex Sol tiers."
+premise = "Human 2026-12-01. Design prefers Neon high with Codex Astra high fallback; review prefers Codex Astra high first (GPT is more cautious in review) with Neon high fallback; investigation retains Neon medium and Codex Sol tiers."
 confirm_with_human = true
 
 [rules.R-a2aops-route]
@@ -155,15 +156,15 @@ basis = "0010 section 6"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "Human 2026-11-29"
-premise = "Human 2026-11-29. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。排除 Luna 与全部 grok-4.6，grok-4.7 仅用 high 档。"
+basis = "Human 2026-12-01"
+premise = "Human 2026-12-01. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。排除 Luna、cursor/composer-2.5 与全部 grok-4.6，grok-4.7 仅用 high 档。"
 confirm_with_human = true
 # Review the Grok subscription premise used by this fallback order.
 expires = "2026-12-20"
 
 [rules.R-cursor-composer]
-basis = "0010 section 8.1"
-premise = "Composer 2.5 is in the local inventory and on the legacy Cursor Models pool."
+basis = "Human 2026-12-01"
+premise = "Human 2026-12-01. Composer 2.5 has been retired and excluded from worker routing."
 
 [rules.R-subscription-expiry]
 basis = "Decision D5 and 0011 task 21"

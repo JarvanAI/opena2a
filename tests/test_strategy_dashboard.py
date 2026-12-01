@@ -84,15 +84,18 @@ class StrategyDashboardTests(unittest.TestCase):
                         min(i for i, r in enumerate(roles_in_order) if r == 'worker'))
         route = next(row for row in data['routes'] if row['role'] == 'rootorc')
         self.assertEqual(route['primary']['account'], '<fixture-current>')
-        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-23', 'confirm_with_human': True},
+        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-12-01', 'confirm_with_human': True},
                       route['rules'])
         self.assertIn('R-rootorc-chain', data['rule_catalog'])
         self.assertTrue(data['rule_catalog']['R-rootorc-chain']['premise'])
         self.assertEqual(data['expectations']['violations'], 0)
+        chain_exp = next(row for row in data['expectations']['results'] if row['id'] == 'rootorc-chain-order')
+        self.assertEqual(chain_exp['kind'], 'chain')
+        self.assertIn('antigravity/gemini-4-neon/high', chain_exp['models'])
+        self.assertTrue(chain_exp['summary'])
         self.assertEqual(data['gaps'], [])
         self.assertEqual(len(data['backup_coverage']), 4)
         self.assertNotIn('Fixture Private Display', body.decode())
-        self.assertNotIn('示例要求', body.decode())
         self.assertNotIn('rules_digest', body.decode())
         for path in ('/strategy', '/strategy.css', '/strategy.js', '/api/strategy'):
             status, headers, _ = request(path)

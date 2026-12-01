@@ -26,8 +26,8 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 11)
-        self.assertEqual(rules.rootorc_agents, ('claude', 'antigravity', 'codex'))
+        self.assertEqual(rules.version, 12)
+        self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
         self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
             'R-rootorc-chain', 'R-worker-order', 'R-daily-medium', 'R-super-pool', 'R-plan-exclusions',
@@ -45,12 +45,13 @@ class RouteRulesTests(unittest.TestCase):
             key for key, meta in rules.metadata.items()
             if meta.basis == 'Human 2026-11-23' and meta.premise.startswith('Human 2026-11-23.')
         }, {
-            'R-rootorc-chain', 'R-plan-exclusions',
+            'R-plan-exclusions',
             'R-super-pool', 'R-specialty',
         })
+        self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Human 2026-12-01')
         self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Human 2026-12-01')
+        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-12-01')
         self.assertEqual(rules.metadata['R-a2aops-route'].basis, 'Human 2026-11-24')
-        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-11-29')
         self.assertEqual(rules.a2aops_model, ('dsh', 'deepseek-flash', None))
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
         self.assertEqual(rules.max_open_outcome_hours, 24)
@@ -97,7 +98,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
-            ('version = 11', 'version = "fixture@example.com"', 'field'),
+            ('version = 12', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
@@ -128,7 +129,7 @@ text = "unnumbered record"
             ('confirm_with_human = true', 'confirm_with_human = 1', 'field'),
             ('plan = "ultra"', 'plan = 12', 'field'),
             ('pool = "claude-gpt"', 'pool = "gemini"', 'combination'),
-            ('claude/opus/xhigh', 'claude/opus/imaginary', 'combination'),
+            ('claude/opus/high', 'claude/opus/imaginary', 'combination'),
             ('"claude/fable"', '"codex/gpt-6-luna"', 'combination'),
             ('"codex/gpt-6-luna"', '"codex/gpt-6.2-sol"', 'combination'),
             ('design = "xhigh"', 'design = "imaginary"', 'field'),

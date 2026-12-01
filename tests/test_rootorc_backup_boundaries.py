@@ -65,22 +65,22 @@ class BackupBoundaries(unittest.TestCase):
         return select_route(self.conn, record, (), rows, [AGY], load_quota_rules(), NOW,
                             eligible_routes=eligible_routes)
 
-    def test_human_confirmation_can_select_neon_over_available_opus(self):
+    def test_human_confirmation_can_select_opus_over_available_neon(self):
         store, plan_id, _ = self._backup_plan_for_approval()
         pending = store.read(plan_id)
-        opus, neon = pending['spec']['routes']
-        self.assertEqual(self._select_backup_route(pending), opus)
+        neon, opus = pending['spec']['routes']
+        self.assertEqual(self._select_backup_route(pending), neon)
         self.assertEqual(
             self._backup_cli('--confirm', plan_id, '--approved-by', 'human', '--asked-at', pending['created_at'],
-                             '--route', 'antigravity/gemini-4-neon/high'),
+                             '--route', 'antigravity/claude-opus-5-5/high'),
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         record = store.read(plan_id)
         self.assertEqual(record['spec'], pending['spec'])
         self.assertEqual(record['approval']['routes'],
-                         [dict(agent='antigravity', model='gemini-4-neon', effort='high')])
-        self.assertEqual(self._select_backup_route(record), neon)
-        self.assertIsNone(self._select_backup_route(record, eligible_routes=[opus]))
+                         [dict(agent='antigravity', model='claude-opus-5-5', effort='high')])
+        self.assertEqual(self._select_backup_route(record), opus)
+        self.assertIsNone(self._select_backup_route(record, eligible_routes=[neon]))
 
     def test_confirmation_rejects_any_route_outside_the_plan_without_saving(self):
         store, plan_id, _ = self._backup_plan_for_approval()
@@ -108,8 +108,8 @@ class BackupBoundaries(unittest.TestCase):
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         selectors = [
-            dict(agent='antigravity', model='claude-opus-5-5', effort='high'),
             dict(agent='antigravity', model='gemini-4-neon', effort='high'),
+            dict(agent='antigravity', model='claude-opus-5-5', effort='high'),
         ]
         record = store.read(plan_id)
         self.assertEqual(record['approval']['routes'], selectors)
@@ -124,20 +124,20 @@ class BackupBoundaries(unittest.TestCase):
         from opena2a.ops.rootorc_handoff import start_backup
 
         store, plan_id, host = self._backup_plan_for_approval()
-        opus, neon = store.read(plan_id)['spec']['routes']
+        neon, opus = store.read(plan_id)['spec']['routes']
         self.assertEqual(
-            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/gemini-4-neon/high'),
+            self._backup_cli('--confirm', plan_id, '--route', 'antigravity/claude-opus-5-5/high'),
             (0, {'code': 'approved', 'plan_id': plan_id}),
         )
         with self.assertRaisesRegex(PlanError, '^route_not_approved$'):
-            start_backup(store, plan_id, host, opus)
+            start_backup(store, plan_id, host, neon)
         with self.assertRaisesRegex(PlanError, '^plan_changed$'):
-            start_backup(store, plan_id, host, dict(neon, profile='another-fixture'))
+            start_backup(store, plan_id, host, dict(opus, profile='another-fixture'))
         self.assertEqual(store.read(plan_id)['phase'], 'planned')
         host.prepare_launch.assert_not_called()
         host.launch_backup.return_value = {'replacement': 'term_backup', 'launch_incarnation': 'inc-backup'}
-        self.assertEqual(start_backup(store, plan_id, host, neon), 'launched')
-        self.assertEqual(store.read(plan_id)['route'], neon)
+        self.assertEqual(start_backup(store, plan_id, host, opus), 'launched')
+        self.assertEqual(store.read(plan_id)['route'], opus)
 
     def test_backup_routes_use_the_same_chain_as_recommendation(self):
         from opena2a.ops.rootorc_handoff import catalog_routes
@@ -155,7 +155,7 @@ class BackupBoundaries(unittest.TestCase):
                 codex_cache_path=cache)
         routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
         self.assertEqual([(row['model'], row['effort']) for row in routes],
-                         [('claude-opus-5-5', 'high'), ('gemini-4-neon', 'high'), ('gpt-6.2-astra', 'high')])
+                         [('gemini-4-neon', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.2-astra', 'high')])
         self.assertEqual(routes[0]['effort'], 'high')
 
     def test_account_query_is_host_local_and_fenced(self):
