@@ -105,6 +105,10 @@ class DistillationEngine:
                 "duration_ms": round(elapsed_ms, 2),
                 "raw_turns_count": len(raw_turns),
                 "cleaned_turns_count": len(cleaned_turns),
+                "compactions": max(
+                    (int(turn.metadata.get("compactions") or 0) for turn in raw_turns),
+                    default=0,
+                ),
                 "filter_stats": filter_stats,
             },
         )

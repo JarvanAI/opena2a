@@ -21,6 +21,19 @@ from opena2a.sessions.models import (
 )
 
 
+def _is_compact_boundary(record: Dict[str, Any]) -> bool:
+    return record.get("type") == "system" and record.get("subtype") == "compact_boundary"
+
+
+def _is_injected(record: Dict[str, Any], text: str) -> bool:
+    """Skill bodies and other harness-written user records (same rule as the branch reader)."""
+    if record.get("isMeta") or record.get("isSynthetic"):
+        return True
+    origin = record.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return kind != "human" and text.startswith("Base directory for this skill:")
+
+
 class ClaudeCodeAdapter(BaseSessionAdapter):
     """Adapter for Claude Code logs and transcripts."""
 
@@ -125,19 +138,54 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
         if leaf_uuid and leaf_uuid in nodes_by_uuid:
             active_uuids = set()
             curr: Optional[str] = leaf_uuid
-            while curr and curr in nodes_by_uuid:
+            while curr and curr in nodes_by_uuid and curr not in active_uuids:
                 active_uuids.add(curr)
-                curr = nodes_by_uuid[curr].get("parentUuid")
+                node = nodes_by_uuid[curr]
+                curr = node.get("parentUuid")
+                if curr is None and _is_compact_boundary(node):
+                    # Native resume stops here; continue also reads the earlier segment.
+                    curr = node.get("logicalParentUuid")
+
+        def on_branch(rec: Dict[str, Any]) -> bool:
+            uid = rec.get("uuid")
+            return active_uuids is None or not uid or uid in active_uuids
+
+        compactions = sum(1 for r in records if _is_compact_boundary(r) and on_branch(r))
+        summaries = [
+            idx for idx, r in enumerate(records)
+            if r.get("isCompactSummary") and on_branch(r)
+        ]
+        latest_summary = summaries[-1] if summaries else None
 
         unified_turns: List[UnifiedTurn] = []
 
         for idx, r in enumerate(records):
             uid = r.get("uuid")
-            if active_uuids is not None and uid and uid not in active_uuids:
+            if not on_branch(r):
                 continue
 
             rec_type = r.get("type")
             ts = self.normalize_timestamp(r.get("timestamp"))
+
+            if r.get("isCompactSummary"):
+                # Earlier summaries are superseded by the latest one, and the
+                # dialogue they summarized is printed in full.
+                if idx != latest_summary:
+                    continue
+                msg = r.get("message", {})
+                raw_content = msg.get("content") if isinstance(msg, dict) else r.get("content")
+                text, _, _ = self._extract_blocks(raw_content)
+                unified_turns.append(
+                    UnifiedTurn(
+                        turn_id=uid or f"turn_{idx}",
+                        session_id=r.get("sessionId", session_id),
+                        timestamp=ts,
+                        role=TurnRole.SYSTEM,
+                        content=text,
+                        metadata={"compaction": True, "compactions": max(compactions, 1)},
+                    )
+                )
+                continue
 
             # User or Assistant message
             if rec_type in ("user", "assistant"):
@@ -147,6 +195,9 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
 
                 text, tool_calls, tool_results = self._extract_blocks(raw_content)
 
+                metadata = {"uuid": uid, "parentUuid": r.get("parentUuid"), "type": rec_type}
+                if rec_type == "user" and _is_injected(r, text):
+                    metadata["synthetic_reason"] = "injected_reference"
                 turn = UnifiedTurn(
                     turn_id=uid or f"turn_{idx}",
                     session_id=r.get("sessionId", session_id),
@@ -155,7 +206,7 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                     content=text,
                     tool_calls=tool_calls,
                     tool_results=tool_results,
-                    metadata={"uuid": uid, "parentUuid": r.get("parentUuid"), "type": rec_type},
+                    metadata=metadata,
                 )
                 unified_turns.append(turn)
 

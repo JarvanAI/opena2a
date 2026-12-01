@@ -9,6 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Quota exhaustion timelines, recent usage charts, and a pool summary in the Web UI, plus an exhaustion column in the compact quota CLI.
 
+### Fixed
+- `session continue` reads compacted sessions in full (JAR-75):
+  - **Claude Code**: follows `compact_boundary` → `logicalParentUuid`, so turns before a compaction are kept.
+  - **Codex**: reads `compacted` records, including messages that exist only in `replacement_history`.
+  - **Grok**: rebuilds the dialogue from `updates.jsonl` rather than the post-compaction `chat_history.jsonl`.
+  - **All three**: only the latest compaction summary is printed, labelled `[compaction summary]`, and the header reports `compactions=N`. A Codex remote summary is encrypted, so a note stands in its place.
+  - **Claude skill bodies** and other `isMeta` user records are now dropped, the same rule the branch reader already used.
+
 ## [0.2.0a1] - 2026-10-05 (Candidate Preview)
 
 ### Added

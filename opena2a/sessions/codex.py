@@ -20,6 +20,50 @@ from opena2a.sessions.models import (
 )
 
 
+_DEDUP_PREFIX = 200
+
+_ENCRYPTED_SUMMARY_NOTE = (
+    "Codex compacted the conversation here. The summary is encrypted and only "
+    "OpenAI's server can read it; the dialogue before this point is printed "
+    "above from the rollout."
+)
+
+
+def _already_recorded(text: str, role: TurnRole, turns: List[UnifiedTurn]) -> bool:
+    """True when a carried-over message repeats one already parsed.
+
+    Codex may truncate or re-inject (AGENTS.md) long messages, so a shared
+    200-character prefix counts as a repeat.
+    """
+    text = text.strip()
+    for turn in turns:
+        if turn.role != role:
+            continue
+        prior = (turn.content or "").strip()
+        if prior == text:
+            return True
+        if (
+            len(text) >= _DEDUP_PREFIX
+            and len(prior) >= _DEDUP_PREFIX
+            and prior[:_DEDUP_PREFIX] == text[:_DEDUP_PREFIX]
+        ):
+            return True
+    return False
+
+
+def _compaction_text(payload: Dict[str, Any]) -> str:
+    message = payload.get("message")
+    if isinstance(message, str) and message.strip():
+        return message
+    encrypted = any(
+        isinstance(item, dict) and (item.get("type") == "compaction" or item.get("encrypted_content"))
+        for item in payload.get("replacement_history") or []
+    )
+    if encrypted:
+        return _ENCRYPTED_SUMMARY_NOTE
+    return "Codex compacted the conversation here without a readable summary."
+
+
 class CodexAdapter(BaseSessionAdapter):
     """Adapter for OpenAI Codex CLI logs and archived sessions."""
 
@@ -75,6 +119,7 @@ class CodexAdapter(BaseSessionAdapter):
 
         unified_turns: List[UnifiedTurn] = []
         turn_counter = 0
+        compactions = 0
 
         for rec in records:
             rec_type = rec.get("type")
@@ -85,6 +130,44 @@ class CodexAdapter(BaseSessionAdapter):
 
             if rec_type == "session_meta":
                 session_id = payload.get("id", session_id)
+                continue
+
+            if rec_type == "compacted":
+                compactions += 1
+                # Messages Codex carried into the new window. Most repeat the
+                # top-level items; a rewritten rollout may keep only these.
+                for item in payload.get("replacement_history") or []:
+                    if not isinstance(item, dict) or item.get("type") != "message":
+                        continue
+                    raw_role = item.get("role")
+                    if raw_role not in ("user", "assistant"):
+                        continue
+                    role = TurnRole.USER if raw_role == "user" else TurnRole.ASSISTANT
+                    content = self._extract_content(item.get("content"))
+                    if not content.strip() or _already_recorded(content, role, unified_turns):
+                        continue
+                    turn_counter += 1
+                    unified_turns.append(
+                        UnifiedTurn(
+                            turn_id=f"codex_turn_{turn_counter}",
+                            session_id=session_id,
+                            timestamp=ts,
+                            role=role,
+                            content=content,
+                            metadata={"raw_role": raw_role, "origin": "replacement_history"},
+                        )
+                    )
+                turn_counter += 1
+                unified_turns.append(
+                    UnifiedTurn(
+                        turn_id=f"codex_turn_{turn_counter}",
+                        session_id=session_id,
+                        timestamp=ts,
+                        role=TurnRole.SYSTEM,
+                        content=_compaction_text(payload),
+                        metadata={"compaction": True},
+                    )
+                )
                 continue
 
             # response_item
@@ -178,6 +261,13 @@ class CodexAdapter(BaseSessionAdapter):
                         metadata={"event_type": event_type, "turn_id": payload.get("turn_id")},
                     )
                     unified_turns.append(turn)
+
+        if compactions:
+            # Keep only the latest compaction point, as native resume does.
+            marks = [i for i, turn in enumerate(unified_turns) if turn.metadata.get("compaction")]
+            for i in reversed(marks[:-1]):
+                del unified_turns[i]
+            unified_turns[marks[-1]].metadata["compactions"] = compactions
 
         return unified_turns
 

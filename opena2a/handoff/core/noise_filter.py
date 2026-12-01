@@ -89,6 +89,7 @@ class NoiseFilter:
     _HARNESS_REASONS: Set[str] = {
         "system_reminder",
         "skill_injection",
+        "injected_reference",
     }
 
     _BLANK_RUN_RE: Pattern[str] = re.compile(r"\n{3,}")
@@ -165,6 +166,23 @@ class NoiseFilter:
         }
 
         for turn in turns:
+            if turn.metadata.get("compaction"):
+                # The latest compaction summary: inherited history, kept as text.
+                content = self.clean_text(turn.content or "")
+                if not content:
+                    stats["dropped_empty"] += 1
+                    continue
+                kept.append(
+                    UnifiedTurn(
+                        turn_id=turn.turn_id,
+                        session_id=turn.session_id,
+                        timestamp=turn.timestamp,
+                        role=turn.role,
+                        content=content,
+                        metadata=dict(turn.metadata),
+                    )
+                )
+                continue
             if self.is_reasoning(turn):
                 stats["dropped_reasoning"] += 1
                 continue

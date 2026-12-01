@@ -191,15 +191,19 @@ def _one_line(text: str, limit: int = 180) -> str:
 def format_continue(result) -> str:
     """Render the cropped dialogue. This is the whole session-continue payload."""
 
-    lines = [
-        (
-            f"[session-continue] session={result.session_id} provider={result.provider} "
-            f"raw={result.raw_turns_count} kept={len(result.cleaned_turns)}"
-        ),
-        "",
-    ]
+    header = (
+        f"[session-continue] session={result.session_id} provider={result.provider} "
+        f"raw={result.raw_turns_count} kept={len(result.cleaned_turns)}"
+    )
+    compactions = (result.metrics or {}).get("compactions", 0)
+    if compactions:
+        header += f" compactions={compactions}"
+    lines = [header, ""]
     for turn in result.cleaned_turns:
-        role = "user" if turn.role.value == "user" else "assistant"
+        if turn.metadata.get("compaction"):
+            role = "compaction summary"
+        else:
+            role = "user" if turn.role.value == "user" else "assistant"
         lines.append(f"[{role}]")
         lines.append(turn.content)
         lines.append("")

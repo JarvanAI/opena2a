@@ -15,6 +15,9 @@ from opena2a.sessions.base import BaseSessionAdapter
 from opena2a.sessions.models import ToolCallRecord, TurnRole, UnifiedTurn
 
 _LIVE_TYPES = {"user", "assistant", "system", "reasoning", "tool_result"}
+_UPDATES_FILE = "updates.jsonl"
+# Substring prefilter: updates.jsonl is large and mostly tool events.
+_UPDATE_MARKERS = ('"user_message_chunk"', '"agent_message_chunk"', '"compaction_checkpoint"')
 
 
 class GrokAdapter(BaseSessionAdapter):
@@ -32,6 +35,9 @@ class GrokAdapter(BaseSessionAdapter):
             live = p / "chat_history.jsonl"
             if live.is_file():
                 return live
+            updates = p / _UPDATES_FILE
+            if updates.is_file():
+                return updates
             raise FileNotFoundError(f"Grok session directory has no chat_history.jsonl: {p}")
 
         token = str(path_or_id).strip()
@@ -92,8 +98,95 @@ class GrokAdapter(BaseSessionAdapter):
             )
         return calls
 
+    def _checkpoint_summary(self, session_dir: Path, checkpoint_file: Any) -> str:
+        """Summary text Grok wrote at a compaction, from its checkpoint or chat_history."""
+        items: List[Any] = []
+        if isinstance(checkpoint_file, str) and checkpoint_file:
+            candidate = (session_dir / checkpoint_file).resolve()
+            if candidate.is_file() and session_dir.resolve() in candidate.parents:
+                try:
+                    data = json.loads(candidate.read_text(encoding="utf-8", errors="replace"))
+                    items = (data.get("compacted_history") or []) if isinstance(data, dict) else []
+                except (ValueError, OSError):
+                    items = []
+        if not items and (session_dir / "chat_history.jsonl").is_file():
+            items = self.load_jsonl(session_dir / "chat_history.jsonl")
+        parts = [
+            self._block_text(item.get("content"))
+            for item in items
+            if isinstance(item, dict) and item.get("synthetic_reason") == "compaction_meta"
+        ]
+        return "\n\n".join(part for part in parts if part)
+
+    def _parse_updates(self, path: Path) -> List[UnifiedTurn]:
+        """Whole public dialogue from updates.jsonl, including pre-compaction turns.
+
+        chat_history.jsonl only holds the model view after the latest compaction.
+        """
+        session_dir = path.parent
+        session_id = session_dir.name
+        turns: List[UnifiedTurn] = []
+        checkpoints: List[tuple] = []
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for lineno, line in enumerate(fh, 1):
+                if not any(marker in line for marker in _UPDATE_MARKERS):
+                    continue
+                try:
+                    rec = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
+                update = params.get("update") if isinstance(params.get("update"), dict) else {}
+                kind = update.get("sessionUpdate")
+                ts = self.normalize_timestamp(rec.get("timestamp"))
+                if kind in ("user_message_chunk", "agent_message_chunk"):
+                    content = update.get("content")
+                    text = content.get("text") if isinstance(content, dict) else None
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    role = TurnRole.USER if kind == "user_message_chunk" else TurnRole.ASSISTANT
+                    turns.append(
+                        UnifiedTurn(
+                            turn_id=f"grok_update_{lineno}",
+                            session_id=session_id,
+                            timestamp=ts,
+                            role=role,
+                            content=text.strip(),
+                            metadata={"sender": role.value},
+                        )
+                    )
+                elif kind == "compaction_checkpoint":
+                    checkpoints.append((len(turns), update.get("checkpoint_file"), ts, lineno))
+
+        if checkpoints:
+            index, checkpoint_file, ts, lineno = checkpoints[-1]
+            summary = self._checkpoint_summary(session_dir, checkpoint_file) or (
+                "Grok compacted the conversation here; its checkpoint summary could not be read."
+            )
+            turns.insert(
+                index,
+                UnifiedTurn(
+                    turn_id=f"grok_compaction_{lineno}",
+                    session_id=session_id,
+                    timestamp=ts,
+                    role=TurnRole.SYSTEM,
+                    content=summary,
+                    metadata={"compaction": True, "compactions": len(checkpoints)},
+                ),
+            )
+        return turns
+
     def parse_trajectory(self, path_or_id: Union[str, Path]) -> List[UnifiedTurn]:
         p = self._resolve_file(path_or_id)
+        if p.name == _UPDATES_FILE:
+            return self._parse_updates(p)
+        if p.name == "chat_history.jsonl" and (p.parent / _UPDATES_FILE).is_file():
+            turns = self._parse_updates(p.parent / _UPDATES_FILE)
+            # An updates log without message chunks falls back to the model view.
+            if any(turn.role in (TurnRole.USER, TurnRole.ASSISTANT) for turn in turns):
+                return turns
         session_id = p.parent.name if p.name == "chat_history.jsonl" else p.stem
 
         data: Any
