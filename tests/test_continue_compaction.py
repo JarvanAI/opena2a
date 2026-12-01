@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 from opena2a.handoff.cli import continue_main
+from opena2a.handoff.engine import DistillationEngine
 
 
 def _write_jsonl(path: Path, rows) -> Path:
@@ -87,6 +88,26 @@ class ContinueCompactionTest(unittest.TestCase):
         self.assertNotIn("OLD-SUMMARY", text)
         self.assertNotIn("SKILL-BODY-SHOULD-NOT-APPEAR", text)
         self.assertNotIn("ABANDONED-BRANCH", text)
+
+    def test_distill_does_not_mine_the_compaction_summary(self) -> None:
+        def msg(uuid, parent, role, text, **extra):
+            return {"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": "s2",
+                    "message": {"role": role, "content": text}, **extra}
+
+        path = _write_jsonl(self.root / "claude" / "s2.jsonl", [
+            msg("u1", None, "user", "决定采用 PostgreSQL"),
+            msg("a1", "u1", "assistant", "PostgreSQL stays."),
+            {"type": "system", "subtype": "compact_boundary", "uuid": "b1", "parentUuid": None,
+             "logicalParentUuid": "a1", "sessionId": "s2"},
+            msg("s1", "b1", "user", "SUMMARY-TEXT 决定采用 SummaryOnlyDB, PostgreSQL confirmed",
+                isCompactSummary=True),
+            msg("u2", "s1", "user", "继续"),
+            {"type": "last-prompt", "leafUuid": "u2"},
+        ])
+        result = DistillationEngine().distill(path, "claude-code")
+        self.assertEqual([d.decision for d in result.decisions], ["PostgreSQL"])
+        evidence = [s for d in result.decisions for s in d.evidence_snippets]
+        self.assertFalse([s for s in evidence if "SUMMARY-TEXT" in s], evidence)
 
     # Codex -----------------------------------------------------------------
 

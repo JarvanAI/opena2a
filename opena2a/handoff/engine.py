@@ -47,13 +47,16 @@ class DistillationEngine:
             path_or_id, provider
         )
         raw_count = len(raw_turns)
+        # A compaction summary restates dialogue that is already in the
+        # transcript; decisions and evidence come from the original turns.
+        source_turns = [t for t in cleaned_turns if not t.metadata.get("compaction")]
 
         # 4. FSM Decision extraction & Latest-Wins arbitration
         fsm = DecisionStateMachine()
-        decisions, anti_patterns = fsm.run(cleaned_turns)
+        decisions, anti_patterns = fsm.run(source_turns)
 
         # 5. Reverse endpoint anchoring & causal chain backfill
-        anchors, open_tasks = self.anchor_engine.analyze(cleaned_turns, decisions)
+        anchors, open_tasks = self.anchor_engine.analyze(source_turns, decisions)
 
         metrics: Dict[str, Any] = {
             "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
