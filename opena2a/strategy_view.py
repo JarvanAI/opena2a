@@ -7,7 +7,7 @@ from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
 from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
-from .router.rules import A2AOPS_RULE, RouteRulesError
+from .router.rules import A2AOPS_RULE, RouteRulesError, load_route_rules
 from .store import open_db_readonly
 from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_settings
@@ -63,7 +63,7 @@ def _llm_review(root, previous, current, source, comparison, settings):
 def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
-        'routes': [], 'expectations': None, 'backup_coverage': [], 'quota_context': None,
+        'routes': [], 'rule_catalog': {}, 'expectations': None, 'backup_coverage': [], 'quota_context': None,
         'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
@@ -83,6 +83,26 @@ def strategy_view(root: Path) -> dict:
         view['gaps'] = []
     settings = load_settings()
     protected = set(settings.confirm_rules)
+    try:
+        shipped_meta = load_route_rules().metadata
+    except RouteRulesError:
+        shipped_meta = {}
+    rule_ids = sorted(set(metadata) | set(shipped_meta))
+    view['rule_catalog'] = {}
+    for rule_id in rule_ids:
+        info = metadata.get(rule_id) if isinstance(metadata.get(rule_id), dict) else {}
+        shipped = shipped_meta.get(rule_id)
+        view['rule_catalog'][rule_id] = {
+            'id': rule_id,
+            'basis': info.get('basis') or (shipped.basis if shipped else None),
+            'premise': info.get('premise') or (shipped.premise if shipped else None),
+            'confirm_with_human': (
+                (info['confirm_with_human'] is True if 'confirm_with_human' in info
+                 else (shipped.confirm_with_human if shipped else False))
+                or rule_id in protected
+            ),
+            'expires': info.get('expires') or (shipped.expires if shipped else None),
+        }
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
                 confirmed=baseline.name if baseline else None, expectations=current.get('expectations'),
                 backup_coverage=current.get('backup_coverage', []), quota_context=current.get('quota_context'))

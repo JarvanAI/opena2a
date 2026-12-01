@@ -19,47 +19,142 @@
   <main>
     <header class="page-header">
       <div>
-        <h1>策略</h1>
-        <p id="snapshot-status" class="muted" aria-live="polite">读取策略快照中…</p>
+        <div class="heading-line">
+          <h1>策略</h1>
+          <span class="tip" tabindex="0" role="button" aria-label="策略说明"
+            data-tip="OpenA2A 当前生效的派活选模型规矩与核对总览：决定每个角色做每类任务优先派哪个模型、如何回退，以及是否符合你的硬性期望。">?</span>
+        </div>
+        <div class="subline">
+          <p id="snapshot-status" class="muted" aria-live="polite">读取策略快照中…</p>
+          <span class="tip" tabindex="0" role="button" aria-label="快照说明"
+            data-tip="快照是在某个时间点把「当前规则 + 实时额度 + 算出的全部路由 + 期望核对」保存成的一份 JSON 存档，用来与历史基线对比变化。">?</span>
+        </div>
       </div>
-      <button id="reload" type="button">刷新快照</button>
+      <div class="header-actions">
+        <button id="reload" type="button">刷新快照</button>
+      </div>
     </header>
-    <section aria-labelledby="dispatch-audit-heading">
-      <h2 id="dispatch-audit-heading">派活对账</h2>
-      <p id="dispatch-audit" class="muted" aria-live="polite">读取对账结果中…</p>
+
+    <details class="guide-card">
+      <summary>
+        <span>怎么审阅这一页？（3 步快速核对）</span>
+        <span class="tip" tabindex="0" role="button" aria-label="审阅指南说明"
+          data-tip="点击展开 3 步审阅流程；也可以直接悬停或点击页面里任意「?」查看名词解释，点击任意「R-xxx」规则查看详细依据。">?</span>
+      </summary>
+      <ol class="guide-steps">
+        <li><strong>先看「期望核对」</strong>：检查有没有标红的「违反」项（违反说明当前策略突破了你在私有配置里设定的硬性底线）。</li>
+        <li><strong>再看「路由」表</strong>：重点扫一眼标黄的「有变化」和「需要 Human 核对」行；点击任意 <code>R-xxx</code> 规则标签可查看中文依据，展开「查看基线候选」对比新旧首选。</li>
+        <li><strong>最后决定动作</strong>：如果都符合你的预期，在对话里回复 <code>核对策略</code> 即可把当前快照签收为新基线（清零待核对数）；想调整某一行，直接告诉 rootorc 改哪条规则即可。</li>
+      </ol>
+    </details>
+
+    <section class="panel" aria-labelledby="dispatch-audit-heading">
+      <div class="heading-line">
+        <h2 id="dispatch-audit-heading">派活对账</h2>
+        <span class="tip" tabindex="0" role="button" aria-label="派活对账说明"
+          data-tip="统计最近真实派活是否通过 opena2a dispatch 记录：首选/备选/有理由的偏离（带 --deviate）均属合规；无记录表示绕过了记账。">?</span>
+      </div>
+      <div id="dispatch-audit" class="audit-bar muted" aria-live="polite">读取对账结果中…</div>
     </section>
-    <section id="route-section" hidden aria-labelledby="route-heading">
-      <h2 id="route-heading">路由</h2>
-      <p id="baseline-status" class="muted"></p>
+
+    <section id="route-section" class="panel" hidden aria-labelledby="route-heading">
+      <div class="section-head">
+        <div class="heading-line">
+          <h2 id="route-heading">路由</h2>
+          <span class="tip" tabindex="0" role="button" aria-label="路由说明"
+            data-tip="按「角色 × 任务」算出的首选与备选模型名单。相同策略的任务已自动合并为一行，按 rootorc → suborc → suborc +专长 → worker 排序。">?</span>
+        </div>
+        <div class="subline">
+          <p id="baseline-status" class="muted"></p>
+          <span class="tip" tabindex="0" role="button" aria-label="已确认基线说明"
+            data-tip="已确认基线是你上一次亲口签收的策略快照。当前页面提示的「组合变化 / 待核对」都是拿最新快照和这份旧基线对比得出的。">?</span>
+        </div>
+      </div>
       <div class="table-scroll" tabindex="0" aria-label="路由表">
         <table>
-          <thead><tr><th scope="col">组合</th><th scope="col">首选与备选</th><th scope="col">规则依据</th><th scope="col">基线差异</th></tr></thead>
+          <thead>
+            <tr>
+              <th scope="col">
+                <span class="th-label">组合<span class="tip" tabindex="0" role="button" aria-label="组合说明"
+                  data-tip="执行角色 + 适用任务列表（策略完全相同的任务已合并）+ 可选专长（如 +security）。">?</span></span>
+              </th>
+              <th scope="col">
+                <span class="th-label">首选与备选<span class="tip" tabindex="0" role="button" aria-label="首选与备选说明"
+                  data-tip="当前规则与实时额度下排出的第 1 推荐模型，以及最多 3 个按顺序回退的备选模型与账号占位符。">?</span></span>
+              </th>
+              <th scope="col">
+                <span class="th-label">规则依据<span class="tip" tabindex="0" role="button" aria-label="规则依据说明"
+                  data-tip="决定该行排名的规则编号与出处。点击任意 R-xxx 标签可弹出查看完整规则说明与前提。">?</span></span>
+              </th>
+              <th scope="col">
+                <span class="th-label">基线差异<span class="tip" tabindex="0" role="button" aria-label="基线差异说明"
+                  data-tip="对比「已确认基线」后的变化（相同/有变化/新增/已移除）。若命中受保护规则，会标注「需要 Human 核对 · R-xxx」提醒你人工确认。">?</span></span>
+              </th>
+            </tr>
+          </thead>
           <tbody id="routes"></tbody>
         </table>
       </div>
     </section>
+
     <div id="details" class="details" hidden>
-      <section aria-labelledby="expectations-heading">
-        <h2 id="expectations-heading">期望核对</h2>
-        <p id="expectations-status" class="muted"></p>
-        <ul id="expectations"></ul>
+      <section class="panel" aria-labelledby="expectations-heading">
+        <div class="heading-line">
+          <h2 id="expectations-heading">期望核对</h2>
+          <span class="tip" tabindex="0" role="button" aria-label="期望核对说明"
+            data-tip="检查当前策略是否满足你写在私有 strategy-expectations.toml 里的硬性底线（如禁用某模型、限定某任务可用模型、派活必须记账等）。">?</span>
+        </div>
+        <p id="expectations-status" class="muted card-summary"></p>
+        <ul id="expectations" class="detail-list"></ul>
       </section>
-      <section aria-labelledby="coverage-heading">
-        <h2 id="coverage-heading">规则缺口与接管备选</h2>
-        <ul id="coverage"></ul>
+      <section class="panel" aria-labelledby="coverage-heading">
+        <div class="heading-line">
+          <h2 id="coverage-heading">规则缺口与接管备选</h2>
+          <span class="tip" tabindex="0" role="button" aria-label="规则缺口与接管备选说明"
+            data-tip="规则缺口：检查是否有角色缺少路由规则。接管备选：检查主 rootorc 额度耗尽时，接管链上的各级备选模型是否已有可用的对应账号。">?</span>
+        </div>
+        <ul id="coverage" class="detail-list"></ul>
       </section>
-      <section id="rule-lifecycle-section" hidden aria-labelledby="rule-lifecycle-heading">
-        <h2 id="rule-lifecycle-heading">规则到期与批准记录</h2>
-        <ul id="rule-lifecycle"></ul>
+      <section id="rule-lifecycle-section" class="panel" hidden aria-labelledby="rule-lifecycle-heading">
+        <div class="heading-line">
+          <h2 id="rule-lifecycle-heading">规则到期与批准记录</h2>
+          <span class="tip" tabindex="0" role="button" aria-label="规则到期与批准记录说明"
+            data-tip="追踪带到期日的临时规则（到期前提醒复核前提是否仍成立）以及连续多次原样批准的规则晋升进度。">?</span>
+        </div>
+        <ul id="rule-lifecycle" class="detail-list"></ul>
       </section>
-      <section class="review-card" aria-labelledby="review-heading">
-        <h2 id="review-heading">LLM 策略审查</h2>
-        <p id="review-status" class="muted" aria-live="polite"></p>
+      <section class="panel review-card" aria-labelledby="review-heading">
+        <div class="heading-line">
+          <h2 id="review-heading">LLM 策略审查</h2>
+          <span class="tip" tabindex="0" role="button" aria-label="LLM 策略审查说明"
+            data-tip="由独立模型（DSH）对本次基线差异做的一次辅助性二次审计，用来提前发现疑似回归；仅作参考，不替代你的最终决定。">?</span>
+        </div>
+        <p id="review-status" class="muted card-summary" aria-live="polite"></p>
         <p id="review-summary" hidden></p>
         <p id="review-meta" class="review-meta muted" hidden></p>
-        <ul id="review-findings" hidden></ul>
+        <ul id="review-findings" class="detail-list" hidden></ul>
       </section>
     </div>
+
+    <dialog id="rule-dialog" class="rule-dialog" aria-labelledby="rule-dialog-title">
+      <div class="rule-dialog-head">
+        <div>
+          <code id="rule-dialog-id" class="rule-dialog-code"></code>
+          <h3 id="rule-dialog-title"></h3>
+        </div>
+        <button id="rule-dialog-close" type="button" class="dialog-close" aria-label="关闭规则详情">关闭</button>
+      </div>
+      <div id="rule-dialog-badges" class="rule-dialog-badges"></div>
+      <dl class="rule-dialog-meta">
+        <div><dt>规则出处</dt><dd id="rule-dialog-basis"></dd></div>
+        <div id="rule-dialog-expires-row" hidden><dt>复核到期日</dt><dd id="rule-dialog-expires"></dd></div>
+      </dl>
+      <div class="rule-dialog-body">
+        <div class="rule-dialog-label">规则说明与依据</div>
+        <p id="rule-dialog-premise"></p>
+      </div>
+      <p id="rule-dialog-protect-note" class="rule-dialog-note" hidden></p>
+    </dialog>
   </main>
 </body>
 </html>

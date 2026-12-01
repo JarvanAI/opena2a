@@ -3,6 +3,28 @@
 const byId = (id) => document.getElementById(id);
 const statusLabels = { added: '新增', removed: '已移除', changed: '有变化', unchanged: '相同' };
 const expectationLabels = { pass: '通过', fail: '违反', not_applicable: '不适用' };
+const roleOrder = { rootorc: 0, suborc: 1, worker: 2 };
+const RULE_TITLES = {
+  'R-rootorc-chain': 'Rootorc 固定接管链顺序',
+  'R-plan-exclusions': '订阅档位排除规则（Pro / Ultra 限制）',
+  'R-daily-medium': '日常 Suborc 模型池（design / review / investigation）',
+  'R-a2aops-route': 'a2aops 运维诊断专用模型',
+  'R-super-pool': '高难 Suborc 模型池（research / frontier / 3d）',
+  'R-specialty': '专长模型保留规则（+security 专用 Carbon）',
+  'R-agy-no-orchestrator': '禁用 Antigravity Orchestrator 包装模型',
+  'R-worker-order': 'Worker 排序规则（最早 reset 优先与固定回退链）',
+  'R-cursor-composer': 'Cursor Composer 模型池归属',
+  'R-subscription-expiry': '订阅到期日有效性校验',
+  'R-account-paused': '账号暂停期排除规则',
+  'R-pool-capacity': '池容量与人工预留池排序',
+  'R-quota-posture': '额度姿态（save / push）评估',
+  'R-active-account': '活跃账号或隔离 profile 校验',
+  'R-catalog-availability': '模型目录与标签可用性过滤',
+  'R-pareto-knee': '帕累托拐点性价比过滤',
+  'R-launch': '本机可执行启动路径校验',
+};
+
+let currentRuleCatalog = {};
 
 function node(tag, text, cssClass) {
   const element = document.createElement(tag);
@@ -11,7 +33,14 @@ function node(tag, text, cssClass) {
   return element;
 }
 
-const roleOrder = { rootorc: 0, suborc: 1, worker: 2 };
+function tipBadge(text, label) {
+  const badge = node('span', '?', 'tip');
+  badge.tabIndex = 0;
+  badge.setAttribute('role', 'button');
+  badge.setAttribute('aria-label', label || '说明');
+  badge.setAttribute('data-tip', text);
+  return badge;
+}
 
 function routeSortCompare(left, right) {
   const roleDiff = (roleOrder[left.role] ?? 99) - (roleOrder[right.role] ?? 99);
@@ -56,16 +85,107 @@ function routeLabel(route) {
   return [route.role, tasks, route.specialty ? `+${route.specialty}` : null].filter(Boolean).join(' ');
 }
 
+function own(obj, key) {
+  return obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function ruleInfo(ruleId, inlineMeta) {
+  const fromCatalog = own(currentRuleCatalog, ruleId) ? currentRuleCatalog[ruleId] : {};
+  const meta = inlineMeta || {};
+  return {
+    id: ruleId,
+    title: own(RULE_TITLES, ruleId) ? RULE_TITLES[ruleId] : '路由决策规则',
+    basis: meta.basis || fromCatalog.basis || '系统内置规则',
+    premise: fromCatalog.premise || '该规则当前快照未附带详细说明文本，可在 opena2a/data/rules/recommend.toml 中查看定义。',
+    confirm_with_human: Boolean(meta.confirm_with_human ?? fromCatalog.confirm_with_human),
+    expires: fromCatalog.expires || null,
+  };
+}
+
+function openRuleDetail(ruleId, inlineMeta) {
+  const dialog = byId('rule-dialog');
+  if (!dialog) return;
+  const info = ruleInfo(ruleId, inlineMeta);
+  byId('rule-dialog-id').textContent = info.id;
+  byId('rule-dialog-title').textContent = info.title;
+  byId('rule-dialog-basis').textContent = info.basis;
+  byId('rule-dialog-premise').textContent = info.premise;
+
+  const badges = byId('rule-dialog-badges');
+  badges.replaceChildren();
+  if (info.confirm_with_human) {
+    badges.append(node('span', '受保护规则 · 变动时需 Human 核对', 'protect-tag'));
+  }
+
+  const expiresRow = byId('rule-dialog-expires-row');
+  if (info.expires) {
+    expiresRow.hidden = false;
+    byId('rule-dialog-expires').textContent = info.expires;
+  } else {
+    expiresRow.hidden = true;
+  }
+
+  const protectNote = byId('rule-dialog-protect-note');
+  if (info.confirm_with_human) {
+    protectNote.hidden = false;
+    protectNote.textContent = '这条规则属于受保护规则：只要影响该规则的候选结果相对已确认基线发生变化，OpenA2A 就会在“基线差异”列标黄提醒「需要 Human 核对」，直到你确认签收新基线。';
+  } else {
+    protectNote.hidden = true;
+  }
+
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
+function ruleButton(ruleId, inlineMeta) {
+  const info = ruleInfo(ruleId, inlineMeta);
+  const btn = node('button', info.id, info.confirm_with_human ? 'rule-link is-protected' : 'rule-link');
+  btn.type = 'button';
+  btn.title = `${info.title}（点击查看详情）`;
+  btn.addEventListener('click', () => openRuleDetail(ruleId, inlineMeta));
+  return btn;
+}
+
+function tupleCell(route) {
+  const header = node('th', undefined, 'tuple');
+  header.scope = 'row';
+  const wrap = node('div', undefined, 'tuple-wrap');
+  const roleLine = node('div', undefined, 'role-line');
+  const roleClass = roleOrder[route.role] !== undefined ? `role-badge role-${route.role}` : 'role-badge';
+  roleLine.append(node('span', route.role, roleClass));
+  if (route.specialty) {
+    roleLine.append(node('span', `+${route.specialty}`, 'spec-badge'));
+  }
+  wrap.append(roleLine);
+
+  const tasks = Array.isArray(route.task_kinds) && route.task_kinds.length
+    ? route.task_kinds
+    : (route.task_kind ? [route.task_kind] : []);
+  if (tasks.length) {
+    const chips = node('div', undefined, 'task-chips');
+    tasks.forEach((task) => chips.append(node('span', task, 'task-chip')));
+    wrap.append(chips);
+  }
+  header.append(wrap);
+  return header;
+}
+
 function choices(route) {
   const list = node('ol', undefined, 'choices');
   const ranked = [route?.primary, ...(route?.fallbacks || []).slice(0, 3)];
   ranked.forEach((candidate, index) => {
-    const row = node('li');
+    const row = node('li', undefined, index === 0 ? 'is-primary-row' : '');
     const label = index === 0 ? '首选' : `备选 ${index}`;
     const text = candidate
       ? [candidate.agent, candidate.model, candidate.effort, `@${candidate.account}`].filter(Boolean).join(' ')
       : '—';
-    row.append(node('span', label, 'choice-role'), node('code', text));
+    row.append(
+      node('span', label, index === 0 ? 'choice-role is-primary' : 'choice-role'),
+      node('code', text),
+    );
     list.append(row);
   });
   return list;
@@ -75,23 +195,33 @@ function rules(rows) {
   const list = node('ul', undefined, 'rules');
   rows.forEach((rule) => {
     const item = node('li');
-    item.append(node('code', rule.id), node('span', rule.basis ? ` · ${rule.basis}` : ''));
-    if (rule.confirm_with_human) item.append(node('span', ' · 需 Human 确认', 'pending'));
+    item.append(ruleButton(rule.id, rule));
+    if (rule.basis) item.append(node('span', rule.basis, 'rule-basis'));
+    if (rule.confirm_with_human) item.append(node('span', '需确认', 'protect-tag'));
     list.append(item);
   });
   return list.children.length ? list : node('span', '—', 'muted');
 }
 
 function difference(change) {
-  const wrapper = node('div');
-  wrapper.append(node('span', change ? statusLabels[change.status] : '待比较', 'muted'));
+  const wrapper = node('div', undefined, 'diff-cell');
+  const statusKey = change?.status || 'pending';
+  const statusText = change ? (statusLabels[change.status] || change.status) : '待比较';
+  wrapper.append(node('span', statusText, `status-pill status-${statusKey}`));
   if (!change) return wrapper;
   if (change.confirm_rules.length) {
-    wrapper.append(node('div', `需要 Human 核对 · ${change.confirm_rules.join('、')}`, 'pending'));
+    const box = node('div', undefined, 'confirm-box');
+    box.append(node('span', '需要 Human 核对'));
+    box.append(tipBadge(
+      '说明这条路由的变化命中了受保护规则（你之前要求变更必须经人工确认的规则）。点击右侧蓝色/金色规则标签可查看该规则详情。',
+      '需要 Human 核对说明',
+    ));
+    change.confirm_rules.forEach((ruleId) => box.append(ruleButton(ruleId)));
+    wrapper.append(box);
   }
   if (change.status === 'changed' || change.status === 'removed') {
     const details = node('details');
-    details.append(node('summary', '查看基线候选'), choices(change.before));
+    details.append(node('summary', '查看基线候选（旧版）'), choices(change.before));
     wrapper.append(details);
   }
   return wrapper;
@@ -99,15 +229,13 @@ function difference(change) {
 
 function renderRoutes(view) {
   const rows = groupRoutes(view.routes).map((route) => {
-    const row = node('tr');
-    const header = node('th', routeLabel(route), 'tuple');
-    header.scope = 'row';
+    const row = node('tr', undefined, route.difference && route.difference.status !== 'unchanged' ? 'row-changed' : '');
     const cells = [choices(route), rules(route.rules), difference(route.difference)].map((content) => {
       const cell = node('td');
       cell.append(content);
       return cell;
     });
-    row.append(header, ...cells);
+    row.append(tupleCell(route), ...cells);
     return row;
   });
   byId('routes').replaceChildren(...rows);
@@ -121,9 +249,13 @@ function renderRoutes(view) {
 }
 
 function renderExpectations(report) {
-  byId('expectations-status').textContent = report?.configured
+  const statusEl = byId('expectations-status');
+  statusEl.textContent = report?.configured
     ? `${report.results.length} 条期望，${report.violations} 条违反`
     : '当前快照未记录已配置的期望。';
+  statusEl.className = !report?.configured
+    ? 'muted card-summary'
+    : (report.violations > 0 ? 'warning card-summary' : 'ok-text card-summary');
   const rows = (report?.results || []).map((result) => {
     const changed = result.routes.map(routeLabel).join('、');
     const text = [expectationLabels[result.status], result.id, result.origin, changed].filter(Boolean).join(' · ');
@@ -154,17 +286,32 @@ function renderCoverage(view) {
     const coverage = route.primary
       ? (route.available ? '现任提供方有可用候选' : '现任提供方暂无可用候选')
       : (route.backup_configured ? '符合备选账号配置' : '缺少符合条件的备选账号配置');
-    rows.push(node('li', `${title} · ${coverage}`));
+    const cls = (route.primary ? route.available : route.backup_configured) ? '' : 'pending';
+    rows.push(node('li', `${title} · ${coverage}`, cls));
   }
   if (!view.backup_coverage.length) rows.push(node('li', '当前快照未记录 rootorc 接管覆盖。', 'muted'));
   byId('coverage').replaceChildren(...rows);
 }
 
 function renderDispatchAudit(audit) {
+  const box = byId('dispatch-audit');
   const counts = audit?.counts;
-  byId('dispatch-audit').textContent = audit?.complete
-    ? `首选 ${counts.primary} · 备选 ${counts.fallback} · 有理由的偏离 ${counts.deviation} · 无记录 ${counts.unrecorded} · ${audit.captured_at}`
-    : '暂无完整的派活对账。';
+  if (!audit?.complete || !counts) {
+    box.replaceChildren(node('span', '暂无完整的派活对账。', 'muted'));
+    return;
+  }
+  const items = [
+    ['首选', counts.primary, 'stat-ok'],
+    ['备选', counts.fallback, ''],
+    ['有理由的偏离', counts.deviation, ''],
+    ['无记录', counts.unrecorded, counts.unrecorded > 0 ? 'stat-warn' : 'stat-ok'],
+  ].map(([label, val, extra]) => {
+    const pill = node('span', undefined, `stat-pill ${extra}`.trim());
+    pill.append(node('span', label), node('strong', String(val)));
+    return pill;
+  });
+  items.push(node('span', `统计时间 ${audit.captured_at}`, 'audit-time'));
+  box.replaceChildren(...items);
 }
 
 function reviewViewModel(review) {
@@ -196,7 +343,7 @@ function renderReview(review) {
   const view = reviewViewModel(review);
   const status = byId('review-status');
   status.textContent = view.label;
-  status.className = view.tone;
+  status.className = `${view.tone} card-summary`;
   for (const [id, text] of [['review-summary', view.summary], ['review-meta', view.metadata]]) {
     const element = byId(id);
     element.textContent = text;
@@ -216,6 +363,7 @@ async function refresh() {
     const response = await fetch('/api/strategy', { cache: 'no-store' });
     if (!response.ok) throw new Error('strategy_unavailable');
     const view = await response.json();
+    currentRuleCatalog = view.rule_catalog || {};
     renderDispatchAudit(view.dispatch_audit);
     byId('route-section').hidden = !view.snapshot;
     byId('details').hidden = !view.snapshot;
@@ -238,10 +386,44 @@ async function refresh() {
   }
 }
 
+function bindInteractions() {
+  const closeBtn = byId('rule-dialog-close');
+  const dialog = byId('rule-dialog');
+  if (closeBtn && dialog) {
+    closeBtn.addEventListener('click', () => dialog.close ? dialog.close() : dialog.removeAttribute('open'));
+    dialog.addEventListener('click', (event) => {
+      if (event.target !== dialog || !dialog.getBoundingClientRect) return;
+      const rect = dialog.getBoundingClientRect();
+      const outside = event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom;
+      if (outside) {
+        dialog.close ? dialog.close() : dialog.removeAttribute('open');
+      }
+    });
+  }
+  document.addEventListener('click', (event) => {
+    const clickedTip = event.target.closest ? event.target.closest('.tip') : null;
+    document.querySelectorAll('.tip.tip-open').forEach((el) => {
+      if (el !== clickedTip) el.classList.remove('tip-open');
+    });
+    if (clickedTip) {
+      event.preventDefault();
+      event.stopPropagation();
+      clickedTip.classList.toggle('tip-open');
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      document.querySelectorAll('.tip.tip-open').forEach((el) => el.classList.remove('tip-open'));
+    }
+  });
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { groupRoutes, routeLabel, reviewViewModel, renderReview, renderLifecycle };
+  module.exports = { groupRoutes, routeLabel, ruleInfo, reviewViewModel, renderReview, renderLifecycle };
 }
 if (typeof document !== 'undefined') {
+  bindInteractions();
   byId('reload').addEventListener('click', refresh);
   refresh();
 }

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {groupRoutes, routeLabel, reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
+const {groupRoutes, routeLabel, ruleInfo, reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
 
 test('orders suborc specialty right after suborc and merges identical strategies', () => {
   const sameRoot = {
@@ -43,6 +43,14 @@ test('orders suborc specialty right after suborc and merges identical strategies
     'suborc [3d, research] +security',
     'worker [design, implement]',
   ]);
+});
+
+test('ruleInfo provides Chinese title and fallback details for rule popups', () => {
+  const info = ruleInfo('R-daily-medium', {basis: 'Human 2026-12-01', confirm_with_human: true});
+  assert.equal(info.id, 'R-daily-medium');
+  assert.match(info.title, /Suborc/);
+  assert.equal(info.basis, 'Human 2026-12-01');
+  assert.equal(info.confirm_with_human, true);
 });
 
 test('maps all review verdicts to fixed labels and classes', () => {

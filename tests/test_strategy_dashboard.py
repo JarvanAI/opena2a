@@ -86,6 +86,8 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertEqual(route['primary']['account'], '<fixture-current>')
         self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-11-23', 'confirm_with_human': True},
                       route['rules'])
+        self.assertIn('R-rootorc-chain', data['rule_catalog'])
+        self.assertTrue(data['rule_catalog']['R-rootorc-chain']['premise'])
         self.assertEqual(data['expectations']['violations'], 0)
         self.assertEqual(data['gaps'], [])
         self.assertEqual(len(data['backup_coverage']), 4)
