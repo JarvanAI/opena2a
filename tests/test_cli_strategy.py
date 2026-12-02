@@ -157,7 +157,7 @@ summary = "Fixture private rule summary"
         self.assertEqual((code, err), (0, ''))
         delta = json.loads(out)
         self.assertEqual((delta['from'], delta['to'], delta['baseline']), (baseline.name, proposed.name, 'confirmed'))
-        self.assertEqual(delta['human_review_count'], 6)
+        self.assertEqual(delta['human_review_count'], 1)
         self.assertTrue(all('R-rootorc-chain' in row['confirm_rules'] for row in delta['comparisons']
                             if row['role'] == 'rootorc'))
         self.assertEqual(self.invoke('confirm', '--snapshot', proposed.name),
@@ -193,25 +193,32 @@ summary = "Fixture private rule summary"
         code, out, err = self.invoke('diff', '--from', before.name, '--to', after.name, '--json')
         self.assertEqual((code, err), (0, ''))
         data = json.loads(out)
-        self.assertEqual(data['human_review_count'], 6)
+        self.assertEqual(data['human_review_count'], 1)
         for row in data['comparisons']:
             self.assertEqual(row['before'], row['after'])
             self.assertEqual(row['confirm_rules'], ['R-plan-exclusions'] if row['role'] == 'rootorc' else [])
 
     def test_snapshot_evaluates_entire_matrix_from_cache_without_saving_dispatches(self):
-        rules = load_route_rules()
         root = self.data / 'strategy'
         root.mkdir(mode=0o755)
         root.chmod(0o755)
         path = self.snapshot('--rules', str(RULES_PATH), '--label', 'baseline')
         raw = path.read_text(encoding='utf-8')
         data = json.loads(raw)
-        expected = {(role, task, None) for role in ROLES for task in rules.daily_tasks | rules.super_tasks}
-        expected.add(('worker', 'implement', None))
-        expected.update(('suborc', task, 'security') for task in rules.super_tasks)
-        actual = {(row['role'], row['task_kind'], row['specialty']) for row in data['routes']}
+        expected = {
+            ('rootorc', 'design', 'standard', None),
+            ('worker', 'implement', 'standard', None),
+            ('suborc', 'investigation', 'standard', None),
+            ('suborc', 'design', 'standard', None),
+            ('suborc', 'review', 'standard', None),
+            ('suborc', 'design', 'hard', None),
+            ('suborc', 'review', 'hard', None),
+            ('suborc', 'design', 'hard', 'security'),
+            ('suborc', 'design', 'hard', '3d'),
+        }
+        actual = {(row['role'], row['task_kind'], row['difficulty'], row['domain']) for row in data['routes']}
         self.assertEqual(actual, expected)
-        self.assertEqual(len(data['routes']), len(expected))
+        self.assertEqual(len(data['routes']), 9)
         self.assertTrue(path.name.endswith('-baseline.json'))
         if os.name == 'posix':
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -237,7 +244,7 @@ summary = "Fixture private rule summary"
         self.assertEqual(diff['from'], old.name)
         self.assertEqual(diff['to'], new.name)
         self.assertEqual(diff['summary'], {
-            'total': 25, 'changed_combinations': 11, 'added': 3, 'removed': 3, 'changed': 5, 'unchanged': 14,
+            'total': 11, 'changed_combinations': 4, 'added': 2, 'removed': 1, 'changed': 1, 'unchanged': 7,
         })
         row = next(row for row in diff['comparisons'] if (row['role'], row['task_kind']) == ('rootorc', 'design'))
         self.assertEqual(row['before']['primary']['model'], 'opus')
@@ -249,7 +256,7 @@ summary = "Fixture private rule summary"
         self.assertEqual((code, err), (0, ''))
         self.assertIn('opus/high <claude-test> → —', out)
         self.assertIn('R-account-paused account_paused', out)
-        self.assertIn('11/25 combinations changed', out)
+        self.assertIn('4/11 combinations changed', out)
 
     def test_identical_strategies_ignore_snapshot_identity(self):
         self.snapshot('--label', 'one')

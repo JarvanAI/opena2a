@@ -11,7 +11,7 @@ import tomllib
 from typing import NamedTuple
 
 from ..catalog.build import MappingError, default_mapping_paths, load_mapping
-from ..catalog.inventory import AGENTS, EFFORTS, EFFORT_ORDER
+from ..catalog.inventory import AGENTS, EFFORTS, EFFORT_ORDER, valid_model_id
 from ..paths import config_dir
 from ..quota.accounts import Account, is_account_id
 from ..quota.model import PERIODS, POOLS
@@ -20,6 +20,13 @@ _DATA_PATH = Path(__file__).resolve().parents[1] / 'data'
 RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
 ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
+DIFFICULTIES = ('standard', 'hard')
+DOMAINS = ('security', '3d')
+LEGACY_TASK_ALIASES: dict[str, tuple[str, str, str | None]] = {
+    'frontier': ('design', 'hard', None),
+    'research': ('design', 'hard', None),
+    '3d': ('design', 'hard', '3d'),
+}
 A2AOPS_RULE = 'R-a2aops-route'
 AUTONOMY_STAGES = ('A', 'B', 'C')
 DEFAULT_RULE_REVIEW_DAYS = 14
@@ -82,6 +89,15 @@ class RootorcChoice:
 
 
 @dataclass(frozen=True)
+class DomainOverlay:
+    name: str
+    difficulties: tuple[str, ...]
+    models: tuple[ModelSelector, ...] = ()
+    defaults: tuple[ModelSelector, ...] = ()
+    description: str = ''
+
+
+@dataclass(frozen=True)
 class RouteRules:
     version: int
     metadata: dict[str, RuleMetadata]
@@ -122,8 +138,13 @@ class RouteRules:
     daily_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     daily_task_defaults: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
     super_task_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
+    domains: dict[str, DomainOverlay] = field(default_factory=dict)
     a2aops_model: ModelSelector | None = None
     rule_review_days: int = DEFAULT_RULE_REVIEW_DAYS
+
+    @property
+    def orthogonal_routing(self) -> bool:
+        return self.version >= 14 or bool(self.domains)
 
     @property
     def task_kinds(self) -> frozenset[str]:
@@ -131,6 +152,76 @@ class RouteRules:
 
     def tasks_for_role(self, role: str) -> frozenset[str]:
         return self.task_kinds if role == 'worker' else self.daily_tasks | self.super_tasks
+
+    def is_hard(self, task: str, difficulty: str = 'standard') -> bool:
+        if self.orthogonal_routing:
+            return difficulty == 'hard'
+        return task in self.super_tasks or difficulty == 'hard'
+
+    def domain_overlay(self, domain: str | None, difficulty: str) -> DomainOverlay | None:
+        if domain is None:
+            return None
+        overlay = self.domains.get(domain)
+        if overlay is not None and difficulty in overlay.difficulties:
+            return overlay
+        return None
+
+    def normalize_request(
+        self, role: str, task_kind: str, *,
+        specialty: str | None = None, difficulty: str | None = None, domain: str | None = None,
+    ) -> tuple[str, str, str, str | None, str | None]:
+        """Normalize legacy and 3D inputs into (role, action, difficulty, domain, effective_specialty)."""
+        if role not in ROLES:
+            raise RouteRulesError('route_input')
+        if difficulty is not None and difficulty not in DIFFICULTIES:
+            raise RouteRulesError('route_input')
+        allowed_domains = set(self.domains) if self.domains else set(DOMAINS)
+        if domain is not None and domain not in allowed_domains:
+            raise RouteRulesError('route_input')
+        if specialty is not None and not valid_model_id(specialty):
+            raise RouteRulesError('route_input')
+        if domain is not None and specialty is not None and domain != specialty:
+            raise RouteRulesError('route_input')
+
+        valid_tasks = self.tasks_for_role(role)
+        action = task_kind
+        resolved_difficulty = difficulty
+        resolved_domain = domain
+        effective_specialty = domain if domain is not None else specialty
+
+        if action not in valid_tasks:
+            alias = LEGACY_TASK_ALIASES.get(action) if self.orthogonal_routing else None
+            if alias is None or alias[0] not in valid_tasks:
+                raise RouteRulesError('route_input')
+            alias_action, alias_difficulty, alias_domain = alias
+            action = alias_action
+            if resolved_difficulty is None:
+                resolved_difficulty = alias_difficulty
+            if alias_domain is not None:
+                if resolved_domain is not None and resolved_domain != alias_domain:
+                    raise RouteRulesError('route_input')
+                resolved_domain = alias_domain
+                if effective_specialty is None:
+                    effective_specialty = alias_domain
+
+        if resolved_domain is None and specialty in allowed_domains:
+            resolved_domain = specialty
+
+        if resolved_difficulty is None:
+            if not self.orthogonal_routing and action in self.super_tasks:
+                resolved_difficulty = 'hard'
+            elif role == 'suborc' and resolved_domain is not None:
+                overlay = self.domains.get(resolved_domain)
+                if overlay is not None and overlay.difficulties == ('hard',):
+                    resolved_difficulty = 'hard'
+                elif resolved_domain == 'security':
+                    resolved_difficulty = 'hard'
+                else:
+                    resolved_difficulty = 'standard'
+            else:
+                resolved_difficulty = 'standard'
+
+        return role, action, resolved_difficulty, resolved_domain, effective_specialty
 
     def expected_periods(self, account: Account, pool: str) -> tuple[str, ...]:
         plan = (account.plan or '').lower()
@@ -154,13 +245,19 @@ class RouteRules:
             if model is not None:
                 yield choice, model
 
-    def preferred_combos(self, role: str, task: str) -> tuple[ModelSelector, ...]:
+    def preferred_combos(
+        self, role: str, task: str, *, difficulty: str = 'standard', domain: str | None = None,
+    ) -> tuple[ModelSelector, ...]:
         if role == 'rootorc':
             return self.rootorc_policy.defaults
         if role == 'worker':
             return self.worker_policy.defaults
-        defaults = self.daily_task_defaults if task in self.daily_tasks else self.task_defaults
-        return defaults.get(task, ())
+        if self.is_hard(task, difficulty):
+            overlay = self.domain_overlay(domain, difficulty)
+            if overlay is not None and overlay.defaults:
+                return overlay.defaults
+            return self.task_defaults.get(task, ())
+        return self.daily_task_defaults.get(task, ())
 
 
 def _read(path: Path, *, optional: bool = False) -> dict:
@@ -313,6 +410,35 @@ def _task_defaults(
     return defaults
 
 
+def _domains(
+    value: object, combos: set, super_pool: set, super_allowed: set,
+) -> dict[str, DomainOverlay]:
+    if not isinstance(value, dict):
+        raise RouteRulesError('field')
+    result = {}
+    for name, raw in value.items():
+        if not isinstance(name, str) or not _TASK_KIND.fullmatch(name):
+            raise RouteRulesError('field')
+        fields = _section(value, name, 'difficulties', 'models defaults description')
+        difficulties = _enum(fields['difficulties'], DIFFICULTIES)
+        models = ()
+        if 'models' in fields:
+            models = _selectors(fields['models'], combos, nonempty=True)
+            if not _matching_combos(combos, models) <= super_pool:
+                raise RouteRulesError('combination')
+        defaults = ()
+        if 'defaults' in fields:
+            allowed = _matching_combos(super_allowed, models) if models else super_allowed
+            defaults = _selectors(fields['defaults'], allowed, precise=True, nonempty=True)
+        description = fields.get('description', '')
+        if 'description' in fields and (
+            not isinstance(description, str) or not description.strip() or not description.isprintable()
+        ):
+            raise RouteRulesError('field')
+        result[name] = DomainOverlay(name, difficulties, models, defaults, description.strip())
+    return result
+
+
 def _plan_exclusions(value: object, combos: set, all_tasks: frozenset[str]) -> dict:
     if not isinstance(value, dict) or value.keys() - set(AGENTS):
         raise RouteRulesError('field')
@@ -399,7 +525,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     required = {
         'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
     }
-    if required - data.keys() or data.keys() - (required | {'tasks', 'plans', 'a2aops'}):
+    if required - data.keys() or data.keys() - (required | {'tasks', 'plans', 'a2aops', 'domains'}):
         raise RouteRulesError('field')
     version = _positive(data['version'])
     metadata = _metadata(data['rules'], version, has_a2aops='a2aops' in data)
@@ -421,7 +547,8 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     posture = _section(data, 'posture', 'save_below push_at_least push_reset_minutes push_min_credits')
     daily_tasks, super_tasks = _tasks(daily['tasks']), _tasks(frontier['tasks'])
     worker_tasks = _tasks(worker['tasks']) if 'tasks' in worker else frozenset()
-    if daily_tasks & super_tasks or worker_tasks & (daily_tasks | super_tasks):
+    orthogonal = version >= 14 or 'domains' in data
+    if (not orthogonal and daily_tasks & super_tasks) or worker_tasks & (daily_tasks | super_tasks):
         raise RouteRulesError('task_kind')
     try:
         mapping = load_mapping(default_mapping_paths(_DATA_PATH))
@@ -481,6 +608,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     task_defaults = _task_defaults(
         _task_fields(frontier.get('task_defaults', {}), super_tasks), super_allowed, super_task_models,
     )
+    domains = _domains(data['domains'], combos, super_pool, super_allowed) if 'domains' in data else {}
     all_tasks = daily_tasks | super_tasks | worker_tasks
     descriptions = _task_fields(data.get('tasks', {}), all_tasks)
     if 'tasks' in data and (descriptions.keys() != all_tasks or any(
@@ -534,7 +662,8 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         rootorc_chain=rootorc_chain,
         daily_task_models=daily_task_models,
         daily_task_defaults=daily_task_defaults,
-        super_task_models=super_task_models, a2aops_model=a2aops_model, rule_review_days=rule_review_days,
+        super_task_models=super_task_models, domains=domains, a2aops_model=a2aops_model,
+        rule_review_days=rule_review_days,
     )
 
 

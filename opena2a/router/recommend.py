@@ -28,6 +28,8 @@ class RouteRequest:
     role: str
     task_kind: str
     specialty: str | None = None
+    difficulty: str | None = None
+    domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,10 +162,13 @@ class Recommendation:
     warnings: tuple[str, ...]
     facts_as_of: str | None
     task_description: str | None = None
+    difficulty: str = 'standard'
+    domain: str | None = None
 
     def to_payload(self) -> dict:
         return {
             'route_id': self.route_id, 'role': self.role, 'task_kind': self.task_kind,
+            'difficulty': self.difficulty, 'domain': self.domain,
             'task_description': self.task_description,
             'posture': self.primary.posture if self.primary else None,
             'primary': self.primary.to_payload() if self.primary else None,
@@ -181,24 +186,33 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     """Return the governing rule, eligibility fact, role priority, and specialty match."""
     agent, model, effort = combo = row['agent'], row['model'], row['effort']
     tier = row['tier']
-    super_task = request.task_kind in rules.super_tasks
+    difficulty = request.difficulty or 'standard'
+    super_task = rules.is_hard(request.task_kind, difficulty)
     daily_suborc = request.role == 'suborc' and not super_task
     daily_model = daily_suborc and _matches(rules.daily_models, combo)
+    overlay = rules.domain_overlay(request.domain, difficulty) if request.role == 'suborc' else None
+    effective_specialty = request.specialty or request.domain
     task_models = ()
     if request.role == 'suborc':
-        models_by_task = rules.super_task_models if super_task else rules.daily_task_models
-        task_models = models_by_task.get(request.task_kind, ())
-    required_effort = rules.task_efforts.get(request.task_kind) if request.role == 'suborc' else None
+        if super_task:
+            task_models = (overlay.models if overlay is not None and overlay.models
+                           else rules.super_task_models.get(request.task_kind, ()))
+        else:
+            task_models = rules.daily_task_models.get(request.task_kind, ())
+    required_effort = rules.task_efforts.get(request.task_kind) if request.role == 'suborc' and not super_task else None
     explicit_effort = daily_model and required_effort is not None and effort == required_effort
     explicit_task_model = effort is not None and combo in task_models
-    policy_override = (
-        explicit_task_model or explicit_effort or _matches(rules.preferred_combos(request.role, request.task_kind), combo)
-    )
+    preferred = rules.preferred_combos(request.role, request.task_kind, difficulty=difficulty, domain=request.domain)
+    policy_override = explicit_task_model or explicit_effort or _matches(preferred, combo)
     if _matches(rules.blocked_models, combo) or (agent == 'antigravity' and 'orchestrator' in model.lower()):
         return 'R-agy-no-orchestrator', 'orchestrator_forbidden', 0, False
     if row['status'] == 'forbidden':
         return 'R-catalog-availability', 'label_forbidden', 0, False
-    if task_models and not _matches(task_models, combo):
+    is_specialty_model = request.role == 'suborc' and super_task and _matches(rules.specialty_models, combo)
+    specialty_matched = is_specialty_model and bool(effective_specialty and effective_specialty in row['specialty'])
+    if is_specialty_model and not specialty_matched:
+        return 'R-specialty', 'specialty_required', 0, False
+    if task_models and not _matches(task_models, combo) and not specialty_matched:
         if super_task:
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         same_model = any(selector[:2] == combo[:2] for selector in task_models)
@@ -234,9 +248,7 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         explicit_override = tier in ('medium', 'high') and (explicit_task_model or (effort is not None and combo in rules.super_models))
         if (tier not in rules.super_tiers and not explicit_override) or not _matches(rules.super_models, combo):
             return 'R-super-pool', 'super_pool_ineligible', 0, False
-        if _matches(rules.specialty_models, combo):
-            if not request.specialty or request.specialty not in row['specialty']:
-                return 'R-specialty', 'specialty_required', 0, False
+        if is_specialty_model:
             return 'R-specialty', 'role_eligible', 0, True
         return 'R-super-pool', 'role_eligible', 1, False
     fact = 'role_eligible'
@@ -398,10 +410,11 @@ def recommend(
     conn, request: RouteRequest, *, accounts: list[Account], rules: RouteRules, quota_rules: QuotaRules,
     catalog: Catalog, now: str, today: date, include_reservations: bool = False, include_telemetry: bool = True,
 ) -> Recommendation:
-    if request.role not in ROLES or request.task_kind not in rules.tasks_for_role(request.role):
-        raise RouteRulesError('route_input')
-    if request.specialty is not None and not valid_model_id(request.specialty):
-        raise RouteRulesError('route_input')
+    role, action, difficulty, domain, effective_specialty = rules.normalize_request(
+        request.role, request.task_kind,
+        specialty=request.specialty, difficulty=request.difficulty, domain=request.domain,
+    )
+    request = RouteRequest(role, action, specialty=effective_specialty, difficulty=difficulty, domain=domain)
     if any(not is_account_id(account.id) for account in accounts):
         raise RouteRulesError('account_id')
 
@@ -441,9 +454,9 @@ def recommend(
         }[role]
         role_rule = {'rootorc': rules.rootorc_rule, 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
         fixed_rootorc_order = role == 'rootorc' and bool(rules.rootorc_chain)
-        daily_suborc = role == 'suborc' and request.task_kind in rules.daily_tasks
-        super_suborc = role == 'suborc' and request.task_kind in rules.super_tasks
-        defaults = rules.preferred_combos(role, request.task_kind)
+        super_suborc = role == 'suborc' and rules.is_hard(request.task_kind, difficulty)
+        daily_suborc = role == 'suborc' and not super_suborc
+        defaults = rules.preferred_combos(role, request.task_kind, difficulty=difficulty, domain=domain)
         if super_suborc:
             role_rule = 'R-super-pool'
         plan_rule = 'R-plan-exclusions' if 'R-plan-exclusions' in rules.metadata else role_rule
@@ -625,7 +638,7 @@ def recommend(
         warnings['weak_worker_available'] = None
     if request.role == 'suborc' and candidates and not workers:
         warnings['paired_worker_unavailable'] = None
-    if not candidates and request.role == 'suborc' and request.task_kind in rules.super_tasks:
+    if not candidates and request.role == 'suborc' and rules.is_hard(request.task_kind, difficulty):
         warnings['super_pool_downgrade_review'] = None
     if not candidates and request.role == 'rootorc':
         warnings['rootorc_chain_unavailable' if rules.rootorc_chain else 'rootorc_claude_unavailable'] = None
@@ -643,4 +656,5 @@ def recommend(
     return Recommendation(
         f'r-{uuid4().hex}', request.role, request.task_kind, primary, tuple(ranked[1:]), tuple(excluded),
         tuple(warnings), _facts_as_of(primary), rules.task_descriptions.get(request.task_kind),
+        difficulty=difficulty, domain=domain,
     )

@@ -26,7 +26,8 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 13)
+        self.assertEqual(rules.version, 14)
+        self.assertTrue(rules.orthogonal_routing)
         self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
         self.assertEqual({key for key, meta in rules.metadata.items() if meta.confirm_with_human}, {
@@ -36,21 +37,21 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual([item.model for item in rules.daily_models],
                          ['gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon', 'claude-opus-5-5'])
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
-        self.assertEqual(rules.super_tasks, {'research', 'frontier', '3d'})
+        self.assertEqual(rules.super_tasks, {'design', 'review', 'investigation'})
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
         self.assertEqual(rules.worker_tasks, {'implement'})
+        self.assertEqual(set(rules.domains), {'security', '3d'})
+        self.assertEqual(rules.domains['3d'].difficulties, ('hard',))
+        self.assertEqual(rules.domains['security'].difficulties, ('hard',))
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
-        self.assertEqual({
-            key for key, meta in rules.metadata.items()
-            if meta.basis == 'Human 2026-11-23' and meta.premise.startswith('Human 2026-11-23.')
-        }, {'R-specialty'})
         self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Human 2026-12-01')
         self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-12-01')
         self.assertEqual(rules.metadata['R-plan-exclusions'].basis, 'Human 2026-12-02')
         self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Human 2026-12-02')
         self.assertEqual(rules.metadata['R-super-pool'].basis, 'Human 2026-12-02')
+        self.assertEqual(rules.metadata['R-specialty'].basis, 'Human 2026-12-02')
         self.assertEqual(rules.metadata['R-a2aops-route'].basis, 'Human 2026-11-24')
         self.assertEqual(rules.a2aops_model, ('dsh', 'deepseek-flash', None))
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
@@ -98,7 +99,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
-            ('version = 13', 'version = "fixture@example.com"', 'field'),
+            ('version = 14', 'version = "fixture@example.com"', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
@@ -118,7 +119,7 @@ text = "unnumbered record"
     def test_validates_new_rule_fields_selectors_and_conflicts(self):
         contents = self.rules_without_task_models_or_defaults().replace(
             '[daily]', '[daily]\ntask_efforts = { design = "xhigh" }',
-        ).replace('[super]', '[super]\ntask_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }')
+        ).replace('[super]', '[super]\ntask_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }')
         changes = (
             ('[rootorc]', '[rootorc]\nunknown = true', 'field'),
             ('[worker]', '[worker]\nunknown = true', 'field'),
@@ -134,10 +135,10 @@ text = "unnumbered record"
             ('"codex/gpt-6-luna"', '"codex/gpt-6.2-sol"', 'combination'),
             ('design = "xhigh"', 'design = "imaginary"', 'field'),
             ('design = "xhigh"', 'research = "xhigh"', 'field'),
-            ('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
-             'task_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }', 'field'),
-            ('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
-             'task_defaults = { frontier = ["antigravity/gemini-4-carbon/high"] }', 'combination'),
+            ('task_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }',
+             'task_defaults = { implement = ["antigravity/gemini-4-neon/xhigh"] }', 'field'),
+            ('task_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }',
+             'task_defaults = { design = ["antigravity/gemini-4-carbon/high"] }', 'combination'),
         )
         for before, after, code in changes:
             with self.subTest(after=after):
@@ -178,16 +179,16 @@ text = "unnumbered record"
     def test_super_task_selectors_are_validated_against_the_allowed_pool(self):
         contents = self.rules_without_task_models_or_defaults().replace(
             '[blocked]\nmodels = [', '[blocked]\nmodels = [\n  "codex/gpt-6.2-astra/max",',
-        ).replace('[super]', '[super]\ntask_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }')
+        ).replace('[super]', '[super]\ntask_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }')
         for fields, code in (
             ('task_models = []', 'field'),
-            ('task_models = { design = ["codex/gpt-6.2-astra/high"] }', 'field'),
-            ('task_models = { research = [] }', 'combination'),
-            ('task_models = { research = "codex/gpt-6.2-astra/high" }', 'combination'),
-            ('task_models = { research = ["codex/gpt-6.2-sol/high"] }', 'combination'),
-            ('task_models = { research = ["codex/gpt-6.2-astra/max"] }', 'combination'),
-            ('task_models = { research = ["codex/gpt-6.2-astra"] }', 'combination'),
-            ('task_models = { frontier = ["antigravity/gemini-4-neon/high"] }', 'combination'),
+            ('task_models = { implement = ["codex/gpt-6.2-astra/high"] }', 'field'),
+            ('task_models = { review = [] }', 'combination'),
+            ('task_models = { review = "codex/gpt-6.2-astra/high" }', 'combination'),
+            ('task_models = { review = ["codex/gpt-6.2-sol/high"] }', 'combination'),
+            ('task_models = { review = ["codex/gpt-6.2-astra/max"] }', 'combination'),
+            ('task_models = { review = ["codex/gpt-6.2-astra"] }', 'combination'),
+            ('task_models = { design = ["antigravity/gemini-4-neon/high"] }', 'combination'),
         ):
             with self.subTest(fields=fields):
                 path = self.write('preview.toml', contents.replace('[super]', f'[super]\n{fields}'))
@@ -196,13 +197,55 @@ text = "unnumbered record"
                 self.assertEqual(caught.exception.code, code)
 
         contents = contents.replace(
-            'task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh"] }',
-            'task_defaults = { frontier = ["antigravity/gemini-4-carbon/high"] }',
-        ).replace('[super]', '[super]\ntask_models = { frontier = ["antigravity/gemini-4-carbon"] }')
+            'task_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }',
+            'task_defaults = { design = ["antigravity/gemini-4-carbon/high"] }',
+        ).replace('[super]', '[super]\ntask_models = { design = ["antigravity/gemini-4-carbon"] }')
         path = self.write('preview.toml', contents)
         with self.assertRaises(routing.RouteRulesError) as caught:
             routing.load_route_rules(path)
         self.assertEqual(caught.exception.code, 'combination')
+
+    def test_domains_validation_rejects_invalid_fields_and_selectors(self):
+        contents = routing.RULES_PATH.read_text(encoding='utf-8')
+        for before, after, code in (
+            ('[domains.3d]', '[domains.3d]\nunknown = true', 'field'),
+            ('difficulties = ["hard"]', 'difficulties = ["extreme"]', 'field'),
+            ('models = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
+             'models = ["codex/gpt-6.2-sol/high"]', 'combination'),
+            ('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
+             'defaults = ["antigravity/gemini-4-neon/xhigh"]', 'combination'),
+        ):
+            with self.subTest(after=after):
+                path = self.write('preview.toml', contents.replace(before, after, 1))
+                with self.assertRaises(routing.RouteRulesError) as caught:
+                    routing.load_route_rules(path)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_normalize_request_3d_orthogonal_and_legacy_aliases(self):
+        rules = routing.load_route_rules()
+        self.assertEqual(rules.normalize_request('suborc', 'design'), ('suborc', 'design', 'standard', None, None))
+        self.assertEqual(rules.normalize_request('suborc', 'review', difficulty='hard'),
+                         ('suborc', 'review', 'hard', None, None))
+        self.assertEqual(rules.normalize_request('suborc', 'frontier'), ('suborc', 'design', 'hard', None, None))
+        self.assertEqual(rules.normalize_request('suborc', 'research'), ('suborc', 'design', 'hard', None, None))
+        self.assertEqual(rules.normalize_request('suborc', '3d'), ('suborc', 'design', 'hard', '3d', '3d'))
+        self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security'),
+                         ('suborc', 'design', 'hard', 'security', 'security'))
+        self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security', difficulty='standard'),
+                         ('suborc', 'design', 'standard', 'security', 'security'))
+        self.assertEqual(rules.normalize_request('suborc', 'design', domain='3d'),
+                         ('suborc', 'design', 'hard', '3d', '3d'))
+        for kwargs in (
+            {'difficulty': 'extreme'},
+            {'domain': 'unknown'},
+            {'domain': 'security', 'specialty': '3d'},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(routing.RouteRulesError) as caught:
+                rules.normalize_request('suborc', 'design', **kwargs)
+            self.assertEqual(caught.exception.code, 'route_input')
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            rules.normalize_request('suborc', '3d', domain='security')
+        self.assertEqual(caught.exception.code, 'route_input')
 
     def test_plan_task_exclusions_reject_unknown_tasks_and_other_agents(self):
         for task, selector, code in (

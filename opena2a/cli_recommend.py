@@ -26,7 +26,7 @@ from .router.records import (
     FINISH_STATUSES, HUMAN_RATINGS, Deviation, DispatchLink, ReportError, record_finish, record_start,
     report_needs_windows, save_decision,
 )
-from .router.rules import ROLES, RouteRulesError, load_route_rules
+from .router.rules import DIFFICULTIES, DOMAINS, ROLES, RouteRulesError, load_route_rules
 from .store import StoreError, open_db
 from .timeutil import format_utc
 
@@ -116,7 +116,12 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
     if as_json:
         print(json.dumps(payload, allow_nan=False, ensure_ascii=False))
         return
-    print(f"{payload['route_id']} {payload['role']} {payload['task_kind']}")
+    header = [payload['route_id'], payload['role'], payload['task_kind']]
+    if payload.get('difficulty') and payload['difficulty'] != 'standard':
+        header.append(f"difficulty={payload['difficulty']}")
+    if payload.get('domain'):
+        header.append(f"domain={payload['domain']}")
+    print(' '.join(header))
     if payload['primary'] is None:
         print('No eligible candidate')
     else:
@@ -198,8 +203,10 @@ def recommend_main(argv: list[str] | None = None) -> int:
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         parser.add_argument('--role', choices=ROLES, required=True)
-        parser.add_argument('--task', required=True, help='Configured task kind, such as design, review, or research.')
-        parser.add_argument('--specialty')
+        parser.add_argument('--task', required=True, help='Action kind (implement, design, review, investigation; legacy aliases frontier/research/3d supported).')
+        parser.add_argument('--difficulty', choices=DIFFICULTIES, default=None, help='Task difficulty: standard (default) or hard.')
+        parser.add_argument('--domain', choices=DOMAINS, default=None, help='Optional domain overlay: security or 3d.')
+        parser.add_argument('--specialty', help='Legacy alias for --domain (e.g. security).')
         parser.add_argument('--worktree', default='current', help='Target workspace path for warm lookup.')
         parser.add_argument('--reuse-warm', action='store_true', help='Look for an idle terminal in full output.')
         output = parser.add_mutually_exclusive_group()
@@ -207,12 +214,16 @@ def recommend_main(argv: list[str] | None = None) -> int:
         output.add_argument('--explain', action='store_true', help='Show full reasons and evidence.')
         output.add_argument('--json', action='store_true')
         args = parser.parse_args(argv)
+        if args.domain is not None and args.specialty is not None and args.domain != args.specialty:
+            parser.error('domain and specialty conflict')
         accounts = load_accounts()
         quota_rules = load_quota_rules()
         now, today = _clock()
         with closing(open_db()) as conn:
-            choice, version = choose(conn, RouteRequest(args.role, args.task, args.specialty), rules, accounts,
-                                     quota_rules, now, today, brief=not (args.json or args.explain))
+            choice, version = choose(
+                conn, RouteRequest(args.role, args.task, args.specialty, difficulty=args.difficulty, domain=args.domain),
+                rules, accounts, quota_rules, now, today, brief=not (args.json or args.explain),
+            )
         if version is None:
             payload = choice.to_payload()
             if args.reuse_warm and choice.primary is not None:

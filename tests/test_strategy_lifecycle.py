@@ -161,7 +161,7 @@ class StrategyLifecycleTests(unittest.TestCase):
             code, out, err = self.invoke('snapshot', '--rules', str(self.rules()))
             self.assertEqual((code, err), (0, ''))
             without_expiry = read_snapshot(self.folder / out.strip())
-            self.assertEqual(len(snapshot['routes']), 22)
+            self.assertEqual(len(snapshot['routes']), 9)
             self.assertEqual(snapshot['routes'], without_expiry['routes'])
             proposal = self.rules(f'expires = "{EXPIRY}"\n', warn_days=10)
             code, out, err = self.invoke('check', '--rules', str(proposal), '--json')

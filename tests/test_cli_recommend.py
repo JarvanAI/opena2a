@@ -182,6 +182,30 @@ class CliRecommendTests(unittest.TestCase):
             self.assertEqual(self.invoke('recommend', '--role', role, '--task', 'implement'),
                              (2, '', 'route_input\n'))
 
+    def test_recommend_cli_3d_orthogonal_flags_and_legacy_aliases(self):
+        for cli_args, expected in (
+            (['--role', 'suborc', '--task', 'review', '--difficulty', 'hard', '--json'], ('review', 'hard', None)),
+            (['--role', 'suborc', '--task', 'design', '--difficulty', 'hard', '--domain', '3d', '--json'],
+             ('design', 'hard', '3d')),
+            (['--role', 'suborc', '--task', 'design', '--domain', 'security', '--json'], ('design', 'hard', 'security')),
+            (['--role', 'suborc', '--task', 'design', '--difficulty', 'standard', '--domain', 'security', '--json'],
+             ('design', 'standard', 'security')),
+            (['--role', 'suborc', '--task', 'frontier', '--json'], ('design', 'hard', None)),
+            (['--role', 'suborc', '--task', 'research', '--json'], ('design', 'hard', None)),
+            (['--role', 'suborc', '--task', '3d', '--json'], ('design', 'hard', '3d')),
+            (['--role', 'suborc', '--task', 'frontier', '--specialty', 'security', '--json'],
+             ('design', 'hard', 'security')),
+        ):
+            with self.subTest(args=cli_args):
+                code, payload, err = self.invoke('recommend', *cli_args)
+                self.assertEqual((code, err), (0, ''))
+                data = json.loads(payload)
+                self.assertEqual((data['task_kind'], data['difficulty'], data['domain']), expected)
+        self.assertEqual(
+            self.invoke('recommend', '--role', 'suborc', '--task', 'design', '--domain', 'security', '--specialty', '3d'),
+            (2, '', 'invalid_arguments\n'),
+        )
+
     def test_recommend_and_report_roundtrip_without_external_calls(self):
         self.prepare()
         forbidden = ['subprocess.Popen', 'urllib.request.urlopen', 'socket.create_connection',

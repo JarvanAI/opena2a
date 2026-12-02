@@ -78,7 +78,7 @@ class StrategyDashboardTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual((data['snapshot'], data['confirmed'], data['comparison']['baseline']),
                          (latest, approved, 'confirmed'))
-        self.assertEqual(data['comparison']['human_review_count'], 6)
+        self.assertEqual(data['comparison']['human_review_count'], 1)
         roles_in_order = [row['role'] for row in data['routes']]
         self.assertLess(max(i for i, r in enumerate(roles_in_order) if r == 'suborc'),
                         min(i for i, r in enumerate(roles_in_order) if r == 'worker'))
@@ -158,11 +158,14 @@ class StrategyDashboardTests(unittest.TestCase):
         proposal.write_text(RULES_PATH.read_text(encoding='utf-8').replace(
             'specialty_models = ["antigravity/gemini-4-carbon"]', 'specialty_models = []',
         ).replace(', "antigravity/gemini-4-carbon/high"', ''
-        ).replace('task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }',
-                  'task_defaults = { frontier = ["antigravity/gemini-4-neon/high"] }'), encoding='utf-8')
+        ).replace(
+            'design = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"]',
+            'design = ["antigravity/gemini-4-neon/high"]',
+        ), encoding='utf-8')
         self.assertEqual(load_route_rules(proposal).specialty_models, ())
         self.expectations.write_text(self.expectations.read_text(encoding='utf-8').replace(
-            'model = "antigravity/gemini-4-neon/xhigh"', 'model = "antigravity/gemini-4-neon/high"\nrequire_default = true',
+            'id = "design-hard-neon"\nkind = "prefer_when_present"\nrole = "suborc"\ntask = "design"\ndifficulty = "hard"\nmodel = "antigravity/gemini-4-neon/xhigh"',
+            'id = "design-hard-neon"\nkind = "prefer_when_present"\nrole = "suborc"\ntask = "design"\ndifficulty = "hard"\nmodel = "antigravity/gemini-4-neon/high"\nrequire_default = true',
         ), encoding='utf-8')
         with patch('opena2a.strategy.RULES_PATH', proposal):
             current = audit(at=now)
@@ -173,12 +176,130 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertEqual(view['snapshot'], after)
         self.assertEqual(view['comparison']['from'], before)
         for inputs in (current['routes'], delta['comparisons'], view['routes']):
-            frontier = [row for row in inputs if row['role'] == 'suborc' and row['task_kind'] == 'frontier']
-            self.assertEqual({row['specialty'] for row in frontier}, {None, 'security'})
-            for row in frontier:
+            hard_design = [row for row in inputs if row['role'] == 'suborc' and row['task_kind'] == 'design'
+                           and row.get('difficulty') == 'hard' and row.get('domain') in (None, 'security')]
+            self.assertEqual({row['domain'] for row in hard_design}, {None, 'security'})
+            for row in hard_design:
                 route = row.get('after', row)
                 self.assertIsNotNone(route['primary'])
                 self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+
+    def test_legacy_v13_snapshot_comparison_and_expectations_compatibility(self):
+        from opena2a.strategy_review_diff import build_diff
+
+        legacy_snapshot = {
+            'version': 2,
+            'captured_at': '2030-01-01T10:00:00Z',
+            'rules_version': 13,
+            'rules_digest': '0' * 64,
+            'expectations_digest': '0' * 64,
+            'a2aops_model': 'dsh/deepseek-flash',
+            'preview': False,
+            'expectations': {'configured': True, 'violations': 0, 'results': []},
+            'rule_metadata': {
+                'R-rootorc-chain': {'basis': 'Human 2026-12-01', 'confirm_with_human': True},
+                'R-daily-medium': {'basis': 'Human 2026-12-02', 'confirm_with_human': True},
+                'R-super-pool': {'basis': 'Human 2026-12-02', 'confirm_with_human': True},
+                'R-a2aops-route': {'basis': 'Human 2026-11-24', 'confirm_with_human': False},
+            },
+            'backup_coverage': [],
+            'routes': [
+                {'role': 'rootorc', 'task_kind': task, 'specialty': None,
+                 'primary': {'agent': 'claude', 'account': '<fixture-old>', 'model': 'opus', 'effort': 'high'},
+                 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-rootorc-chain']}
+                for task in ('design', 'review', 'investigation', 'frontier', 'research', '3d')
+            ] + [
+                {'role': 'worker', 'task_kind': 'implement', 'specialty': None,
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-worker-order']},
+                {'role': 'suborc', 'task_kind': 'design', 'specialty': None,
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-daily-medium']},
+                {'role': 'suborc', 'task_kind': 'frontier', 'specialty': None,
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-super-pool']},
+                {'role': 'suborc', 'task_kind': 'research', 'specialty': None,
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-super-pool']},
+                {'role': 'suborc', 'task_kind': '3d', 'specialty': None,
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-super-pool']},
+                {'role': 'suborc', 'task_kind': 'frontier', 'specialty': 'security',
+                 'primary': None, 'fallbacks': [], 'primary_reasons': [], 'excluded': [], 'rules': ['R-super-pool', 'R-specialty']},
+            ],
+        }
+        old_name = save_snapshot(self.folder, 'legacy-v13', legacy_snapshot)
+        # Legacy v13 private expectations file (frontier / research / 3d / specialty=security / design without difficulty)
+        legacy_exp = self.root.parent / 'legacy-expectations.toml'
+        legacy_exp.write_text("""version = 1
+[[expectation]]
+id = "legacy-design"
+kind = "allow_only"
+role = "suborc"
+task = "design"
+models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
+origin = "Human 2030-01-01"
+summary = "Legacy design expectation without difficulty"
+
+[[expectation]]
+id = "legacy-frontier"
+kind = "prefer_when_present"
+role = "suborc"
+task = "frontier"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "Legacy frontier expectation"
+
+[[expectation]]
+id = "legacy-research"
+kind = "prefer_when_present"
+role = "suborc"
+task = "research"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "Legacy research expectation"
+
+[[expectation]]
+id = "legacy-3d"
+kind = "exclude"
+role = "suborc"
+task = "3d"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "Legacy 3d expectation"
+
+[[expectation]]
+id = "legacy-security"
+kind = "prefer_when_present"
+role = "suborc"
+specialty = "security"
+model = "antigravity/gemini-4-carbon/high"
+origin = "Human 2030-01-01"
+summary = "Legacy security specialty expectation"
+""", encoding='utf-8')
+        legacy_exp.chmod(0o600)
+        rules = load_route_rules()
+        parsed, _ = load_expectations(rules, legacy_exp)
+        by_id = {item.id: item for item in parsed}
+        self.assertEqual((by_id['legacy-design'].task, by_id['legacy-design'].difficulty), ('design', 'standard'))
+        self.assertEqual((by_id['legacy-frontier'].task, by_id['legacy-frontier'].difficulty), ('design', 'hard'))
+        self.assertEqual((by_id['legacy-research'].task, by_id['legacy-research'].difficulty), ('design', 'hard'))
+        self.assertEqual((by_id['legacy-3d'].task, by_id['legacy-3d'].difficulty, by_id['legacy-3d'].domain),
+                         ('design', 'hard', '3d'))
+        self.assertEqual((by_id['legacy-security'].difficulty, by_id['legacy-security'].domain), ('hard', 'security'))
+
+        current = audit(expectations_path=legacy_exp, at='2030-01-01T12:00:00Z')
+        self.assertEqual(current['expectations']['violations'], 0)
+        new_name = save_snapshot(self.folder, 'v14', {**current, 'preview': False})
+        delta = compare(self.folder / old_name, self.folder / new_name)
+        by_route = {(row['role'], row['task_kind'], row['difficulty'], row['domain']): row
+                    for row in delta['comparisons']}
+        rootorc_row = by_route[('rootorc', 'design', 'standard', None)]
+        self.assertEqual(rootorc_row['status'], 'changed')
+        self.assertEqual(rootorc_row['before'], rootorc_row['after'])
+        self.assertEqual(by_route[('suborc', 'frontier', 'standard', None)]['status'], 'removed')
+        self.assertEqual(by_route[('suborc', 'design', 'hard', None)]['status'], 'added')
+        self.assertEqual(by_route[('suborc', 'design', 'hard', '3d')]['status'], 'added')
+        diff = build_diff(legacy_snapshot, current, 'previous')
+        self.assertTrue(diff.has_substantive_changes)
+        view = strategy_view(self.folder)
+        self.assertEqual(view['snapshot'], new_name)
+        self.assertEqual(view['comparison']['from'], old_name)
 
     def test_audit_summary_is_visible_without_a_strategy_snapshot(self):
         from opena2a.router.dispatch_audit import save_audit

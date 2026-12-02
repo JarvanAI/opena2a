@@ -60,9 +60,9 @@
     <section id="route-section" class="panel" hidden aria-labelledby="route-heading">
       <div class="section-head">
         <div class="heading-line">
-          <h2 id="route-heading">路由</h2>
+          <h2 id="route-heading">基础路由</h2>
           <span class="tip" tabindex="0" role="button" aria-label="路由说明"
-            data-tip="按「角色 × 任务」算出的首选与备选模型名单。相同策略的任务已自动合并为一行，按 rootorc → suborc → suborc +专长 → worker 排序。">?</span>
+            data-tip="采用三维正交路由（动作 × 难度 × 领域）：上方主表展示 7 条基础路由（rootorc → suborc 常规/高难 → worker），下方独立区域展示按需生效的领域局部覆写（Overlay）。">?</span>
         </div>
         <div class="subline">
           <p id="baseline-status" class="muted"></p>
@@ -70,13 +70,13 @@
             data-tip="已确认基线是你上一次亲口签收的策略快照。当前页面提示的「组合变化 / 待核对」都是拿最新快照和这份旧基线对比得出的。">?</span>
         </div>
       </div>
-      <div class="table-scroll" tabindex="0" aria-label="路由表">
+      <div class="table-scroll" tabindex="0" aria-label="基础路由表">
         <table>
           <thead>
             <tr>
               <th scope="col">
                 <span class="th-label">组合<span class="tip" tabindex="0" role="button" aria-label="组合说明"
-                  data-tip="执行角色 + 适用任务列表（策略完全相同的任务已合并）+ 可选专长（如 +security）。">?</span></span>
+                  data-tip="三维正交标签：执行角色胶囊 + 难度标签（常规 standard / 高难 hard）+ 动作标签（--task）。">?</span></span>
               </th>
               <th scope="col">
                 <span class="th-label">首选与备选<span class="tip" tabindex="0" role="button" aria-label="首选与备选说明"
@@ -94,6 +94,42 @@
           </thead>
           <tbody id="routes"></tbody>
         </table>
+      </div>
+
+      <div id="domain-routes-section" class="domain-subsection" hidden>
+        <div class="section-head">
+          <div class="heading-line">
+            <h3 id="domain-route-heading">领域局部覆写（Overlay）</h3>
+            <span class="tip" tabindex="0" role="button" aria-label="领域局部覆写说明"
+              data-tip="仅在派活显式指定 --domain security / --domain 3d（或兼容旧参数 --specialty security / --task 3d）时，在「高难」基础上局部覆写模型池，不做全量笛卡尔积。">?</span>
+          </div>
+          <p class="muted subline">仅对高难任务按领域局部覆盖模型池</p>
+        </div>
+        <div class="table-scroll" tabindex="0" aria-label="领域局部覆写路由表">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">
+                  <span class="th-label">领域覆写组合<span class="tip" tabindex="0" role="button" aria-label="领域覆写组合说明"
+                    data-tip="角色 + 高难标签 + 领域胶囊（+security / +3d）+ 基准动作。">?</span></span>
+                </th>
+                <th scope="col">
+                  <span class="th-label">首选与备选<span class="tip" tabindex="0" role="button" aria-label="覆写首选与备选说明"
+                    data-tip="应用该领域局部覆写后的第 1 推荐模型及最多 3 个回退备选。">?</span></span>
+                </th>
+                <th scope="col">
+                  <span class="th-label">规则依据<span class="tip" tabindex="0" role="button" aria-label="覆写规则依据说明"
+                    data-tip="该领域覆写命中的核心规则与专长规则。点击任意 R-xxx 查看详情。">?</span></span>
+                </th>
+                <th scope="col">
+                  <span class="th-label">基线差异<span class="tip" tabindex="0" role="button" aria-label="覆写基线差异说明"
+                    data-tip="该领域覆写相对已确认基线的变化情况。">?</span></span>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="domain-routes"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 

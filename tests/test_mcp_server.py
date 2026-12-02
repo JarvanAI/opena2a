@@ -94,6 +94,10 @@ class StdioTests(unittest.TestCase):
         schemas = {tool['name']: tool['inputSchema'] for tool in tools}
         self.assertEqual(schemas['opena2a_recommend']['properties']['include_reservations'],
                          {'type': 'boolean', 'default': False})
+        self.assertEqual(schemas['opena2a_recommend']['properties']['difficulty'],
+                         {'type': 'string', 'minLength': 1, 'enum': ['standard', 'hard']})
+        self.assertEqual(schemas['opena2a_recommend']['properties']['domain'],
+                         {'type': 'string', 'minLength': 1, 'enum': ['security', '3d']})
         text = {'type': 'string', 'minLength': 1}
         for name, properties in (
             ('quota_usage', {'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},
@@ -265,6 +269,30 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(with_reservations['primary']['quota']['active_reservations'], 1)
         self.assertEqual(with_reservations['primary']['quota']['reserved_points'], 3)
         self.assertEqual(changes_after, changes_before)
+
+    def test_recommend_mcp_supports_3d_orthogonal_and_legacy_parameters(self):
+        (self.config / 'accounts.toml').write_text(
+            '[[account]]\nid = "<test-codex>"\nagent = "codex"\nplan = "prolite"\n', encoding='utf-8',
+        )
+        with closing(open_db()):
+            pass
+        for args, expected in (
+            ({'role': 'suborc', 'task': 'review', 'difficulty': 'hard'}, ('review', 'hard', None)),
+            ({'role': 'suborc', 'task': 'design', 'difficulty': 'hard', 'domain': '3d'}, ('design', 'hard', '3d')),
+            ({'role': 'suborc', 'task': 'frontier', 'specialty': 'security'}, ('design', 'hard', 'security')),
+            ({'role': 'suborc', 'task': '3d'}, ('design', 'hard', '3d')),
+        ):
+            with self.subTest(args=args):
+                payload = self.tool('recommend', **args)
+                self.assertEqual((payload['task_kind'], payload['difficulty'], payload['domain']), expected)
+        for bad_args in (
+            {'role': 'suborc', 'task': 'design', 'difficulty': 'extreme'},
+            {'role': 'suborc', 'task': 'design', 'domain': 'unknown'},
+            {'role': 'suborc', 'task': 'design', 'domain': 'security', 'specialty': '3d'},
+        ):
+            with self.subTest(bad_args=bad_args):
+                reply = self.tool_reply('recommend', **bad_args)
+                self.assertEqual(reply['error']['code'], -32602)
 
     def test_quota_usage_reads_cached_data_without_syncing(self):
         now = datetime(2030, 3, 10, 12, tzinfo=UTC)

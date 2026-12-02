@@ -12,21 +12,40 @@ const expectationKindLabels = {
 };
 const TASK_TIPS = {
   implement: '实现与编码：按已批准方案改代码、写测试，由 worker 执行。',
-  design: '方案设计：系统架构、接口定义与实现取舍（日常 suborc）。',
-  review: '代码/方案审查：找出缺陷、边界问题与风险（日常 suborc，优先用更谨慎的 GPT Astra）。',
-  investigation: '日常调研：读代码、查资料、对比工具（日常 suborc）。',
-  research: '科研推理：需要前沿深度推理的复杂研究问题（高难 super 池）。',
-  frontier: '前沿疑难问题：跨模块复杂架构、疑难故障定位、创新方案探索等需要最强推理能力的高难度任务（区别于日常常规任务，走高难 super 池）。',
-  '3d': '三维建模、图形渲染等 3D 专项任务（高难 super 池）。',
+  design: '方案设计：系统架构、接口、算法与高难攻关（常规走 Neon/Astra/Opus high，高难解锁 Neon xhigh 与 Astra max）。',
+  review: '代码/方案审查：找出缺陷、边界问题与风险（无论常规或高难均优先更谨慎的 GPT Astra）。',
+  investigation: '调研与探索：读代码、查资料、对比工具（常规走 Neon medium / Codex Sol，高难解锁前沿推理档）。',
+  research: '科研推理（旧快照别名，v14 已归入 design + hard）。',
+  frontier: '前沿疑难（旧快照别名，v14 已归入 design + hard）。',
+  '3d': '三维建模与渲染（旧快照别名，v14 已归入 design + hard + domain=3d）。',
+};
+const DIFFICULTY_META = {
+  standard: {
+    label: '常规',
+    cls: 'diff-badge diff-standard',
+    tip: '常规难度（--difficulty standard，默认）：走日常高性价比思考档（medium / high）。',
+  },
+  hard: {
+    label: '高难',
+    cls: 'diff-badge diff-hard',
+    tip: '高难难度（--difficulty hard，吸收原 frontier / research）：解锁最高思考档（xhigh / max），用于复杂架构、疑难攻关与深度审查。',
+  },
+};
+const DOMAIN_TIPS = {
+  security: '安全领域覆写（--domain security，兼容 --specialty security）：在 hard 难度下为 Antigravity Ultra 额外解锁并优先 Gemini 4 Carbon。',
+  '3d': '3D 建模/渲染领域覆写（--domain 3d，兼容 --task 3d）：在 hard 难度下限制 Neon 为 high（排除 xhigh），配 Codex Astra high/xhigh。',
 };
 const roleOrder = { rootorc: 0, suborc: 1, worker: 2 };
+const actionOrder = { investigation: 0, design: 1, review: 2, implement: 3 };
+const difficultyOrder = { standard: 0, hard: 1 };
+const domainOrder = { security: 0, '3d': 1 };
 const RULE_TITLES = {
   'R-rootorc-chain': 'Rootorc 固定接管链顺序',
   'R-plan-exclusions': '订阅档位排除规则（Pro / Ultra 限制）',
-  'R-daily-medium': '日常 Suborc 模型池（design / review / investigation）',
+  'R-daily-medium': '常规 Suborc 模型池（difficulty = standard）',
   'R-a2aops-route': 'a2aops 运维诊断专用模型',
-  'R-super-pool': '高难 Suborc 模型池（research / frontier / 3d）',
-  'R-specialty': '专长模型保留规则（+security 专用 Carbon）',
+  'R-super-pool': '高难 Suborc 模型池（difficulty = hard）',
+  'R-specialty': '领域局部覆写规则（domain overlay：security / 3d）',
   'R-agy-no-orchestrator': '禁用 Antigravity Orchestrator 包装模型',
   'R-worker-order': 'Worker 排序规则（最早 reset 优先与固定回退链）',
   'R-cursor-composer': 'Cursor Composer 模型池归属',
@@ -58,14 +77,36 @@ function tipBadge(text, label, extraClass) {
   return badge;
 }
 
+function routeDomain(route) {
+  return route?.domain || route?.specialty || null;
+}
+
+function routeDifficulty(route) {
+  if (route?.difficulty) return route.difficulty;
+  if (route?.role === 'suborc' && (route.task_kind === 'frontier' || route.task_kind === 'research' || route.task_kind === '3d')) {
+    return 'hard';
+  }
+  return 'standard';
+}
+
 function routeSortCompare(left, right) {
   const roleDiff = (roleOrder[left.role] ?? 99) - (roleOrder[right.role] ?? 99);
   if (roleDiff !== 0) return roleDiff;
-  const leftSpec = left.specialty || '';
-  const rightSpec = right.specialty || '';
-  if (Boolean(leftSpec) !== Boolean(rightSpec)) return leftSpec ? 1 : -1;
-  if (leftSpec !== rightSpec) return leftSpec.localeCompare(rightSpec);
-  return String(left.task_kind || '').localeCompare(String(right.task_kind || ''));
+  const leftDomain = routeDomain(left) || '';
+  const rightDomain = routeDomain(right) || '';
+  if (Boolean(leftDomain) !== Boolean(rightDomain)) return leftDomain ? 1 : -1;
+  if (leftDomain !== rightDomain) {
+    const domDiff = (domainOrder[leftDomain] ?? 99) - (domainOrder[rightDomain] ?? 99);
+    if (domDiff !== 0) return domDiff;
+    return leftDomain.localeCompare(rightDomain);
+  }
+  const diffCmp = (difficultyOrder[routeDifficulty(left)] ?? 99) - (difficultyOrder[routeDifficulty(right)] ?? 99);
+  if (diffCmp !== 0) return diffCmp;
+  const leftTask = String(left.task_kind || '');
+  const rightTask = String(right.task_kind || '');
+  const actDiff = (actionOrder[leftTask] ?? 99) - (actionOrder[rightTask] ?? 99);
+  if (actDiff !== 0) return actDiff;
+  return leftTask.localeCompare(rightTask);
 }
 
 function groupRoutes(routes) {
@@ -73,9 +114,12 @@ function groupRoutes(routes) {
   const groups = [];
   const indexByKey = new Map();
   for (const route of sorted) {
+    const domain = routeDomain(route) || '';
+    const diff = route.difficulty || 'standard';
     const key = JSON.stringify([
       route.role,
-      route.specialty || '',
+      diff,
+      domain,
       route.primary || null,
       (route.fallbacks || []).slice(0, 3),
       route.rules || [],
@@ -94,11 +138,27 @@ function groupRoutes(routes) {
   return groups;
 }
 
+function splitRoutes(routes) {
+  const grouped = groupRoutes(routes);
+  const base = [];
+  const domain = [];
+  for (const route of grouped) {
+    if (routeDomain(route)) {
+      domain.push(route);
+    } else {
+      base.push(route);
+    }
+  }
+  return { base, domain };
+}
+
 function routeLabel(route) {
   const tasks = Array.isArray(route.task_kinds) && route.task_kinds.length
     ? (route.task_kinds.length > 1 ? `[${route.task_kinds.join(', ')}]` : route.task_kinds[0])
     : route.task_kind;
-  return [route.role, tasks, route.specialty ? `+${route.specialty}` : null].filter(Boolean).join(' ');
+  const diff = route.difficulty === 'hard' ? '[hard]' : null;
+  const dom = routeDomain(route);
+  return [route.role, tasks, diff, dom ? `+${dom}` : null].filter(Boolean).join(' ');
 }
 
 function own(obj, key) {
@@ -165,20 +225,27 @@ function ruleButton(ruleId, inlineMeta) {
   return btn;
 }
 
-function tupleCell(route) {
+function tupleCell(route, showDomain) {
   const header = node('th', undefined, 'tuple');
   header.scope = 'row';
   const wrap = node('div', undefined, 'tuple-wrap');
   const roleLine = node('div', undefined, 'role-line');
   const roleClass = roleOrder[route.role] !== undefined ? `role-badge role-${route.role}` : 'role-badge';
   roleLine.append(node('span', route.role, roleClass));
-  if (route.specialty) {
-    const spec = node('span', `+${route.specialty}`, 'spec-badge');
-    spec.append(tipBadge(
-      `专长限定标签（+${route.specialty}）：粉色带 + 表示“专长修饰”，只有派活显式指定 --specialty ${route.specialty}（如安全审计）时才走此行路由，与常规任务区分。`,
-      `专长 ${route.specialty} 说明`,
-      'chip-tip',
-    ));
+
+  const diffKey = routeDifficulty(route);
+  const diffMeta = own(DIFFICULTY_META, diffKey) ? DIFFICULTY_META[diffKey] : DIFFICULTY_META.standard;
+  const diffTag = node('span', diffMeta.label, diffMeta.cls);
+  diffTag.append(tipBadge(diffMeta.tip, `难度 ${diffMeta.label} 说明`, 'chip-tip'));
+  roleLine.append(diffTag);
+
+  const domain = routeDomain(route);
+  if (showDomain && domain) {
+    const domTip = own(DOMAIN_TIPS, domain)
+      ? DOMAIN_TIPS[domain]
+      : `领域覆写标签（+${domain}）：仅在派活显式指定 --domain ${domain} 时走此行覆写路由。`;
+    const spec = node('span', `+${domain}`, `spec-badge domain-${domain}`);
+    spec.append(tipBadge(domTip, `领域 ${domain} 说明`, 'chip-tip'));
     roleLine.append(spec);
   }
   wrap.append(roleLine);
@@ -191,7 +258,7 @@ function tupleCell(route) {
     tasks.forEach((task) => {
       const chip = node('span', task, 'task-chip');
       if (own(TASK_TIPS, task)) {
-        chip.append(tipBadge(TASK_TIPS[task], `${task} 任务说明`, 'chip-tip'));
+        chip.append(tipBadge(TASK_TIPS[task], `${task} 动作说明`, 'chip-tip'));
       }
       chips.append(chip);
     });
@@ -263,18 +330,26 @@ function difference(change) {
   return wrapper;
 }
 
-function renderRoutes(view) {
-  const rows = groupRoutes(view.routes).map((route) => {
-    const row = node('tr', undefined, route.difference && route.difference.status !== 'unchanged' ? 'row-changed' : '');
-    const cells = [choices(route), rules(route.rules), difference(route.difference)].map((content) => {
-      const cell = node('td');
-      cell.append(content);
-      return cell;
-    });
-    row.append(tupleCell(route), ...cells);
-    return row;
+function buildRouteRow(route, showDomain) {
+  const row = node('tr', undefined, route.difference && route.difference.status !== 'unchanged' ? 'row-changed' : '');
+  const cells = [choices(route), rules(route.rules), difference(route.difference)].map((content) => {
+    const cell = node('td');
+    cell.append(content);
+    return cell;
   });
-  byId('routes').replaceChildren(...rows);
+  row.append(tupleCell(route, showDomain), ...cells);
+  return row;
+}
+
+function renderRoutes(view) {
+  const { base, domain } = splitRoutes(view.routes);
+  byId('routes').replaceChildren(...base.map((route) => buildRouteRow(route, false)));
+  const domainSection = byId('domain-routes-section');
+  const domainBody = byId('domain-routes');
+  if (domainSection && domainBody) {
+    domainSection.hidden = domain.length === 0;
+    domainBody.replaceChildren(...domain.map((route) => buildRouteRow(route, true)));
+  }
   const comparison = view.comparison;
   const baseline = view.confirmed ? `已确认基线 ${view.confirmed}` : '待首次 Human 确认';
   const compared = comparison?.baseline === 'previous' ? ` · 与上一份 ${comparison.from} 比较` : '';
@@ -305,10 +380,14 @@ function openExpectationDetail(result) {
 
   const lines = [];
   if (result.summary) lines.push(`说明：${result.summary}`);
+  const dom = result.domain || result.specialty;
+  const diffLabel = result.difficulty && own(DIFFICULTY_META, result.difficulty)
+    ? DIFFICULTY_META[result.difficulty].label : result.difficulty;
   const scopeParts = [
     result.role ? `角色 ${result.role}` : null,
-    result.task ? `任务 ${result.task}` : null,
-    result.specialty ? `专长 +${result.specialty}` : null,
+    result.task ? `动作 ${result.task}` : null,
+    diffLabel ? `难度 ${diffLabel}` : null,
+    dom ? `领域 +${dom}` : null,
     result.plan ? `订阅 ${result.plan}` : null,
   ].filter(Boolean);
   if (scopeParts.length) lines.push(`适用范围：${scopeParts.join(' · ')}`);
@@ -376,10 +455,14 @@ function renderExpectations(report) {
     }
 
     const detail = node('div', undefined, 'exp-detail');
+    const dom = result.domain || result.specialty;
+    const diffLabel = result.difficulty && own(DIFFICULTY_META, result.difficulty)
+      ? DIFFICULTY_META[result.difficulty].label : result.difficulty;
     const scope = [
       result.role,
       result.task,
-      result.specialty ? `+${result.specialty}` : null,
+      diffLabel,
+      dom ? `+${dom}` : null,
       result.plan ? `plan=${result.plan}` : null,
     ].filter(Boolean).join(' ');
     if (scope) detail.append(node('span', `范围：${scope}`));
@@ -556,7 +639,10 @@ function bindInteractions() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { groupRoutes, routeLabel, ruleInfo, reviewViewModel, renderReview, renderLifecycle };
+  module.exports = {
+    groupRoutes, splitRoutes, routeLabel, routeDifficulty, routeDomain,
+    ruleInfo, reviewViewModel, renderRoutes, renderReview, renderLifecycle,
+  };
 }
 if (typeof document !== 'undefined') {
   bindInteractions();

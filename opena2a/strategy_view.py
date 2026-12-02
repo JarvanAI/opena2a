@@ -7,7 +7,7 @@ from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
 from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
-from .router.rules import A2AOPS_RULE, RouteRulesError, load_route_rules
+from .router.rules import A2AOPS_RULE, LEGACY_TASK_ALIASES, RouteRulesError, load_route_rules
 from .store import open_db_readonly
 from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
 from .strategy_config import load_expectations, load_settings
@@ -56,6 +56,10 @@ def _enrich_expectations(report, rules):
                 item['role'] = spec.role
             if spec.task is not None:
                 item['task'] = spec.task
+            if spec.difficulty is not None:
+                item['difficulty'] = spec.difficulty
+            if spec.domain is not None:
+                item['domain'] = spec.domain
             if spec.specialty is not None:
                 item['specialty'] = spec.specialty
             if spec.plan is not None:
@@ -79,15 +83,40 @@ def _shortlist(route: dict | None) -> dict | None:
 
 
 _ROLE_ORDER = {'rootorc': 0, 'suborc': 1, 'worker': 2}
+_ACTION_ORDER = {'investigation': 0, 'design': 1, 'review': 2, 'implement': 3}
+_DIFFICULTY_ORDER = {'standard': 0, 'hard': 1}
+_DOMAIN_ORDER = {'security': 0, '3d': 1}
+
+
+def _route_domain(route: dict) -> str | None:
+    return route['domain'] if route.get('domain') is not None else route.get('specialty')
+
+
+def _route_difficulty(route: dict) -> str:
+    if route.get('difficulty'):
+        return route['difficulty']
+    if route.get('role') == 'suborc' and route.get('task_kind') in LEGACY_TASK_ALIASES:
+        return 'hard'
+    return 'standard'
 
 
 def _route_sort_key(route: dict) -> tuple:
-    specialty = route.get('specialty')
-    return (_ROLE_ORDER.get(route.get('role'), 99), specialty is not None, specialty or '', route.get('task_kind') or '')
+    domain = _route_domain(route)
+    difficulty = _route_difficulty(route)
+    task = route.get('task_kind') or ''
+    return (
+        _ROLE_ORDER.get(route.get('role'), 99),
+        domain is not None,
+        _DOMAIN_ORDER.get(domain, 99) if domain is not None else -1,
+        domain or '',
+        _DIFFICULTY_ORDER.get(difficulty, 99),
+        _ACTION_ORDER.get(task, 99),
+        task,
+    )
 
 
 def _key(route):
-    return route['role'], route['task_kind'], route['specialty']
+    return route['role'], route['task_kind'], route.get('difficulty') or 'standard', _route_domain(route)
 
 
 def _llm_review(root, previous, current, source, comparison, settings):
@@ -177,8 +206,10 @@ def strategy_view(root: Path) -> dict:
     for route in current['routes']:
         change = changes.pop(_key(route), None)
         ids = route.get('rules', sorted({reason['rule'] for reason in route['primary_reasons']}))
+        domain = _route_domain(route)
         view['routes'].append({
-            'role': route['role'], 'task_kind': route['task_kind'], 'specialty': route['specialty'],
+            'role': route['role'], 'task_kind': route['task_kind'],
+            'difficulty': _route_difficulty(route), 'domain': domain, 'specialty': domain,
             **_shortlist(route),
             'rules': [{
                 'id': rule, 'basis': metadata.get(rule, {}).get('basis'),
@@ -187,8 +218,10 @@ def strategy_view(root: Path) -> dict:
             'difference': _change(change),
         })
     for row in changes.values():
+        domain = _route_domain(row)
         view['routes'].append({
-            'role': row['role'], 'task_kind': row['task_kind'], 'specialty': row['specialty'],
+            'role': row['role'], 'task_kind': row['task_kind'],
+            'difficulty': _route_difficulty(row), 'domain': domain, 'specialty': domain,
             'primary': None, 'fallbacks': [], 'rules': [], 'difference': _change(row),
         })
     view['routes'].sort(key=_route_sort_key)

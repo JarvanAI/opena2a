@@ -13,7 +13,10 @@ import tomllib
 from .catalog.build import MappingError, default_mapping_paths, load_mapping
 from .paths import config_dir
 from .platform_compat import private_exact_mode_ok
-from .router.rules import ModelSelector, ROLES, RULES_PATH, RouteRules, RouteRulesError, _selectors
+from .router.rules import (
+    DIFFICULTIES, DOMAINS, LEGACY_TASK_ALIASES, ModelSelector, ROLES, RULES_PATH,
+    RouteRules, RouteRulesError, _selectors,
+)
 
 EXPECTATIONS_FILE = 'strategy-expectations.toml'
 RSI_FILE = 'rsi.toml'
@@ -37,6 +40,8 @@ class Expectation:
     chain_plans: tuple[str | None, ...] | None = None
     require_default: bool = False
     summary: str = ''
+    difficulty: str | None = None
+    domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +172,7 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             raise RouteRulesError(code)
         identifier, kind, role = (entry.get(key) for key in ('id', 'kind', 'role'))
         task, specialty, plan = (entry.get(key) for key in ('task', 'specialty', 'plan'))
+        difficulty, domain = entry.get('difficulty'), entry.get('domain')
         origin, summary = entry.get('origin'), entry.get('summary')
         if kind == 'dispatch_recorded':
             if (entry.keys() - {'id', 'kind', 'origin', 'summary'} or not _matches(identifier, _IDENTIFIER)
@@ -186,21 +192,59 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         if kind not in ('exclude', 'allow_only', 'prefer_when_present', 'chain'):
             raise RouteRulesError(code)
         field = 'models' if kind in ('allow_only', 'chain') else 'model'
-        allowed = {'id', 'kind', 'role', 'task', 'specialty', 'origin', 'summary', field}
+        allowed = {'id', 'kind', 'role', 'task', 'difficulty', 'domain', 'specialty', 'origin', 'summary', field}
         if kind == 'exclude':
             allowed.add('plan')
         if kind == 'chain':
             allowed.add('plans')
         if kind == 'prefer_when_present':
             allowed.add('require_default')
-        if entry.keys() - allowed or (
-            task is not None and (not isinstance(task, str) or task not in rules.tasks_for_role(role))
-        ):
+        if entry.keys() - allowed:
             raise RouteRulesError(code)
-        if specialty is not None and (specialty != 'security' or role != 'suborc'
-                                      or (task is not None and task not in rules.super_tasks)):
+        if difficulty is not None and difficulty not in DIFFICULTIES:
             raise RouteRulesError(code)
-        if kind == 'chain' and (role != 'rootorc' or task is not None):
+        allowed_domains = set(rules.domains) if rules.domains else set(DOMAINS)
+        if domain is not None and (not isinstance(domain, str) or domain not in allowed_domains or role != 'suborc'):
+            raise RouteRulesError(code)
+        if specialty is not None and (specialty != 'security' or role != 'suborc'):
+            raise RouteRulesError(code)
+        if domain is not None and specialty is not None and domain != specialty:
+            raise RouteRulesError(code)
+
+        resolved_task = task
+        resolved_difficulty = difficulty
+        resolved_domain = domain if domain is not None else specialty
+        if resolved_task is not None:
+            if not isinstance(resolved_task, str):
+                raise RouteRulesError(code)
+            valid_tasks = rules.tasks_for_role(role)
+            if resolved_task not in valid_tasks:
+                alias = LEGACY_TASK_ALIASES.get(resolved_task) if rules.orthogonal_routing else None
+                if alias is None or alias[0] not in valid_tasks:
+                    raise RouteRulesError(code)
+                alias_action, alias_difficulty, alias_domain = alias
+                resolved_task = alias_action
+                if resolved_difficulty is None:
+                    resolved_difficulty = alias_difficulty
+                if alias_domain is not None:
+                    if resolved_domain is not None and resolved_domain != alias_domain:
+                        raise RouteRulesError(code)
+                    resolved_domain = alias_domain
+            elif specialty is not None and not rules.orthogonal_routing and resolved_task not in rules.super_tasks:
+                raise RouteRulesError(code)
+
+        if rules.orthogonal_routing and role == 'suborc':
+            if resolved_difficulty is None:
+                if resolved_domain is not None:
+                    overlay = rules.domains.get(resolved_domain)
+                    if (overlay is not None and overlay.difficulties == ('hard',)) or resolved_domain == 'security':
+                        resolved_difficulty = 'hard'
+                elif resolved_task is not None:
+                    resolved_difficulty = 'standard'
+        elif specialty is not None and resolved_task is not None and resolved_task not in rules.super_tasks:
+            raise RouteRulesError(code)
+
+        if kind == 'chain' and (role != 'rootorc' or resolved_task is not None or resolved_difficulty is not None or resolved_domain is not None):
             raise RouteRulesError(code)
         if plan is not None and not _matches(plan, _IDENTIFIER):
             raise RouteRulesError(code)
@@ -230,7 +274,7 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             raise RouteRulesError(code)
         ids.add(identifier)
         expectations.append(Expectation(
-            identifier, kind, role, task, specialty, models, plan, origin, chain_plans, require_default,
-            summary=summary.strip(),
+            identifier, kind, role, resolved_task, resolved_domain, models, plan, origin, chain_plans, require_default,
+            summary=summary.strip(), difficulty=resolved_difficulty, domain=resolved_domain,
         ))
     return tuple(expectations), digest

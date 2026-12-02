@@ -59,8 +59,10 @@ def _print_diff(result: dict) -> None:
     print(f"{result['from']} → {result['to']}")
     print(f"Baseline {result['baseline']}")
     for row in result['comparisons']:
-        specialty = f" --specialty {row['specialty']}" if row['specialty'] else ''
-        print(f"{row['role']} / {row['task_kind']}{specialty} [{row['status']}]")
+        diff_tag = f" ({row['difficulty']})" if row.get('difficulty') and row['difficulty'] != 'standard' else ''
+        domain = row.get('domain') if row.get('domain') is not None else row.get('specialty')
+        domain_tag = f" --domain {domain}" if domain else ''
+        print(f"{row['role']} / {row['task_kind']}{diff_tag}{domain_tag} [{row['status']}]")
         if row['confirm_rules']:
             print("  需要 Human 核对 " + ' '.join(row['confirm_rules']))
         before = row['before'] or {'primary': None, 'fallbacks': []}
@@ -242,7 +244,9 @@ def main(argv: list[str] | None = None) -> int:
                     if row.get('kind') == 'dispatch_recorded' and row['status'] == 'fail':
                         print(f"{row['id']} {row['unrecorded']} unrecorded")
                     for route in row['routes']:
-                        scope = '/'.join(filter(None, (route['role'], route['task_kind'], route['specialty'])))
+                        domain = route.get('domain') if route.get('domain') is not None else route.get('specialty')
+                        diff_part = route.get('difficulty') if route.get('difficulty') and route['difficulty'] != 'standard' else None
+                        scope = '/'.join(filter(None, (route['role'], route['task_kind'], diff_part, domain)))
                         print(f"{row['id']} {scope}")
                 _print_expiry(data['rule_lifecycle'], warnings_only=True)
             return int(bool(report['violations']))

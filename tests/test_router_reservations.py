@@ -104,7 +104,7 @@ class ReservationTests(unittest.TestCase):
         kwargs = dict(accounts=[CODEX], catalog=Catalog(rows, [], None, {}), rules=load_route_rules(),
                       quota_rules=load_quota_rules(), now=NOW, today=date(2030, 1, 1))
         _save_run(self.conn, 'codex-auth', NOW, ParseResult(active={'codex': CODEX.id}), None)
-        request = RouteRequest('worker', 'investigation')
+        request = RouteRequest('worker', 'implement', difficulty='standard')
         plain = recommend(self.conn, request, **kwargs).primary
         self.assertIsNotNone(plain)
         acquire_reservation(self.conn, candidates=[plain], estimated_points_fn=lambda _: 5, now=NOW)

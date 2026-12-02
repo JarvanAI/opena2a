@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {groupRoutes, routeLabel, ruleInfo, reviewViewModel, renderReview, renderLifecycle} = require('../opena2a/web/strategy.js');
+const {
+  groupRoutes, splitRoutes, routeLabel, routeDifficulty, routeDomain,
+  ruleInfo, reviewViewModel, renderRoutes, renderReview, renderLifecycle,
+} = require('../opena2a/web/strategy.js');
 
 test('orders suborc specialty right after suborc and merges identical strategies', () => {
   const sameRoot = {
@@ -135,6 +138,105 @@ test('renders rule expiry warnings and advisory approval streaks', () => {
     renderLifecycle(null);
     assert.equal(section.hidden, true);
     assert.deepEqual(rows.children, []);
+  } finally {
+    delete global.document;
+  }
+});
+
+test('splits v14 3D routes into base table and domain overlay table without merging standard and hard', () => {
+  const mk = (role, task_kind, difficulty, domain, model, effort) => ({
+    role,
+    task_kind,
+    difficulty,
+    domain,
+    specialty: domain,
+    primary: {agent: 'antigravity', model, effort, account: '<g>'},
+    fallbacks: [],
+    rules: [{id: difficulty === 'hard' ? 'R-super-pool' : 'R-daily-medium', basis: 'Human 2026-12-02', confirm_with_human: true}],
+    difference: {status: 'unchanged', confirm_rules: [], before: null},
+  });
+  const routes = [
+    mk('worker', 'implement', 'standard', null, 'gpt-6.2-sol', 'high'),
+    mk('suborc', 'design', 'hard', '3d', 'gpt-6.2-astra', 'xhigh'),
+    mk('suborc', 'review', 'hard', null, 'gpt-6.2-astra', 'xhigh'),
+    mk('suborc', 'design', 'hard', null, 'gemini-4-neon', 'xhigh'),
+    mk('suborc', 'design', 'hard', 'security', 'gemini-4-carbon', 'high'),
+    mk('suborc', 'review', 'standard', null, 'gpt-6.2-astra', 'high'),
+    mk('suborc', 'design', 'standard', null, 'gemini-4-neon', 'high'),
+    mk('suborc', 'investigation', 'standard', null, 'gemini-4-neon', 'medium'),
+    mk('rootorc', 'design', 'standard', null, 'gemini-4-neon', 'high'),
+  ];
+  const {base, domain} = splitRoutes(routes);
+  assert.deepEqual(base.map(routeLabel), [
+    'rootorc design',
+    'suborc investigation',
+    'suborc design',
+    'suborc review',
+    'suborc design [hard]',
+    'suborc review [hard]',
+    'worker implement',
+  ]);
+  assert.deepEqual(domain.map(routeLabel), [
+    'suborc design [hard] +security',
+    'suborc design [hard] +3d',
+  ]);
+  assert.equal(routeDifficulty({role: 'suborc', task_kind: 'frontier'}), 'hard');
+  assert.equal(routeDomain({role: 'suborc', task_kind: 'design', specialty: 'security'}), 'security');
+});
+
+test('renderRoutes partitions base and domain tables safely without innerHTML', () => {
+  const elements = new Map();
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag,
+      textContent: '',
+      className: '',
+      children: [],
+      attrs: {},
+      hidden: false,
+      set innerHTML(value) { assert.fail('unsafe HTML assignment: ' + value); },
+      setAttribute(name, value) { this.attrs[name] = value; },
+      addEventListener() {},
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = nodes; },
+    };
+    return el;
+  };
+  global.document = {
+    createElement: makeEl,
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeEl('div'));
+      return elements.get(id);
+    },
+  };
+  try {
+    renderRoutes({
+      confirmed: 'snap.json',
+      comparison: {baseline: 'confirmed', from: 'snap.json', summary: {changed_combinations: 0}, human_review_count: 0},
+      routes: [
+        {role: 'suborc', task_kind: 'design', difficulty: 'standard', domain: null, specialty: null,
+          primary: {agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', account: '<g>'},
+          fallbacks: [], rules: [], difference: null},
+        {role: 'suborc', task_kind: 'design', difficulty: 'hard', domain: '3d', specialty: '3d',
+          primary: {agent: 'codex', model: 'gpt-6.2-astra', effort: 'xhigh', account: '<x>'},
+          fallbacks: [], rules: [], difference: null},
+      ],
+    });
+    assert.equal(elements.get('routes').children.length, 1);
+    assert.equal(elements.get('domain-routes').children.length, 1);
+    assert.equal(elements.get('domain-routes-section').hidden, false);
+
+    renderRoutes({
+      confirmed: null,
+      comparison: null,
+      routes: [
+        {role: 'rootorc', task_kind: 'design', difficulty: 'standard', domain: null, specialty: null,
+          primary: null, fallbacks: [], rules: [], difference: null},
+      ],
+    });
+    assert.equal(elements.get('routes').children.length, 1);
+    assert.equal(elements.get('domain-routes').children.length, 0);
+    assert.equal(elements.get('domain-routes-section').hidden, true);
   } finally {
     delete global.document;
   }

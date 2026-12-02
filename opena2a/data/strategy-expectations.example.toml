@@ -1,4 +1,4 @@
-# Synthetic sample. Copy to the private config directory with mode 0600.
+# Synthetic sample (Rules v14 3D orthogonal routing). Copy to the private config directory with mode 0600.
 version = 1
 
 [[expectation]]
@@ -38,27 +38,52 @@ id = "design-neon-high-astra-high"
 kind = "allow_only"
 role = "suborc"
 task = "design"
+difficulty = "standard"
 models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求设计任务使用 Neon high、Astra high 或 Ultra AGY Opus 5.5 high（三家族强模型）"
+summary = "示例要求常规设计任务使用 Neon high、Astra high 或 Ultra AGY Opus 5.5 high（三家族强模型）"
 
 [[expectation]]
 id = "review-neon-high-astra-high"
 kind = "allow_only"
 role = "suborc"
 task = "review"
+difficulty = "standard"
 models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求审查任务优先 Astra high（GPT 更谨慎），回退 Neon high 或 Ultra AGY Opus 5.5 high"
+summary = "示例要求常规审查任务优先 Astra high（GPT 更谨慎），回退 Neon high 或 Ultra AGY Opus 5.5 high"
 
 [[expectation]]
-id = "frontier-neon"
+id = "design-hard-neon"
 kind = "prefer_when_present"
 role = "suborc"
-task = "frontier"
+task = "design"
+difficulty = "hard"
 model = "antigravity/gemini-4-neon/xhigh"
 origin = "Human 2030-01-01"
-summary = "示例要求前沿任务在额度许可时首选 Neon xhigh"
+summary = "示例要求高难设计/前沿任务在 Ultra 额度许可时首选 Neon xhigh"
+
+[[expectation]]
+id = "review-hard-astra"
+kind = "prefer_when_present"
+role = "suborc"
+task = "review"
+difficulty = "hard"
+model = "codex/gpt-6.2-astra/xhigh"
+require_default = true
+origin = "Human 2030-01-01"
+summary = "示例要求高难审查任务保留 GPT 更谨慎偏好，首选 Astra xhigh"
+
+[[expectation]]
+id = "domain-3d-no-neon-xhigh"
+kind = "exclude"
+role = "suborc"
+task = "design"
+difficulty = "hard"
+domain = "3d"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "示例要求 3D 领域覆写限制 Neon 用 high，不升 xhigh"
 
 [[expectation]]
 id = "rootorc-chain-order"

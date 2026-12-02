@@ -59,13 +59,17 @@ def _public_basis(basis: str) -> str | None:
 
 
 def _route_rules(request, rules, reasons, exclusions) -> list[str]:
+    difficulty = request.difficulty or 'standard'
     governing = (
         rules.rootorc_rule if request.role == 'rootorc' else
         'R-worker-order' if request.role == 'worker' else
-        'R-super-pool' if request.task_kind in rules.super_tasks else 'R-daily-medium'
+        'R-super-pool' if rules.is_hard(request.task_kind, difficulty) else 'R-daily-medium'
     )
-    return sorted({governing, *(item.rule for item in reasons),
-                   *(item.rule for item in exclusions if item.rule == 'R-plan-exclusions')})
+    ids = {governing, *(item.rule for item in reasons),
+           *(item.rule for item in exclusions if item.rule == 'R-plan-exclusions')}
+    if request.role == 'suborc' and (request.domain or request.specialty):
+        ids.add('R-specialty')
+    return sorted(ids)
 
 
 def _backup_coverage(rules, catalog, accounts, today, ranked_routes) -> list[dict]:
@@ -108,8 +112,12 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
         failed = []
         applicable = False
         for request, ranked in ranked_routes:
-            if (request.role != entry.role or request.specialty != entry.specialty
-                    or entry.task is not None and request.task_kind != entry.task):
+            req_difficulty = request.difficulty or 'standard'
+            req_domain = request.domain if request.domain is not None else request.specialty
+            entry_domain = entry.domain if entry.domain is not None else entry.specialty
+            if (request.role != entry.role or req_domain != entry_domain
+                    or (entry.task is not None and request.task_kind != entry.task)
+                    or (entry.difficulty is not None and req_difficulty != entry.difficulty)):
                 continue
             matching = [
                 candidate for candidate in ranked
@@ -118,7 +126,9 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
             ]
             if entry.kind == 'prefer_when_present':
                 # Quota-limited alternatives can remain in the shortlist in save posture.
-                defaults = rules.preferred_combos(request.role, request.task_kind)
+                defaults = rules.preferred_combos(
+                    request.role, request.task_kind, difficulty=req_difficulty, domain=req_domain,
+                )
                 if entry.require_default and (not defaults or not entry.models[0].matches(defaults[0])):
                     ok = False
                 elif not any(candidate.posture != 'save' and not any(
@@ -144,7 +154,12 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
                                   for index, candidate in zip(order, ranked)))
             applicable = True
             if not ok:
-                failed.append({'role': request.role, 'task_kind': request.task_kind, 'specialty': request.specialty})
+                failed_route = {'role': request.role, 'task_kind': request.task_kind, 'specialty': req_domain}
+                if req_difficulty != 'standard':
+                    failed_route['difficulty'] = req_difficulty
+                if req_domain is not None:
+                    failed_route['domain'] = req_domain
+                failed.append(failed_route)
         results.append({
             'id': entry.id, 'origin': entry.origin,
             'status': 'fail' if failed else 'pass' if applicable else 'not_applicable',
@@ -156,9 +171,30 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
             'results': results}
 
 
+def _ordered_subset(preferred: tuple[str, ...], items) -> list[str]:
+    item_set = set(items)
+    ordered = [item for item in preferred if item in item_set]
+    ordered.extend(sorted(item_set - set(ordered)))
+    return ordered
+
+
 def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
-    requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
-    requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
+    if rules.orthogonal_routing:
+        root_task = 'design' if 'design' in rules.daily_tasks else min(rules.daily_tasks)
+        hard_anchor = 'design' if 'design' in rules.super_tasks else min(rules.super_tasks)
+        requests = [RouteRequest('rootorc', root_task, difficulty='standard')]
+        for task in _ordered_subset(('implement',), rules.worker_tasks or ('implement',)):
+            requests.append(RouteRequest('worker', task, difficulty='standard'))
+        for task in _ordered_subset(('investigation', 'design', 'review'), rules.daily_tasks):
+            requests.append(RouteRequest('suborc', task, difficulty='standard'))
+        hard_tasks = [task for task in _ordered_subset(('design', 'review'), rules.super_tasks) if task != 'investigation']
+        for task in hard_tasks:
+            requests.append(RouteRequest('suborc', task, difficulty='hard'))
+        for domain in _ordered_subset(('security', '3d'), rules.domains):
+            requests.append(RouteRequest('suborc', hard_anchor, specialty=domain, difficulty='hard', domain=domain))
+    else:
+        requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
+        requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))
     for request in requests:
         yield request, recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
                                  catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False)
@@ -230,8 +266,10 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
             ranked = [item for item in (choice.primary, *choice.fallbacks) if item is not None]
             ranked_routes.append((request, ranked))
             shortlist_reasons = [reason for candidate in ranked[:4] for reason in candidate.reasons]
+            domain = request.domain if request.domain is not None else request.specialty
             routes.append({
-                'role': request.role, 'task_kind': request.task_kind, 'specialty': request.specialty,
+                'role': request.role, 'task_kind': request.task_kind,
+                'difficulty': request.difficulty or 'standard', 'domain': domain, 'specialty': domain,
                 'primary': _choice(choice.primary),
                 'fallbacks': [_choice(candidate) for candidate in choice.fallbacks],
                 'primary_reasons': [reason.to_payload() for reason in choice.primary.reasons] if choice.primary else [],
@@ -303,13 +341,19 @@ def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
     return start, end, source
 
 
+def _route_key(row: dict) -> tuple[str, str, str, str]:
+    difficulty = row.get('difficulty') or 'standard'
+    domain = row.get('domain') if row.get('domain') is not None else row.get('specialty')
+    return row['role'], row['task_kind'], difficulty, domain or ''
+
+
 def _parse_snapshot(content: bytes) -> dict:
     try:
         data = json.loads(content)
         if data['version'] not in (1, _SNAPSHOT_VERSION):
             raise ValueError
         rows = data['routes']
-        by_request = {(row['role'], row['task_kind'], row['specialty'] or ''): row for row in rows}
+        by_request = {_route_key(row): row for row in rows}
         if len(rows) != len(by_request):
             raise ValueError
         return data
@@ -438,7 +482,7 @@ def _delta(before: dict, after: dict, key: str) -> dict:
 
 
 def _keyed_routes(data: dict) -> dict:
-    return {(row['role'], row['task_kind'], row['specialty'] or ''): row for row in data['routes']}
+    return {_route_key(row): row for row in data['routes']}
 
 
 def _rule_ids(row: dict | None) -> set[str]:
@@ -460,8 +504,8 @@ def compare_snapshots(old_snapshot: dict, new_snapshot: dict, source: str) -> di
                          if meta.get('confirm_with_human') is True)
     summary = dict.fromkeys(('added', 'removed', 'changed', 'unchanged'), 0)
     comparisons = []
-    for role, task, specialty in sorted(old.keys() | new.keys()):
-        key = (role, task, specialty)
+    for role, task, difficulty, domain in sorted(old.keys() | new.keys()):
+        key = (role, task, difficulty, domain)
         left, right = old.get(key), new.get(key)
         old_choices, new_choices = _shortlist(left), _shortlist(right)
         reasons = _delta(left or {}, right or {}, 'primary_reasons')
@@ -481,7 +525,8 @@ def compare_snapshots(old_snapshot: dict, new_snapshot: dict, source: str) -> di
             if item['rule'] == 'R-plan-exclusions' and item['rule'] in protected
         )
         comparisons.append({
-            'role': role, 'task_kind': task, 'specialty': specialty or None, 'status': status,
+            'role': role, 'task_kind': task, 'difficulty': difficulty,
+            'domain': domain or None, 'specialty': domain or None, 'status': status,
             'before': old_choices, 'after': new_choices, 'primary_reasons': reasons, 'exclusions': exclusions,
             'confirm_rules': sorted(confirm_rules),
         })

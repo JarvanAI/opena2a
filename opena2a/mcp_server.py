@@ -20,26 +20,29 @@ class _InvalidParams(ValueError):
     pass
 
 
-def _recommend(role, task, specialty=None, include_reservations=False):
+def _recommend(role, task, specialty=None, difficulty=None, domain=None, include_reservations=False):
     from .cli_recommend import _clock, build_routing_catalog
     from .quota.accounts import load_accounts
     from .quota.forecast import load_quota_rules
-    from .router.launch import valid_model_id
     from .router.recommend import RouteRequest, recommend
-    from .router.rules import load_route_rules
+    from .router.rules import RouteRulesError, load_route_rules
     from .store import open_db_readonly
 
     rules = load_route_rules()
-    if task not in rules.tasks_for_role(role) or (specialty is not None and not valid_model_id(specialty)):
-        raise _InvalidParams
+    try:
+        rules.normalize_request(role, task, specialty=specialty, difficulty=difficulty, domain=domain)
+    except RouteRulesError:
+        raise _InvalidParams from None
     now, today = _clock()
     accounts, quota_rules = load_accounts(), load_quota_rules()
     with closing(open_db_readonly()) as conn, conn:
         conn.execute('BEGIN')
         catalog = build_routing_catalog(conn, today)
-        return recommend(conn, RouteRequest(role, task, specialty), rules=rules, accounts=accounts,
-                         quota_rules=quota_rules, catalog=catalog, now=now, today=today,
-                         include_reservations=include_reservations).to_payload()
+        return recommend(
+            conn, RouteRequest(role, task, specialty, difficulty=difficulty, domain=domain),
+            rules=rules, accounts=accounts, quota_rules=quota_rules, catalog=catalog,
+            now=now, today=today, include_reservations=include_reservations,
+        ).to_payload()
 
 
 def _registry():
@@ -241,7 +244,10 @@ _SEARCH_LIMIT = 100
 _TOOLS = {
     'opena2a_recommend': (_recommend, 'Rank routes using cached quota.',
                           {'role': {**_TEXT, 'enum': ['rootorc', 'suborc', 'worker']},
-                           'task': _TEXT, 'specialty': _TEXT,
+                           'task': _TEXT,
+                           'difficulty': {**_TEXT, 'enum': ['standard', 'hard']},
+                           'domain': {**_TEXT, 'enum': ['security', '3d']},
+                           'specialty': _TEXT,
                            'include_reservations': {'type': 'boolean', 'default': False}}, ('role', 'task')),
     'opena2a_registry_list': (_registry_list, 'List agents in the configured registry scope.',
                               {'role': _TEXT, 'brand': _TEXT, 'project': _TEXT,

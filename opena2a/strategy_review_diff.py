@@ -111,11 +111,14 @@ def _groups(rows):
         right = _shortlist(row['after'], aliases)
         reasons, lost_reasons = _facts(row['primary_reasons'], aliases)
         exclusions, lost_exclusions = _facts(row['exclusions'], aliases)
+        domain = row.get('domain') if row.get('domain') is not None else row.get('specialty')
         group = {
-            'role': _token(row['role']), 'specialty': _token(row['specialty']) if row['specialty'] else None,
+            'role': _token(row['role']), 'specialty': _token(domain) if domain else None,
             'status': row['status'], 'confirm_rules': [_token(rule, _RULE) for rule in row['confirm_rules']],
             'before': left, 'after': right, 'reasons': reasons, 'exclusions': exclusions,
         }
+        if row.get('difficulty') and row['difficulty'] != 'standard':
+            group['difficulty'] = _token(row['difficulty'])
         # The underlying deltas also participate in grouping when their visible parts were capped.
         signature = compact_json({'group': group, 'reasons': row['primary_reasons'], 'exclusions': row['exclusions']})
         if signature in groups:
@@ -135,8 +138,15 @@ def _failed(report):
         if item['status'] != 'fail':
             continue
         identifier = _token(item['id'])
-        routes = ['/'.join(_token(route[key]) for key in ('role', 'task_kind', 'specialty') if route.get(key))
-                  for route in item['routes']]
+        routes = []
+        for route in item['routes']:
+            parts = [route['role'], route['task_kind']]
+            if route.get('difficulty') and route['difficulty'] != 'standard':
+                parts.append(route['difficulty'])
+            domain = route.get('domain') if route.get('domain') is not None else route.get('specialty')
+            if domain:
+                parts.append(domain)
+            routes.append('/'.join(_token(part) for part in parts if part))
         origin = item.get('origin')
         failures[identifier] = {'id': identifier, 'routes': sorted(routes)}
         if isinstance(origin, str) and re.fullmatch(r'Human [0-9]{4}-[0-9]{2}-[0-9]{2}', origin):
