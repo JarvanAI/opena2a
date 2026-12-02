@@ -7,9 +7,11 @@ from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
 from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
-from .router.rules import A2AOPS_RULE, LEGACY_TASK_ALIASES, RouteRulesError, load_route_rules
+from .router.rules import A2AOPS_RULE, RouteRulesError, load_route_rules
 from .store import open_db_readonly
-from .strategy import compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, select_snapshots
+from .strategy import (
+    compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, route_difficulty, select_snapshots,
+)
 from .strategy_config import load_expectations, load_settings
 from .strategy_lifecycle import refresh_rule_lifecycle
 from .strategy_review import review_status
@@ -92,17 +94,9 @@ def _route_domain(route: dict) -> str | None:
     return route['domain'] if route.get('domain') is not None else route.get('specialty')
 
 
-def _route_difficulty(route: dict) -> str:
-    if route.get('difficulty'):
-        return route['difficulty']
-    if route.get('role') == 'suborc' and route.get('task_kind') in LEGACY_TASK_ALIASES:
-        return 'hard'
-    return 'standard'
-
-
 def _route_sort_key(route: dict) -> tuple:
     domain = _route_domain(route)
-    difficulty = _route_difficulty(route)
+    difficulty = route_difficulty(route)
     task = route.get('task_kind') or ''
     return (
         _ROLE_ORDER.get(route.get('role'), 99),
@@ -116,7 +110,7 @@ def _route_sort_key(route: dict) -> tuple:
 
 
 def _key(route):
-    return route['role'], route['task_kind'], route.get('difficulty') or 'standard', _route_domain(route)
+    return route['role'], route['task_kind'], route_difficulty(route), _route_domain(route)
 
 
 def _llm_review(root, previous, current, source, comparison, settings):
@@ -137,7 +131,7 @@ def _llm_review(root, previous, current, source, comparison, settings):
 
 def strategy_view(root: Path) -> dict:
     view = {
-        'snapshot': None, 'confirmed': None, 'captured_at': None, 'comparison': None,
+        'snapshot': None, 'confirmed': None, 'captured_at': None, 'rules_version': None, 'comparison': None,
         'routes': [], 'rule_catalog': {}, 'expectations': None, 'backup_coverage': [], 'quota_context': None,
         'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
@@ -181,6 +175,7 @@ def strategy_view(root: Path) -> dict:
             'expires': info.get('expires') or (shipped.expires if shipped else None),
         }
     view.update(snapshot=latest.name, captured_at=current['captured_at'],
+                rules_version=current.get('rules_version'),
                 confirmed=baseline.name if baseline else None,
                 expectations=_enrich_expectations(current.get('expectations'), shipped_rules),
                 backup_coverage=current.get('backup_coverage', []), quota_context=current.get('quota_context'))
@@ -209,7 +204,7 @@ def strategy_view(root: Path) -> dict:
         domain = _route_domain(route)
         view['routes'].append({
             'role': route['role'], 'task_kind': route['task_kind'],
-            'difficulty': _route_difficulty(route), 'domain': domain, 'specialty': domain,
+            'difficulty': route_difficulty(route), 'domain': domain, 'specialty': domain,
             **_shortlist(route),
             'rules': [{
                 'id': rule, 'basis': metadata.get(rule, {}).get('basis'),
@@ -221,7 +216,7 @@ def strategy_view(root: Path) -> dict:
         domain = _route_domain(row)
         view['routes'].append({
             'role': row['role'], 'task_kind': row['task_kind'],
-            'difficulty': _route_difficulty(row), 'domain': domain, 'specialty': domain,
+            'difficulty': route_difficulty(row), 'domain': domain, 'specialty': domain,
             'primary': None, 'fallbacks': [], 'rules': [], 'difference': _change(row),
         })
     view['routes'].sort(key=_route_sort_key)

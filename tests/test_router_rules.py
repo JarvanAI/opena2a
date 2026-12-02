@@ -210,6 +210,8 @@ text = "unnumbered record"
         for before, after, code in (
             ('[domains.3d]', '[domains.3d]\nunknown = true', 'field'),
             ('difficulties = ["hard"]', 'difficulties = ["extreme"]', 'field'),
+            ('difficulties = ["hard"]', 'difficulties = ["standard"]', 'field'),
+            ('difficulties = ["hard"]', 'difficulties = ["standard", "hard"]', 'field'),
             ('models = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
              'models = ["codex/gpt-6.2-sol/high"]', 'combination'),
             ('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
@@ -229,6 +231,8 @@ text = "unnumbered record"
         self.assertEqual(rules.normalize_request('suborc', 'frontier'), ('suborc', 'design', 'hard', None, None))
         self.assertEqual(rules.normalize_request('suborc', 'research'), ('suborc', 'design', 'hard', None, None))
         self.assertEqual(rules.normalize_request('suborc', '3d'), ('suborc', 'design', 'hard', '3d', '3d'))
+        self.assertEqual(rules.normalize_request('suborc', '3d', specialty='security'),
+                         ('suborc', 'design', 'hard', 'security', 'security'))
         self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security'),
                          ('suborc', 'design', 'hard', 'security', 'security'))
         self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security', difficulty='standard'),
@@ -243,8 +247,24 @@ text = "unnumbered record"
             with self.subTest(kwargs=kwargs), self.assertRaises(routing.RouteRulesError) as caught:
                 rules.normalize_request('suborc', 'design', **kwargs)
             self.assertEqual(caught.exception.code, 'route_input')
+        for alias in ('frontier', 'research', '3d'):
+            with self.subTest(alias=alias), self.assertRaises(routing.RouteRulesError) as caught:
+                rules.normalize_request('suborc', alias, difficulty='standard')
+            self.assertEqual(caught.exception.code, 'route_input')
         with self.assertRaises(routing.RouteRulesError) as caught:
             rules.normalize_request('suborc', '3d', domain='security')
+        self.assertEqual(caught.exception.code, 'route_input')
+
+    def test_normalize_request_validates_action_per_difficulty(self):
+        contents = self.rules_without_task_models_or_defaults().replace(
+            '[super]\ntasks = ["design", "review", "investigation"]',
+            '[super]\ntasks = ["design", "investigation"]',
+        )
+        rules = routing.load_route_rules(self.write('no-hard-review.toml', contents))
+        self.assertEqual(rules.normalize_request('suborc', 'review', difficulty='standard'),
+                         ('suborc', 'review', 'standard', None, None))
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            rules.normalize_request('suborc', 'review', difficulty='hard')
         self.assertEqual(caught.exception.code, 'route_input')
 
     def test_plan_task_exclusions_reject_unknown_tasks_and_other_agents(self):

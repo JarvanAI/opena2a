@@ -205,6 +205,11 @@ class CliRecommendTests(unittest.TestCase):
             self.invoke('recommend', '--role', 'suborc', '--task', 'design', '--domain', 'security', '--specialty', '3d'),
             (2, '', 'invalid_arguments\n'),
         )
+        for alias in ('frontier', 'research', '3d'):
+            self.assertEqual(
+                self.invoke('recommend', '--role', 'suborc', '--task', alias, '--difficulty', 'standard'),
+                (2, '', 'route_input\n'),
+            )
 
     def test_recommend_and_report_roundtrip_without_external_calls(self):
         self.prepare()

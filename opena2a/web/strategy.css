@@ -183,6 +183,12 @@ thead th .tip::after {
   bottom: auto;
   top: calc(100% + 8px);
 }
+thead th:first-child .tip::after,
+tbody th .tip::after {
+  left: 0;
+  right: auto;
+  transform: none;
+}
 thead th:last-child .tip::after {
   left: auto;
   right: 0;

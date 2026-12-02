@@ -264,6 +264,16 @@ origin = "Human 2030-01-01"
 summary = "Legacy 3d expectation"
 
 [[expectation]]
+id = "legacy-3d-security"
+kind = "prefer_when_present"
+role = "suborc"
+task = "3d"
+specialty = "security"
+model = "antigravity/gemini-4-carbon/high"
+origin = "Human 2030-01-01"
+summary = "Legacy 3d + security dual-field expectation"
+
+[[expectation]]
 id = "legacy-security"
 kind = "prefer_when_present"
 role = "suborc"
@@ -281,7 +291,28 @@ summary = "Legacy security specialty expectation"
         self.assertEqual((by_id['legacy-research'].task, by_id['legacy-research'].difficulty), ('design', 'hard'))
         self.assertEqual((by_id['legacy-3d'].task, by_id['legacy-3d'].difficulty, by_id['legacy-3d'].domain),
                          ('design', 'hard', '3d'))
+        self.assertEqual(
+            (by_id['legacy-3d-security'].task, by_id['legacy-3d-security'].difficulty, by_id['legacy-3d-security'].domain),
+            ('design', 'hard', 'security'),
+        )
         self.assertEqual((by_id['legacy-security'].difficulty, by_id['legacy-security'].domain), ('hard', 'security'))
+
+        for bad_snippet in (
+            'task = "frontier"\ndifficulty = "standard"\n',
+            'task = "3d"\ndifficulty = "standard"\n',
+            'task = "3d"\ndomain = "security"\n',
+            'task = "design"\ndomain = "3d"\nspecialty = "security"\n',
+        ):
+            bad_exp = self.root.parent / 'bad-expectations.toml'
+            bad_exp.write_text(
+                'version = 1\n[[expectation]]\nid = "bad"\nkind = "exclude"\nrole = "suborc"\n'
+                + bad_snippet
+                + 'model = "antigravity/gemini-4-neon/xhigh"\norigin = "Human 2030-01-01"\nsummary = "Bad"\n',
+                encoding='utf-8',
+            )
+            bad_exp.chmod(0o600)
+            with self.subTest(bad_snippet=bad_snippet), self.assertRaisesRegex(Exception, 'strategy_expectations_invalid'):
+                load_expectations(rules, bad_exp)
 
         current = audit(expectations_path=legacy_exp, at='2030-01-01T12:00:00Z')
         self.assertEqual(current['expectations']['violations'], 0)
@@ -292,14 +323,90 @@ summary = "Legacy security specialty expectation"
         rootorc_row = by_route[('rootorc', 'design', 'standard', None)]
         self.assertEqual(rootorc_row['status'], 'changed')
         self.assertEqual(rootorc_row['before'], rootorc_row['after'])
-        self.assertEqual(by_route[('suborc', 'frontier', 'standard', None)]['status'], 'removed')
+        self.assertEqual(by_route[('suborc', 'frontier', 'hard', None)]['status'], 'removed')
+        self.assertEqual(by_route[('suborc', 'research', 'hard', None)]['status'], 'removed')
+        self.assertEqual(by_route[('suborc', '3d', 'hard', None)]['status'], 'removed')
+        self.assertEqual(by_route[('suborc', 'frontier', 'hard', 'security')]['status'], 'removed')
         self.assertEqual(by_route[('suborc', 'design', 'hard', None)]['status'], 'added')
         self.assertEqual(by_route[('suborc', 'design', 'hard', '3d')]['status'], 'added')
         diff = build_diff(legacy_snapshot, current, 'previous')
         self.assertTrue(diff.has_substantive_changes)
         view = strategy_view(self.folder)
         self.assertEqual(view['snapshot'], new_name)
+        self.assertEqual(view['rules_version'], 14)
         self.assertEqual(view['comparison']['from'], old_name)
+        view_by_key = {(row['role'], row['task_kind'], row['difficulty'], row['domain']): row for row in view['routes']}
+        self.assertEqual(view_by_key[('suborc', 'frontier', 'hard', None)]['difference']['status'], 'removed')
+
+    def test_expectations_cover_routable_combinations_outside_compact_snapshot_matrix(self):
+        now = '2030-01-01T12:00:00Z'
+        (self.config / 'accounts.toml').write_text(
+            '[[account]]\nid = "<codex-fix>"\nagent = "codex"\nplan = "prolite"\n'
+            '[[account]]\nid = "<agy-ultra>"\nagent = "antigravity"\nplan = "ultra"\n',
+            encoding='utf-8',
+        )
+        (self.config / 'labels.toml').write_text(
+            'schema_version = 1\n[[specialties]]\nagent = "antigravity"\nmodel = "gemini-4-carbon"\ntags = ["security"]\n',
+            encoding='utf-8',
+        )
+        cache = self.root.parent / 'codex-models.json'
+        cache.write_text(json.dumps({'models': [
+            {'slug': 'gpt-6.2-sol', 'visibility': 'list', 'supported_reasoning_levels': ['high']},
+        ]}), encoding='utf-8')
+        with closing(open_db()) as conn:
+            collect(conn, agents=['codex'], codex_cache_path=cache, now=now)
+            collect(conn, agents=['antigravity'], now=now,
+                    runner=lambda _: 'gemini-4-neon-high\tNeon\ngemini-4-carbon-high\tCarbon')
+            save_aa_snapshot(conn, 5, [
+                {'slug': 'gpt-6-2-sol-high', 'name': 'gpt-6.2-sol',
+                 'evaluations': {'artificial_analysis_intelligence_index': 50}},
+                {'slug': 'gemini-4-neon-high', 'name': 'gemini-4-neon',
+                 'evaluations': {'artificial_analysis_intelligence_index': 59}},
+                {'slug': 'gemini-4-carbon', 'name': 'gemini-4-carbon',
+                 'evaluations': {'artificial_analysis_intelligence_index': 62}},
+            ], now)
+            _save_run(conn, 'codex-auth', now, ParseResult(active={'codex': '<codex-fix>'}), None)
+            _save_run(conn, 'agy-auth', now, ParseResult(active={'antigravity': '<agy-ultra>'}), None)
+        exp_path = self.root.parent / 'extra-expectations.toml'
+        exp_path.write_text("""version = 1
+[[expectation]]
+id = "worker-review-no-sol"
+kind = "exclude"
+role = "worker"
+task = "review"
+model = "codex/gpt-6.2-sol/high"
+origin = "Human 2030-01-01"
+summary = "Worker review expectation outside 9-row matrix"
+
+[[expectation]]
+id = "suborc-inv-hard-no-neon"
+kind = "exclude"
+role = "suborc"
+task = "investigation"
+difficulty = "hard"
+model = "antigravity/gemini-4-neon/high"
+origin = "Human 2030-01-01"
+summary = "Hard investigation expectation outside 9-row matrix"
+
+[[expectation]]
+id = "suborc-review-hard-sec-no-carbon"
+kind = "exclude"
+role = "suborc"
+task = "review"
+difficulty = "hard"
+domain = "security"
+model = "antigravity/gemini-4-carbon/high"
+origin = "Human 2030-01-01"
+summary = "Hard review security expectation outside 9-row matrix"
+""", encoding='utf-8')
+        exp_path.chmod(0o600)
+        report = audit(expectations_path=exp_path, at=now)
+        self.assertEqual(len(report['routes']), 9)
+        self.assertEqual(report['expectations']['violations'], 3)
+        by_id = {row['id']: row for row in report['expectations']['results']}
+        for exp_id in ('worker-review-no-sol', 'suborc-inv-hard-no-neon', 'suborc-review-hard-sec-no-carbon'):
+            self.assertEqual(by_id[exp_id]['status'], 'fail')
+            self.assertTrue(by_id[exp_id]['routes'])
 
     def test_audit_summary_is_visible_without_a_strategy_snapshot(self):
         from opena2a.router.dispatch_audit import save_audit

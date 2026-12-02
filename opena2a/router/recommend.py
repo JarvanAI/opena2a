@@ -212,7 +212,7 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     specialty_matched = is_specialty_model and bool(effective_specialty and effective_specialty in row['specialty'])
     if is_specialty_model and not specialty_matched:
         return 'R-specialty', 'specialty_required', 0, False
-    if task_models and not _matches(task_models, combo) and not specialty_matched:
+    if task_models and not _matches(task_models, combo):
         if super_task:
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         same_model = any(selector[:2] == combo[:2] for selector in task_models)

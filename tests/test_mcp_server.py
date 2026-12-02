@@ -281,6 +281,7 @@ class ToolTests(unittest.TestCase):
             ({'role': 'suborc', 'task': 'design', 'difficulty': 'hard', 'domain': '3d'}, ('design', 'hard', '3d')),
             ({'role': 'suborc', 'task': 'frontier', 'specialty': 'security'}, ('design', 'hard', 'security')),
             ({'role': 'suborc', 'task': '3d'}, ('design', 'hard', '3d')),
+            ({'role': 'suborc', 'task': '3d', 'specialty': 'security'}, ('design', 'hard', 'security')),
         ):
             with self.subTest(args=args):
                 payload = self.tool('recommend', **args)
@@ -289,6 +290,10 @@ class ToolTests(unittest.TestCase):
             {'role': 'suborc', 'task': 'design', 'difficulty': 'extreme'},
             {'role': 'suborc', 'task': 'design', 'domain': 'unknown'},
             {'role': 'suborc', 'task': 'design', 'domain': 'security', 'specialty': '3d'},
+            {'role': 'suborc', 'task': 'frontier', 'difficulty': 'standard'},
+            {'role': 'suborc', 'task': 'research', 'difficulty': 'standard'},
+            {'role': 'suborc', 'task': '3d', 'difficulty': 'standard'},
+            {'role': 'suborc', 'task': '3d', 'domain': 'security'},
         ):
             with self.subTest(bad_args=bad_args):
                 reply = self.tool_reply('recommend', **bad_args)

@@ -417,6 +417,29 @@ review = ["codex/gpt-6.2-astra/xhigh"]
             row['model'] for row in [standard_explicit['primary'], *standard_explicit['fallbacks']]
         })
 
+    def test_security_carbon_does_not_bypass_effort_whitelist(self):
+        self.active('codex-auth', CODEX)
+        self.active('agy-auth', AGY)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-carbon', 'medium', 'frontier', pool='gemini', specialty=('security',)),
+        ]
+        for kwargs in (
+            {'task': 'design', 'difficulty': 'hard', 'domain': 'security'},
+            {'task': '3d', 'specialty': 'security'},
+        ):
+            with self.subTest(**kwargs):
+                route = self.route(models, [ULTRA, CODEX], **kwargs)
+                self.assertEqual((route['task_kind'], route['difficulty'], route['domain']),
+                                 ('design', 'hard', 'security'))
+                self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+                self.assertNotIn(('gemini-4-carbon', 'medium'), {
+                    (row['model'], row['effort']) for row in [route['primary'], *route['fallbacks']]
+                })
+                self.assertIn(('gemini-4-carbon', 'medium', 'R-super-pool', 'super_pool_ineligible'), {
+                    (row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']
+                })
+
     def test_frontier_shortlists_all_astra_efforts_with_and_without_security(self):
         self.active('codex-auth', CODEX)
         self.active('agy-auth', AGY)

@@ -18,7 +18,7 @@ from .quota.snapshot import read_snapshot as read_quota_snapshot
 from .router.capacity import UNCERTAIN_FLAGS
 from .router.dispatch_audit import latest_audit
 from .router.recommend import Candidate, RouteRequest, recommend
-from .router.rules import ROLES, RULES_PATH, RouteRulesError, load_route_rules
+from .router.rules import LEGACY_TASK_ALIASES, ROLES, RULES_PATH, RouteRulesError, load_route_rules
 from .store import open_db, open_db_readonly
 from .strategy_config import load_expectations, load_settings
 from .strategy_lifecycle import rule_lifecycle
@@ -178,6 +178,61 @@ def _ordered_subset(preferred: tuple[str, ...], items) -> list[str]:
     return ordered
 
 
+def _request_key(request: RouteRequest) -> tuple[str, str, str, str]:
+    domain = request.domain if request.domain is not None else request.specialty
+    return request.role, request.task_kind, request.difficulty or 'standard', domain or ''
+
+
+def _expectation_requests(expectations, rules, seen_keys: set[tuple[str, str, str, str]]) -> list[RouteRequest]:
+    """Return any additional valid routable requests needed so no configured expectation is skipped."""
+    extra = []
+    seen = set(seen_keys)
+    for entry in expectations:
+        if entry.kind == 'dispatch_recorded' or entry.role is None:
+            continue
+        domain = entry.domain if entry.domain is not None else entry.specialty
+        if entry.role == 'suborc':
+            difficulties = (
+                (entry.difficulty,) if entry.difficulty is not None
+                else (('standard', 'hard') if rules.orthogonal_routing else ('standard',))
+            )
+            for difficulty in difficulties:
+                if entry.task is not None:
+                    tasks = (entry.task,)
+                elif rules.orthogonal_routing:
+                    tasks = sorted(rules.super_tasks if difficulty == 'hard' else rules.daily_tasks)
+                else:
+                    tasks = sorted(rules.super_tasks if domain is not None else rules.tasks_for_role('suborc'))
+                for task in tasks:
+                    try:
+                        role, action, norm_diff, norm_domain, norm_spec = rules.normalize_request(
+                            'suborc', task, specialty=domain, difficulty=difficulty, domain=domain,
+                        )
+                    except RouteRulesError:
+                        continue
+                    request = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
+                    key = _request_key(request)
+                    if key not in seen:
+                        seen.add(key)
+                        extra.append(request)
+        else:
+            difficulty = entry.difficulty or 'standard'
+            tasks = (entry.task,) if entry.task is not None else sorted(rules.tasks_for_role(entry.role))
+            for task in tasks:
+                try:
+                    role, action, norm_diff, norm_domain, norm_spec = rules.normalize_request(
+                        entry.role, task, specialty=domain, difficulty=difficulty, domain=domain,
+                    )
+                except RouteRulesError:
+                    continue
+                request = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
+                key = _request_key(request)
+                if key not in seen:
+                    seen.add(key)
+                    extra.append(request)
+    return extra
+
+
 def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
     if rules.orthogonal_routing:
         root_task = 'design' if 'design' in rules.daily_tasks else min(rules.daily_tasks)
@@ -276,6 +331,15 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
                 'excluded': [exclusion.to_payload() for exclusion in choice.excluded],
                 'rules': _route_rules(request, rules, shortlist_reasons, choice.excluded),
             })
+        expectation_routes = list(ranked_routes)
+        seen_keys = {_request_key(request) for request, _ in ranked_routes}
+        for extra_request in _expectation_requests(expectations, rules, seen_keys):
+            extra_choice = recommend(
+                conn, extra_request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False,
+            )
+            extra_ranked = [item for item in (extra_choice.primary, *extra_choice.fallbacks) if item is not None]
+            expectation_routes.append((extra_request, extra_ranked))
         quota_context = _quota_context(conn, accounts, quota_rules, format_utc(now))
 
     return {
@@ -283,7 +347,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
         'rules_digest': rules_digest, 'expectations_digest': expectations_digest,
         'a2aops_model': '/'.join(rules.a2aops_model[:2]) if rules.a2aops_model is not None else None,
         'preview': preview,
-        'expectations': _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, effective=not preview),
+        'expectations': _expectation_report(expectations, expectation_routes, rules, accounts, dispatch, effective=not preview),
         'rule_metadata': {
             key: {'basis': _public_basis(meta.basis), 'confirm_with_human': meta.confirm_with_human}
             for key, meta in rules.metadata.items()
@@ -341,10 +405,17 @@ def select_snapshots(root: Path, before: Path | None, after: Path | None, *,
     return start, end, source
 
 
+def route_difficulty(row: dict) -> str:
+    if row.get('difficulty'):
+        return row['difficulty']
+    if row.get('role') == 'suborc' and row.get('task_kind') in LEGACY_TASK_ALIASES:
+        return 'hard'
+    return 'standard'
+
+
 def _route_key(row: dict) -> tuple[str, str, str, str]:
-    difficulty = row.get('difficulty') or 'standard'
     domain = row.get('domain') if row.get('domain') is not None else row.get('specialty')
-    return row['role'], row['task_kind'], difficulty, domain or ''
+    return row['role'], row['task_kind'], route_difficulty(row), domain or ''
 
 
 def _parse_snapshot(content: bytes) -> dict:

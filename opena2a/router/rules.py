@@ -194,15 +194,21 @@ class RouteRules:
             if alias is None or alias[0] not in valid_tasks:
                 raise RouteRulesError('route_input')
             alias_action, alias_difficulty, alias_domain = alias
+            if resolved_difficulty is not None and resolved_difficulty != alias_difficulty:
+                raise RouteRulesError('route_input')
             action = alias_action
-            if resolved_difficulty is None:
-                resolved_difficulty = alias_difficulty
+            resolved_difficulty = alias_difficulty
             if alias_domain is not None:
-                if resolved_domain is not None and resolved_domain != alias_domain:
+                if domain is not None and domain != alias_domain:
                     raise RouteRulesError('route_input')
-                resolved_domain = alias_domain
-                if effective_specialty is None:
-                    effective_specialty = alias_domain
+                if specialty in allowed_domains and specialty != alias_domain:
+                    # Legacy v13 dual-field (task='3d' + specialty='security'): unify onto security overlay.
+                    resolved_domain = specialty
+                    effective_specialty = specialty
+                else:
+                    resolved_domain = alias_domain
+                    if effective_specialty is None:
+                        effective_specialty = alias_domain
 
         if resolved_domain is None and specialty in allowed_domains:
             resolved_domain = specialty
@@ -220,6 +226,11 @@ class RouteRules:
                     resolved_difficulty = 'standard'
             else:
                 resolved_difficulty = 'standard'
+
+        if self.orthogonal_routing and role == 'suborc':
+            allowed_for_difficulty = self.super_tasks if resolved_difficulty == 'hard' else self.daily_tasks
+            if action not in allowed_for_difficulty:
+                raise RouteRulesError('route_input')
 
         return role, action, resolved_difficulty, resolved_domain, effective_specialty
 
@@ -420,7 +431,7 @@ def _domains(
         if not isinstance(name, str) or not _TASK_KIND.fullmatch(name):
             raise RouteRulesError('field')
         fields = _section(value, name, 'difficulties', 'models defaults description')
-        difficulties = _enum(fields['difficulties'], DIFFICULTIES)
+        difficulties = _enum(fields['difficulties'], ('hard',))
         models = ()
         if 'models' in fields:
             models = _selectors(fields['models'], combos, nonempty=True)

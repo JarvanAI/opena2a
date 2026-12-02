@@ -14,7 +14,7 @@ from .catalog.build import MappingError, default_mapping_paths, load_mapping
 from .paths import config_dir
 from .platform_compat import private_exact_mode_ok
 from .router.rules import (
-    DIFFICULTIES, DOMAINS, LEGACY_TASK_ALIASES, ModelSelector, ROLES, RULES_PATH,
+    DIFFICULTIES, DOMAINS, ModelSelector, ROLES, RULES_PATH,
     RouteRules, RouteRulesError, _selectors,
 )
 
@@ -211,38 +211,27 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         if domain is not None and specialty is not None and domain != specialty:
             raise RouteRulesError(code)
 
-        resolved_task = task
-        resolved_difficulty = difficulty
-        resolved_domain = domain if domain is not None else specialty
-        if resolved_task is not None:
-            if not isinstance(resolved_task, str):
+        if task is not None:
+            if not isinstance(task, str):
                 raise RouteRulesError(code)
-            valid_tasks = rules.tasks_for_role(role)
-            if resolved_task not in valid_tasks:
-                alias = LEGACY_TASK_ALIASES.get(resolved_task) if rules.orthogonal_routing else None
-                if alias is None or alias[0] not in valid_tasks:
-                    raise RouteRulesError(code)
-                alias_action, alias_difficulty, alias_domain = alias
-                resolved_task = alias_action
-                if resolved_difficulty is None:
-                    resolved_difficulty = alias_difficulty
-                if alias_domain is not None:
-                    if resolved_domain is not None and resolved_domain != alias_domain:
-                        raise RouteRulesError(code)
-                    resolved_domain = alias_domain
-            elif specialty is not None and not rules.orthogonal_routing and resolved_task not in rules.super_tasks:
+            try:
+                _, resolved_task, resolved_difficulty, resolved_domain, _ = rules.normalize_request(
+                    role, task, specialty=specialty, difficulty=difficulty, domain=domain,
+                )
+            except RouteRulesError:
+                raise RouteRulesError(code) from None
+            if not rules.orthogonal_routing and specialty is not None and resolved_task not in rules.super_tasks:
                 raise RouteRulesError(code)
-
-        if rules.orthogonal_routing and role == 'suborc':
-            if resolved_difficulty is None:
-                if resolved_domain is not None:
-                    overlay = rules.domains.get(resolved_domain)
-                    if (overlay is not None and overlay.difficulties == ('hard',)) or resolved_domain == 'security':
-                        resolved_difficulty = 'hard'
-                elif resolved_task is not None:
-                    resolved_difficulty = 'standard'
-        elif specialty is not None and resolved_task is not None and resolved_task not in rules.super_tasks:
-            raise RouteRulesError(code)
+            if not rules.orthogonal_routing and difficulty is None:
+                resolved_difficulty = None
+        else:
+            resolved_task = None
+            resolved_difficulty = difficulty
+            resolved_domain = domain if domain is not None else specialty
+            if rules.orthogonal_routing and role == 'suborc' and resolved_difficulty is None and resolved_domain is not None:
+                overlay = rules.domains.get(resolved_domain)
+                if (overlay is not None and overlay.difficulties == ('hard',)) or resolved_domain == 'security':
+                    resolved_difficulty = 'hard'
 
         if kind == 'chain' and (role != 'rootorc' or resolved_task is not None or resolved_difficulty is not None or resolved_domain is not None):
             raise RouteRulesError(code)

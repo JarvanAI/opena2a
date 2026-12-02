@@ -184,6 +184,52 @@ test('splits v14 3D routes into base table and domain overlay table without merg
   assert.equal(routeDomain({role: 'suborc', task_kind: 'design', specialty: 'security'}), 'security');
 });
 
+test('keeps all 7 v14 base semantic rows separate when candidates and baseline are empty', () => {
+  const empty = (role, task_kind, difficulty, domain, rule) => ({
+    role,
+    task_kind,
+    difficulty,
+    domain,
+    specialty: domain,
+    primary: null,
+    fallbacks: [],
+    rules: [{id: rule, basis: 'Human 2026-12-02', confirm_with_human: true}],
+    difference: null,
+  });
+  const routes = [
+    empty('rootorc', 'design', 'standard', null, 'R-rootorc-chain'),
+    empty('worker', 'implement', 'standard', null, 'R-worker-order'),
+    empty('suborc', 'investigation', 'standard', null, 'R-daily-medium'),
+    empty('suborc', 'design', 'standard', null, 'R-daily-medium'),
+    empty('suborc', 'review', 'standard', null, 'R-daily-medium'),
+    empty('suborc', 'design', 'hard', null, 'R-super-pool'),
+    empty('suborc', 'review', 'hard', null, 'R-super-pool'),
+    empty('suborc', 'design', 'hard', 'security', 'R-specialty'),
+    empty('suborc', 'design', 'hard', '3d', 'R-specialty'),
+  ];
+  const {base, domain} = splitRoutes(routes, {rulesVersion: 14});
+  assert.deepEqual(base.map(routeLabel), [
+    'rootorc design',
+    'suborc investigation',
+    'suborc design',
+    'suborc review',
+    'suborc design [hard]',
+    'suborc review [hard]',
+    'worker implement',
+  ]);
+  assert.deepEqual(domain.map(routeLabel), [
+    'suborc design [hard] +security',
+    'suborc design [hard] +3d',
+  ]);
+});
+
+test('strategy.css left-aligns first-column tooltips to prevent narrow-screen clipping', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'opena2a', 'web', 'strategy.css'), 'utf8');
+  assert.match(css, /thead th:first-child \.tip::after,\s*tbody th \.tip::after\s*\{\s*left:\s*0;/);
+});
+
 test('renderRoutes partitions base and domain tables safely without innerHTML', () => {
   const elements = new Map();
   const makeEl = (tag) => {

@@ -109,15 +109,27 @@ function routeSortCompare(left, right) {
   return leftTask.localeCompare(rightTask);
 }
 
-function groupRoutes(routes) {
+function isOrthogonalRoutes(routes, options) {
+  if (options && typeof options.rulesVersion === 'number') {
+    return options.rulesVersion >= 14;
+  }
+  const list = routes || [];
+  if (!list.length) return false;
+  return list.every((route) => typeof route.difficulty === 'string' && route.difficulty.length > 0);
+}
+
+function groupRoutes(routes, options) {
   const sorted = [...(routes || [])].sort(routeSortCompare);
+  const preserveSemantic = isOrthogonalRoutes(sorted, options);
   const groups = [];
   const indexByKey = new Map();
   for (const route of sorted) {
     const domain = routeDomain(route) || '';
     const diff = route.difficulty || 'standard';
+    const mergeTask = !preserveSemantic || route.role === 'rootorc';
     const key = JSON.stringify([
       route.role,
+      mergeTask ? '' : (route.task_kind || ''),
       diff,
       domain,
       route.primary || null,
@@ -138,8 +150,8 @@ function groupRoutes(routes) {
   return groups;
 }
 
-function splitRoutes(routes) {
-  const grouped = groupRoutes(routes);
+function splitRoutes(routes, options) {
+  const grouped = groupRoutes(routes, options);
   const base = [];
   const domain = [];
   for (const route of grouped) {
@@ -342,7 +354,7 @@ function buildRouteRow(route, showDomain) {
 }
 
 function renderRoutes(view) {
-  const { base, domain } = splitRoutes(view.routes);
+  const { base, domain } = splitRoutes(view.routes, { rulesVersion: view.rules_version });
   byId('routes').replaceChildren(...base.map((route) => buildRouteRow(route, false)));
   const domainSection = byId('domain-routes-section');
   const domainBody = byId('domain-routes');
