@@ -1006,3 +1006,40 @@ review = ["codex/gpt-6.2-astra/xhigh"]
         self.usage(ULTRA, 'gemini', 25, period='weekly', reset='2030-01-05T00:00:00Z')
         suborc = self.route(models, [ULTRA, codex_plus], role='suborc', task='design')
         self.assertEqual(suborc['primary']['agent'], 'antigravity')
+
+    def test_security_overlay_model_whitelist_restricts_carbon_and_all_routes_skips_unnormalizable_3d(self):
+        from opena2a.router.rules import ModelSelector
+        from opena2a.strategy import evaluate_all_routes
+
+        self.active('agy-auth', ULTRA)
+        models = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=3.7),
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',), cost=2.0),
+            combo('codex', 'gpt-6.2-astra', 'high', 'frontier', cost=2.1),
+        ]
+        # 1. Explicit security overlay models=["antigravity/gemini-4-neon/high"] must restrict Carbon/high.
+        restricted = replace(
+            self.rules,
+            domains={
+                **self.rules.domains,
+                'security': replace(
+                    self.rules.domains['security'],
+                    models=(ModelSelector('antigravity', 'gemini-4-neon', 'high'),),
+                ),
+            },
+        )
+        self.rules = restricted
+        route = self.route(models, [ULTRA], role='suborc', task='design', difficulty='hard', domain='security')
+        self.assertEqual(route['primary']['model'], 'gemini-4-neon')
+        self.assertNotIn('gemini-4-carbon', [row['model'] for row in route['fallbacks']])
+
+        # 2. evaluate_all_routes skips legacy 3d+security alias when super_tasks omits 'design'.
+        no_design_super = replace(
+            self.rules,
+            super_tasks=frozenset({'review', 'investigation'}),
+            super_task_models={k: v for k, v in self.rules.super_task_models.items() if k in ('review', 'investigation')},
+        )
+        with patch('opena2a.strategy.recommend', return_value={'primary': None, 'fallbacks': [], 'excluded': []}):
+            evaluated = list(evaluate_all_routes(self.conn, no_design_super, None, [ULTRA], models, NOW, TODAY))
+        self.assertTrue(evaluated)
+        self.assertNotIn(('suborc', '3d', 'security'), [(req.role, req.task_kind, req.specialty) for req, _ in evaluated])

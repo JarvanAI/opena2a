@@ -256,7 +256,12 @@ def evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today)
         for domain in sorted(rules.domains):
             requests.append(RouteRequest('suborc', task, specialty=domain, difficulty='hard', domain=domain))
     if '3d' in rules.domains and 'security' in rules.domains:
-        requests.append(RouteRequest('suborc', '3d', specialty='security'))
+        try:
+            rules.normalize_request('suborc', '3d', specialty='security')
+        except RouteRulesError:
+            pass
+        else:
+            requests.append(RouteRequest('suborc', '3d', specialty='security'))
     for request in requests:
         yield request, recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
                                  catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False)

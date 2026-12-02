@@ -216,9 +216,12 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     specialty_matched = is_specialty_model and specialty_overlay_active and effective_specialty in row['specialty']
     if is_specialty_model and not specialty_matched:
         return 'R-specialty', 'specialty_required', 0, False
-    effective_whitelist = (
-        rules.super_task_models.get(request.task_kind, ()) if specialty_matched else task_models
-    )
+    if specialty_matched and request.domain != effective_specialty:
+        sec_overlay = rules.domain_overlay(effective_specialty, difficulty) if rules.orthogonal_routing else None
+        effective_whitelist = (sec_overlay.models if sec_overlay is not None and sec_overlay.models
+                               else rules.super_task_models.get(request.task_kind, ()))
+    else:
+        effective_whitelist = task_models
     if effective_whitelist and not _matches(effective_whitelist, combo):
         if super_task:
             return 'R-super-pool', 'super_pool_ineligible', 0, False
