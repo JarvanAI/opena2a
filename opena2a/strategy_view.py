@@ -141,7 +141,11 @@ def strategy_view(root: Path) -> dict:
         with closing(open_db_readonly(database)) as conn:
             dispatches = latest_audit(conn)
         if dispatches is not None:
-            view['dispatch_audit'] = {key: dispatches[key] for key in ('complete', 'counts', 'captured_at')}
+            audit_view = {key: dispatches[key] for key in ('complete', 'counts', 'captured_at', 'run', 'since')
+                          if key in dispatches}
+            if dispatches.get('until') is not None:
+                audit_view['until'] = dispatches['until']
+            view['dispatch_audit'] = audit_view
     latest = next(latest_snapshots(root, effective_only=True), None)
     if latest is None:
         return view

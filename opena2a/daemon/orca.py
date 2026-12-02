@@ -203,6 +203,11 @@ class RuntimeReader:
                 env = dict(os.environ, ORCA_ENVIRONMENT='local')
                 env.pop('ORCA_PAIRING_CODE', None)
                 options['env'] = env
+            elif argv[1:3] == ['orchestration', 'worker-list'] and '--run' not in argv:
+                env = dict(os.environ)
+                for name in ('ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY', 'ORCA_STRUCTURED_SESSION'):
+                    env.pop(name, None)
+                options['env'] = env
             return self.runner(argv, timeout=timeout, max_bytes=limit, known_json_errors=errors, **options)
         return self.runner(argv, timeout=timeout)
 
@@ -350,6 +355,47 @@ def _workers_by_run(reader, runs, codes, *, fleet=False):
                 raise CommandError('orca_worker_incomplete')
             workers[dispatch] = worker
     return list(workers.values())
+
+
+def iter_worker_streams(reader, *, run=None, fleet=False):
+    """Yield newest-first worker page iterators lazily so bounded audits can stop early."""
+    base_args = ['orchestration', 'worker-list', '--limit', str(_PAGE_LIMIT), '--full']
+    if fleet:
+        base_args.append('--include-remote')
+    expected_source = 'all' if run is None else 'flag'
+    if run is not None:
+        base_args.extend(('--run', run))
+
+    def _single_stream(first_page, args_prefix, expect_src, expect_run):
+        page, seen = first_page, set()
+        while True:
+            yield _rows(page.get('workers'))
+            paging = _object(page.get('page'))
+            following = paging.get('nextCursor')
+            if paging.get('hasMore') is False and following is None:
+                return
+            if paging.get('hasMore') is not True or not isinstance(following, str) or not following or following in seen:
+                raise CommandError('orca_worker_incomplete')
+            seen.add(following)
+            page = reader.query(*args_prefix, '--cursor', following)
+            if fleet and page.get('partialHostErrors'):
+                raise CommandError('orca_worker_incomplete')
+            scope = _object(page.get('scope', {}))
+            if scope.get('source') != expect_src or (expect_run is not None and scope.get('run') != expect_run):
+                raise CommandError('orca_worker_scope')
+
+    first = reader.query(*base_args)
+    if fleet and first.get('partialHostErrors'):
+        raise CommandError('orca_worker_incomplete')
+    scope = _object(first.get('scope', {}))
+    source = scope.get('source')
+    if run is None and source in ('bound', 'flag'):
+        for listed_run in _runs(reader):
+            yield from iter_worker_streams(reader, run=listed_run, fleet=fleet)
+        return
+    if source != expected_source or (run is not None and scope.get('run') != run):
+        raise CommandError('orca_worker_scope')
+    yield _single_stream(first, base_args, expected_source, run)
 
 
 def _runs(reader):

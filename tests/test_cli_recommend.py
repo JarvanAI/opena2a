@@ -787,3 +787,72 @@ class CliRecommendTests(unittest.TestCase):
                          ['unused_tasks_at_reset'], 3)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 2)
         self.assertEqual(self.report(route, 'start', '--cached')[0], 0)
+
+    def test_dispatch_audit_fleet_early_stops_and_prefers_fleet_over_single_run(self):
+        from opena2a.router.dispatch_audit import latest_audit
+
+        self.prepare()
+        since = '2030-01-01T12:00:00Z'
+        until = '2030-01-02T12:00:00Z'
+        old = '2029-12-31T10:00:00Z'
+        workers = [
+            {'dispatchId': 'ctx_new_after', 'taskId': 'task_0', 'runId': 'run_fixture'},
+            {'dispatchId': 'ctx_in_win', 'taskId': 'task_1', 'runId': 'run_fixture'},
+            # Released before `since` -> causality skip without calling worker-show.
+            {'dispatchId': 'ctx_rel_1', 'taskId': 'task_2', 'runId': 'run_fixture',
+             'resource': {'releaseRequestedAt': '2029-12-31 11:00:00'}},
+            {'dispatchId': 'ctx_rel_2', 'taskId': 'task_3', 'runId': 'run_fixture',
+             'resource': {'releaseCompletedAt': '2029-12-31 10:00:00'}},
+            # Retained old rows -> confirmed via worker-show; streak reaches 5 and stops before page 2.
+            {'dispatchId': 'ctx_old_1', 'taskId': 'task_4', 'runId': 'run_fixture'},
+            {'dispatchId': 'ctx_old_2', 'taskId': 'task_5', 'runId': 'run_fixture'},
+            {'dispatchId': 'ctx_old_3', 'taskId': 'task_6', 'runId': 'run_fixture'},
+            {'dispatchId': 'ctx_never_queried', 'taskId': 'task_7', 'runId': 'run_fixture'},
+        ]
+        stamps = {
+            'ctx_new_after': ('2030-01-02T13:00:00Z', '2030-01-02T13:00:00Z'),
+            'ctx_in_win': ('2030-01-01T15:00:00Z', '2030-01-01T15:00:00Z'),
+            'ctx_old_1': (old, old),
+            'ctx_old_2': (old, old),
+            'ctx_old_3': (old, old),
+        }
+        shown = []
+        pages_fetched = []
+
+        def orca(reader, *args, **kwargs):
+            if args == ('status',):
+                return {'runtime': {'state': 'ready', 'reachable': True, 'runtimeId': 'runtime_fixture'}}
+            if args[1] == 'worker-list':
+                pages_fetched.append(args)
+                if '--cursor' in args:
+                    self.fail('should stop before fetching page 2')
+                source = {'source': 'flag', 'run': 'run_fixture'} if '--run' in args else {'source': 'all'}
+                return {'scope': source, 'workers': workers,
+                        'page': {'hasMore': True, 'nextCursor': 'cursor_page_2'}}
+            dispatch = args[3]
+            if dispatch in ('ctx_rel_1', 'ctx_rel_2', 'ctx_never_queried'):
+                self.fail(f'unexpected worker-show for {dispatch}')
+            shown.append(dispatch)
+            dispatched_at, created_at = stamps[dispatch]
+            worker = next(row for row in workers if row['dispatchId'] == dispatch)
+            return {'dispatch': {'id': dispatch, 'runId': 'run_fixture', 'taskId': worker['taskId'],
+                                 'dispatchedAt': dispatched_at, 'createdAt': created_at}}
+
+        with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
+            code, out, err = self.invoke('dispatch', 'audit', '--fleet', '--since', since, '--until', until, '--json')
+        self.assertEqual((code, err), (0, ''))
+        fleet = json.loads(out)
+        self.assertEqual(fleet['run'], None)
+        self.assertEqual(fleet['since'], since)
+        self.assertEqual(fleet['until'], until)
+        self.assertEqual(fleet['counts'], {'primary': 0, 'fallback': 0, 'deviation': 0, 'unrecorded': 1})
+        self.assertEqual(shown, ['ctx_new_after', 'ctx_in_win', 'ctx_old_1', 'ctx_old_2', 'ctx_old_3'])
+        self.assertEqual(len(pages_fetched), 1)
+
+        # A later ad-hoc single-run inspection must not hijack latest_audit() from the fleet audit.
+        with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
+            code, _, err = self.invoke('dispatch', 'audit', '--run', 'run_fixture', '--since', since, '--json')
+        self.assertEqual((code, err), (0, ''))
+        latest = latest_audit(self.conn)
+        self.assertIsNone(latest['run'])
+        self.assertEqual(latest['until'], until)

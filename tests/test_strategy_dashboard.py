@@ -531,6 +531,8 @@ summary = "Hard review security expectation outside 9-row matrix"
         self.assertIn('派活对账', app('/strategy')[2].decode())
         view = json.loads(app('/api/strategy')[2])
         self.assertEqual(view['dispatch_audit']['counts']['unrecorded'], 1)
+        self.assertEqual(view['dispatch_audit']['run'], 'run_fixture')
+        self.assertIsNone(view['dispatch_audit']['since'])
         self.assertNotIn('details', view['dispatch_audit'])
 
     def test_current_review_matches_semantic_diff_and_api_stays_read_only(self):

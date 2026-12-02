@@ -563,7 +563,11 @@ function renderDispatchAudit(audit) {
     pill.append(node('span', label), node('strong', String(val)));
     return pill;
   });
-  items.push(node('span', `统计时间 ${audit.captured_at}`, 'audit-time'));
+  const scopeLabel = audit.run ? `单 Run ${audit.run}` : '全机';
+  const windowLabel = audit.since
+    ? (audit.until ? `${audit.since} ~ ${audit.until}` : `自 ${audit.since}`)
+    : '全历史';
+  items.push(node('span', `${scopeLabel} · ${windowLabel} · 统计时间 ${audit.captured_at}`, 'audit-time'));
   box.replaceChildren(...items);
 }
 

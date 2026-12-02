@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from hashlib import sha256
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -469,7 +470,7 @@ def record_playbook_advice(conn, event_id, *, now, codex_context=None, agy_conte
     return result if saved else 'already_claimed'
 
 
-def _daily_summary(conn, channel, now, *, registry=None, runner=run_command):
+def _daily_summary(conn, channel, now, *, registry=None, runner=run_command, degraded=None):
     at = utc_now(now).astimezone()
     day = at.date().isoformat()
     if conn.execute('SELECT 1 FROM daemon_summary_days WHERE day = ?', (day,)).fetchone():
@@ -501,13 +502,16 @@ def _daily_summary(conn, channel, now, *, registry=None, runner=run_command):
         since = format_utc((midnight.replace(tzinfo=None) - timedelta(days=1)).astimezone())
         until = format_utc(midnight.replace(tzinfo=None).astimezone())
         try:
-            reader = RuntimeReader(registry, runner, registry.secret, budget=20)
+            reader = RuntimeReader(registry, runner, registry.secret, budget=60)
             audit = reconcile(conn, reader, since=since, until=until)
             save_audit(conn, audit, now)
             total = sum(audit['counts'].values())
             compliance = {'recorded': total - audit['counts']['unrecorded'], 'total': total}
-        except (CommandError, sqlite3.Error, OSError, ValueError, KeyError, TypeError):
-            pass
+        except (CommandError, sqlite3.Error, OSError, ValueError, KeyError, TypeError) as error:
+            code = getattr(error, 'code', None) or type(error).__name__
+            logging.getLogger(__name__).warning('dispatch_audit_failed: %s', code)
+            if degraded is not None:
+                degraded.add('dispatch_audit_failed')
     result = channel.summary(dict(type='daily_summary', day=day, at=now, automatic_completed=completed,
                                   ongoing_failures=open_events[0], human_required=open_events[1],
                                   dispatch_compliance=compliance))
@@ -661,7 +665,7 @@ def run_cycle(
                 schedule_ops(candidate.id, now)
         if summary_channel is not None:
             audit_registry = replace(registry, runtime_id=snapshot.runtime_id) if snapshot.runtime_id else None
-            summary = _daily_summary(conn, summary_channel, now, registry=audit_registry, runner=runner)
+            summary = _daily_summary(conn, summary_channel, now, registry=audit_registry, runner=runner, degraded=codes)
             if summary != 'recorded':
                 codes.add(FEISHU_FAILED if summary == FEISHU_FAILED else 'summary_delivery_failed')
     codes.update(code for code in delivery if code in _DEGRADED)
@@ -680,7 +684,8 @@ def _managed_runner(config, stop):
             env.pop('ORCA_PAIRING_CODE', None)
         # Service commands have explicit scopes and need no invoking pane identity.
         sending_mail = argv[1:3] == ['orchestration', 'send']
-        if sending_mail:
+        unscoped_workers = argv[1:3] == ['orchestration', 'worker-list'] and '--run' not in argv
+        if sending_mail or unscoped_workers:
             env = dict(os.environ)
             for name in ('ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY', 'ORCA_STRUCTURED_SESSION'):
                 env.pop(name, None)

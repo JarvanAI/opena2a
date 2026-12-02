@@ -317,6 +317,22 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(set(json.loads(partner.request.call_args.args[2])), {'msg_type', 'content'})
         self.assertEqual(channel.latest_summary()['type'], 'daily_summary')
 
+    def test_daily_summary_logs_and_records_dispatch_audit_failure(self):
+        from opena2a.daemon.delivery import HumanChannel
+        from opena2a.daemon.orca import RegistryConfig
+        from opena2a.daemon.service import _daily_summary
+        from opena2a.runner import CommandError
+
+        channel = HumanChannel(self.root, mode='file')
+        registry = RegistryConfig(None, 'local', 'runtime_fixture', b'secret')
+        degraded = set()
+        with (patch('opena2a.router.dispatch_audit.reconcile', side_effect=CommandError('orca_budget')),
+              self.assertLogs('opena2a.daemon.service', level='WARNING') as captured):
+            result = _daily_summary(self.conn, channel, START, registry=registry, degraded=degraded)
+        self.assertEqual(result, 'recorded')
+        self.assertIn('dispatch_audit_failed', degraded)
+        self.assertTrue(any('dispatch_audit_failed: orca_budget' in line for line in captured.output))
+
     def test_lark_cli_uses_private_recipient_and_receipts(self):
         from opena2a.daemon.delivery import HumanChannel, OrcaTransport, advance_delivery
         from opena2a.daemon.service import _daily_summary
