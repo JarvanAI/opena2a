@@ -175,7 +175,7 @@ class RouteRules:
             raise RouteRulesError('route_input')
         if difficulty is not None and difficulty not in DIFFICULTIES:
             raise RouteRulesError('route_input')
-        allowed_domains = set(self.domains) if self.domains else set(DOMAINS)
+        allowed_domains = set(self.domains) if self.orthogonal_routing else set(DOMAINS)
         if domain is not None and domain not in allowed_domains:
             raise RouteRulesError('route_input')
         if specialty is not None and not valid_model_id(specialty):
@@ -199,28 +199,27 @@ class RouteRules:
             action = alias_action
             resolved_difficulty = alias_difficulty
             if alias_domain is not None:
+                if alias_domain not in allowed_domains:
+                    raise RouteRulesError('route_input')
                 if domain is not None and domain != alias_domain:
                     raise RouteRulesError('route_input')
-                if specialty in allowed_domains and specialty != alias_domain:
-                    # Legacy v13 dual-field (task='3d' + specialty='security'): unify onto security overlay.
-                    resolved_domain = specialty
-                    effective_specialty = specialty
-                else:
-                    resolved_domain = alias_domain
-                    if effective_specialty is None:
-                        effective_specialty = alias_domain
+                # Keep domain='3d' so 3D candidate restrictions (e.g. excluding Neon xhigh) stay intact;
+                # legacy task='3d' + specialty='security' retains effective_specialty='security' when active.
+                resolved_domain = alias_domain
+                if effective_specialty is None:
+                    effective_specialty = alias_domain
 
         if resolved_domain is None and specialty in allowed_domains:
             resolved_domain = specialty
 
         if resolved_difficulty is None:
-            if not self.orthogonal_routing and action in self.super_tasks:
+            if not self.orthogonal_routing and role == 'suborc' and action in self.super_tasks:
                 resolved_difficulty = 'hard'
             elif role == 'suborc' and resolved_domain is not None:
                 overlay = self.domains.get(resolved_domain)
                 if overlay is not None and overlay.difficulties == ('hard',):
                     resolved_difficulty = 'hard'
-                elif resolved_domain == 'security':
+                elif not self.orthogonal_routing and resolved_domain == 'security':
                     resolved_difficulty = 'hard'
                 else:
                     resolved_difficulty = 'standard'

@@ -258,7 +258,8 @@ test('renderRoutes partitions base and domain tables safely without innerHTML', 
   try {
     renderRoutes({
       confirmed: 'snap.json',
-      comparison: {baseline: 'confirmed', from: 'snap.json', summary: {changed_combinations: 0}, human_review_count: 0},
+      rules_version: 14,
+      comparison: {baseline: 'confirmed', from: 'snap.json', summary: {changed_combinations: 2}, human_review_count: 0},
       routes: [
         {role: 'suborc', task_kind: 'design', difficulty: 'standard', domain: null, specialty: null,
           primary: {agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', account: '<g>'},
@@ -267,22 +268,36 @@ test('renderRoutes partitions base and domain tables safely without innerHTML', 
           primary: {agent: 'codex', model: 'gpt-6.2-astra', effort: 'xhigh', account: '<x>'},
           fallbacks: [], rules: [], difference: null},
       ],
+      removed_routes: [
+        {role: 'suborc', task_kind: 'frontier', difficulty: 'hard', domain: null, specialty: null,
+          primary: null, fallbacks: [], rules: [],
+          difference: {status: 'removed', confirm_rules: [], before: null}},
+        {role: 'suborc', task_kind: 'research', difficulty: 'hard', domain: null, specialty: null,
+          primary: null, fallbacks: [], rules: [],
+          difference: {status: 'removed', confirm_rules: [], before: null}},
+      ],
     });
     assert.equal(elements.get('routes').children.length, 1);
     assert.equal(elements.get('domain-routes').children.length, 1);
     assert.equal(elements.get('domain-routes-section').hidden, false);
+    assert.equal(elements.get('removed-routes').children.length, 1);
+    assert.equal(elements.get('removed-routes-section').hidden, false);
 
     renderRoutes({
       confirmed: null,
+      rules_version: 14,
       comparison: null,
       routes: [
         {role: 'rootorc', task_kind: 'design', difficulty: 'standard', domain: null, specialty: null,
           primary: null, fallbacks: [], rules: [], difference: null},
       ],
+      removed_routes: [],
     });
     assert.equal(elements.get('routes').children.length, 1);
     assert.equal(elements.get('domain-routes').children.length, 0);
     assert.equal(elements.get('domain-routes-section').hidden, true);
+    assert.equal(elements.get('removed-routes').children.length, 0);
+    assert.equal(elements.get('removed-routes-section').hidden, true);
   } finally {
     delete global.document;
   }

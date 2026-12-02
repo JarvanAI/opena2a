@@ -209,10 +209,17 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
     if row['status'] == 'forbidden':
         return 'R-catalog-availability', 'label_forbidden', 0, False
     is_specialty_model = request.role == 'suborc' and super_task and _matches(rules.specialty_models, combo)
-    specialty_matched = is_specialty_model and bool(effective_specialty and effective_specialty in row['specialty'])
+    specialty_overlay_active = (
+        effective_specialty is not None
+        and (not rules.orthogonal_routing or rules.domain_overlay(effective_specialty, difficulty) is not None)
+    )
+    specialty_matched = is_specialty_model and specialty_overlay_active and effective_specialty in row['specialty']
     if is_specialty_model and not specialty_matched:
         return 'R-specialty', 'specialty_required', 0, False
-    if task_models and not _matches(task_models, combo):
+    effective_whitelist = (
+        rules.super_task_models.get(request.task_kind, ()) if specialty_matched else task_models
+    )
+    if effective_whitelist and not _matches(effective_whitelist, combo):
         if super_task:
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         same_model = any(selector[:2] == combo[:2] for selector in task_models)

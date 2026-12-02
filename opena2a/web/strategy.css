@@ -257,6 +257,19 @@ tbody tr.row-changed:hover { background: #fef8e8; }
   padding-top: 16px;
   border-top: 1px dashed #c8ddd4;
 }
+.removed-subsection {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px dashed #e2d5d5;
+}
+.removed-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #7c3f2c;
+  font-weight: 600;
+  cursor: pointer;
+}
 .task-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .task-chip {
   display: inline-flex;

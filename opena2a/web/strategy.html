@@ -131,6 +131,27 @@
           </table>
         </div>
       </div>
+
+      <details id="removed-routes-section" class="removed-subsection" hidden>
+        <summary class="removed-summary">
+          <span id="removed-routes-summary">相对旧基线已移除的组合</span>
+          <span class="tip" tabindex="0" role="button" aria-label="已移除组合说明"
+            data-tip="这些组合仅存在于上一份已确认的旧基线快照（例如升级前的旧规则组合），当前生效规则已将其退役或合并，单独折叠展示以保持上方现行 7+2 路由表简洁。">?</span>
+        </summary>
+        <div class="table-scroll" tabindex="0" aria-label="相对旧基线已移除的组合表">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col"><span class="th-label">旧基线组合</span></th>
+                <th scope="col"><span class="th-label">当前状态</span></th>
+                <th scope="col"><span class="th-label">规则依据</span></th>
+                <th scope="col"><span class="th-label">基线差异</span></th>
+              </tr>
+            </thead>
+            <tbody id="removed-routes"></tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     <div id="details" class="details" hidden>

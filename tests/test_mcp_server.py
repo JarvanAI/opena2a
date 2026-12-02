@@ -281,7 +281,7 @@ class ToolTests(unittest.TestCase):
             ({'role': 'suborc', 'task': 'design', 'difficulty': 'hard', 'domain': '3d'}, ('design', 'hard', '3d')),
             ({'role': 'suborc', 'task': 'frontier', 'specialty': 'security'}, ('design', 'hard', 'security')),
             ({'role': 'suborc', 'task': '3d'}, ('design', 'hard', '3d')),
-            ({'role': 'suborc', 'task': '3d', 'specialty': 'security'}, ('design', 'hard', 'security')),
+            ({'role': 'suborc', 'task': '3d', 'specialty': 'security'}, ('design', 'hard', '3d')),
         ):
             with self.subTest(args=args):
                 payload = self.tool('recommend', **args)

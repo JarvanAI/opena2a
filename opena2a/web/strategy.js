@@ -151,7 +151,16 @@ function groupRoutes(routes, options) {
 }
 
 function splitRoutes(routes, options) {
-  const grouped = groupRoutes(routes, options);
+  const active = [];
+  const removedRaw = [];
+  for (const route of routes || []) {
+    if (route?.difference?.status === 'removed') {
+      removedRaw.push(route);
+    } else {
+      active.push(route);
+    }
+  }
+  const grouped = groupRoutes(active, options);
   const base = [];
   const domain = [];
   for (const route of grouped) {
@@ -161,7 +170,8 @@ function splitRoutes(routes, options) {
       base.push(route);
     }
   }
-  return { base, domain };
+  const removed = groupRoutes(removedRaw, { rulesVersion: 0 });
+  return { base, domain, removed };
 }
 
 function routeLabel(route) {
@@ -354,13 +364,25 @@ function buildRouteRow(route, showDomain) {
 }
 
 function renderRoutes(view) {
-  const { base, domain } = splitRoutes(view.routes, { rulesVersion: view.rules_version });
+  const { base, domain, removed } = splitRoutes(view.routes, { rulesVersion: view.rules_version });
+  const extraRemoved = groupRoutes(view.removed_routes || [], { rulesVersion: 0 });
+  const allRemoved = [...removed, ...extraRemoved];
   byId('routes').replaceChildren(...base.map((route) => buildRouteRow(route, false)));
   const domainSection = byId('domain-routes-section');
   const domainBody = byId('domain-routes');
   if (domainSection && domainBody) {
     domainSection.hidden = domain.length === 0;
     domainBody.replaceChildren(...domain.map((route) => buildRouteRow(route, true)));
+  }
+  const removedSection = byId('removed-routes-section');
+  const removedBody = byId('removed-routes');
+  const removedSummary = byId('removed-routes-summary');
+  if (removedSection && removedBody) {
+    removedSection.hidden = allRemoved.length === 0;
+    if (removedSummary) {
+      removedSummary.textContent = `相对旧基线已移除的组合（${allRemoved.length} 组）`;
+    }
+    removedBody.replaceChildren(...allRemoved.map((route) => buildRouteRow(route, Boolean(routeDomain(route)))));
   }
   const comparison = view.comparison;
   const baseline = view.confirmed ? `已确认基线 ${view.confirmed}` : '待首次 Human 确认';

@@ -113,9 +113,11 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
         applicable = False
         for request, ranked in ranked_routes:
             req_difficulty = request.difficulty or 'standard'
-            req_domain = request.domain if request.domain is not None else request.specialty
-            entry_domain = entry.domain if entry.domain is not None else entry.specialty
-            if (request.role != entry.role or req_domain != entry_domain
+            req_domain = request.domain
+            req_spec = request.specialty if request.specialty is not None else request.domain
+            entry_domain = entry.domain
+            entry_spec = entry.specialty if entry.specialty is not None else entry.domain
+            if (request.role != entry.role or req_domain != entry_domain or req_spec != entry_spec
                     or (entry.task is not None and request.task_kind != entry.task)
                     or (entry.difficulty is not None and req_difficulty != entry.difficulty)):
                 continue
@@ -154,7 +156,7 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
                                   for index, candidate in zip(order, ranked)))
             applicable = True
             if not ok:
-                failed_route = {'role': request.role, 'task_kind': request.task_kind, 'specialty': req_domain}
+                failed_route = {'role': request.role, 'task_kind': request.task_kind, 'specialty': req_spec}
                 if req_difficulty != 'standard':
                     failed_route['difficulty'] = req_difficulty
                 if req_domain is not None:
@@ -178,19 +180,21 @@ def _ordered_subset(preferred: tuple[str, ...], items) -> list[str]:
     return ordered
 
 
-def _request_key(request: RouteRequest) -> tuple[str, str, str, str]:
-    domain = request.domain if request.domain is not None else request.specialty
-    return request.role, request.task_kind, request.difficulty or 'standard', domain or ''
+def _request_key(request: RouteRequest) -> tuple[str, str, str, str, str]:
+    domain = request.domain or ''
+    spec = (request.specialty if request.specialty is not None else request.domain) or ''
+    return request.role, request.task_kind, request.difficulty or 'standard', domain, spec
 
 
-def _expectation_requests(expectations, rules, seen_keys: set[tuple[str, str, str, str]]) -> list[RouteRequest]:
-    """Return any additional valid routable requests needed so no configured expectation is skipped."""
+def _expectation_requests(expectations, rules, seen_keys: set[tuple[str, str, str, str, str]]) -> list[tuple[RouteRequest, RouteRequest]]:
+    """Return (call_request, normalized_request) pairs for routable scopes outside the compact matrix."""
     extra = []
     seen = set(seen_keys)
     for entry in expectations:
         if entry.kind == 'dispatch_recorded' or entry.role is None:
             continue
-        domain = entry.domain if entry.domain is not None else entry.specialty
+        domain = entry.domain
+        specialty = entry.specialty if entry.specialty is not None else entry.domain
         if entry.role == 'suborc':
             difficulties = (
                 (entry.difficulty,) if entry.difficulty is not None
@@ -202,35 +206,60 @@ def _expectation_requests(expectations, rules, seen_keys: set[tuple[str, str, st
                 elif rules.orthogonal_routing:
                     tasks = sorted(rules.super_tasks if difficulty == 'hard' else rules.daily_tasks)
                 else:
-                    tasks = sorted(rules.super_tasks if domain is not None else rules.tasks_for_role('suborc'))
+                    tasks = sorted(rules.super_tasks if specialty is not None else rules.tasks_for_role('suborc'))
                 for task in tasks:
+                    if domain == '3d' and specialty == 'security':
+                        call_task, call_domain, call_spec, call_diff = '3d', None, 'security', None
+                    else:
+                        call_task, call_domain, call_spec, call_diff = task, domain, specialty, difficulty
                     try:
                         role, action, norm_diff, norm_domain, norm_spec = rules.normalize_request(
-                            'suborc', task, specialty=domain, difficulty=difficulty, domain=domain,
+                            'suborc', call_task, specialty=call_spec, difficulty=call_diff, domain=call_domain,
                         )
                     except RouteRulesError:
                         continue
-                    request = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
-                    key = _request_key(request)
+                    call_req = RouteRequest('suborc', call_task, specialty=call_spec, difficulty=call_diff, domain=call_domain)
+                    norm_req = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
+                    key = _request_key(norm_req)
                     if key not in seen:
                         seen.add(key)
-                        extra.append(request)
+                        extra.append((call_req, norm_req))
         else:
             difficulty = entry.difficulty or 'standard'
             tasks = (entry.task,) if entry.task is not None else sorted(rules.tasks_for_role(entry.role))
             for task in tasks:
                 try:
                     role, action, norm_diff, norm_domain, norm_spec = rules.normalize_request(
-                        entry.role, task, specialty=domain, difficulty=difficulty, domain=domain,
+                        entry.role, task, specialty=specialty, difficulty=difficulty, domain=domain,
                     )
                 except RouteRulesError:
                     continue
-                request = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
-                key = _request_key(request)
+                call_req = RouteRequest(entry.role, task, specialty=specialty, difficulty=difficulty, domain=domain)
+                norm_req = RouteRequest(role, action, specialty=norm_spec, difficulty=norm_diff, domain=norm_domain)
+                key = _request_key(norm_req)
                 if key not in seen:
                     seen.add(key)
-                    extra.append(request)
+                    extra.append((call_req, norm_req))
     return extra
+
+
+def evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today):
+    """Evaluate the complete routable combination space (used for effective strategy versioning)."""
+    if not rules.orthogonal_routing:
+        yield from evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today)
+        return
+    requests = [RouteRequest('rootorc', task, difficulty='standard') for task in sorted(rules.tasks_for_role('rootorc'))]
+    requests.extend(RouteRequest('worker', task, difficulty='standard') for task in sorted(rules.tasks_for_role('worker')))
+    requests.extend(RouteRequest('suborc', task, difficulty='standard') for task in sorted(rules.daily_tasks))
+    for task in sorted(rules.super_tasks):
+        requests.append(RouteRequest('suborc', task, difficulty='hard'))
+        for domain in sorted(rules.domains):
+            requests.append(RouteRequest('suborc', task, specialty=domain, difficulty='hard', domain=domain))
+    if '3d' in rules.domains and 'security' in rules.domains:
+        requests.append(RouteRequest('suborc', '3d', specialty='security'))
+    for request in requests:
+        yield request, recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                                 catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False)
 
 
 def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
@@ -319,27 +348,32 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
             dispatch = latest_audit(conn)
         for request, choice in evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
             ranked = [item for item in (choice.primary, *choice.fallbacks) if item is not None]
-            ranked_routes.append((request, ranked))
+            norm_domain = choice.domain if choice.domain is not None else request.domain
+            norm_spec = request.specialty if request.specialty is not None else norm_domain
+            norm_request = RouteRequest(
+                request.role, request.task_kind, specialty=norm_spec,
+                difficulty=choice.difficulty, domain=norm_domain,
+            )
+            ranked_routes.append((norm_request, ranked))
             shortlist_reasons = [reason for candidate in ranked[:4] for reason in candidate.reasons]
-            domain = request.domain if request.domain is not None else request.specialty
             routes.append({
                 'role': request.role, 'task_kind': request.task_kind,
-                'difficulty': request.difficulty or 'standard', 'domain': domain, 'specialty': domain,
+                'difficulty': choice.difficulty, 'domain': norm_domain, 'specialty': norm_spec,
                 'primary': _choice(choice.primary),
                 'fallbacks': [_choice(candidate) for candidate in choice.fallbacks],
                 'primary_reasons': [reason.to_payload() for reason in choice.primary.reasons] if choice.primary else [],
                 'excluded': [exclusion.to_payload() for exclusion in choice.excluded],
-                'rules': _route_rules(request, rules, shortlist_reasons, choice.excluded),
+                'rules': _route_rules(norm_request, rules, shortlist_reasons, choice.excluded),
             })
         expectation_routes = list(ranked_routes)
         seen_keys = {_request_key(request) for request, _ in ranked_routes}
-        for extra_request in _expectation_requests(expectations, rules, seen_keys):
+        for call_request, norm_request in _expectation_requests(expectations, rules, seen_keys):
             extra_choice = recommend(
-                conn, extra_request, accounts=accounts, rules=rules, quota_rules=quota_rules,
+                conn, call_request, accounts=accounts, rules=rules, quota_rules=quota_rules,
                 catalog=catalog, now=now, today=today, include_reservations=False, include_telemetry=False,
             )
             extra_ranked = [item for item in (extra_choice.primary, *extra_choice.fallbacks) if item is not None]
-            expectation_routes.append((extra_request, extra_ranked))
+            expectation_routes.append((norm_request, extra_ranked))
         quota_context = _quota_context(conn, accounts, quota_rules, format_utc(now))
 
     return {

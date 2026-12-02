@@ -232,7 +232,7 @@ text = "unnumbered record"
         self.assertEqual(rules.normalize_request('suborc', 'research'), ('suborc', 'design', 'hard', None, None))
         self.assertEqual(rules.normalize_request('suborc', '3d'), ('suborc', 'design', 'hard', '3d', '3d'))
         self.assertEqual(rules.normalize_request('suborc', '3d', specialty='security'),
-                         ('suborc', 'design', 'hard', 'security', 'security'))
+                         ('suborc', 'design', 'hard', '3d', 'security'))
         self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security'),
                          ('suborc', 'design', 'hard', 'security', 'security'))
         self.assertEqual(rules.normalize_request('suborc', 'design', specialty='security', difficulty='standard'),
@@ -266,6 +266,26 @@ text = "unnumbered record"
         with self.assertRaises(routing.RouteRulesError) as caught:
             rules.normalize_request('suborc', 'review', difficulty='hard')
         self.assertEqual(caught.exception.code, 'route_input')
+
+    def test_removed_domain_overlay_rejects_alias_and_explicit_domain(self):
+        import re
+
+        base = routing.RULES_PATH.read_text(encoding='utf-8')
+        no_3d = routing.load_route_rules(self.write(
+            'no-3d.toml', re.sub(r'(?ms)^\[domains\.3d\]\n.*?(?=^\[|\Z)', '', base),
+        ))
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            no_3d.normalize_request('suborc', '3d')
+        self.assertEqual(caught.exception.code, 'route_input')
+
+        no_sec = routing.load_route_rules(self.write(
+            'no-sec.toml', re.sub(r'(?ms)^\[domains\.security\]\n.*?(?=^\[|\Z)', '', base),
+        ))
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            no_sec.normalize_request('suborc', 'design', domain='security')
+        self.assertEqual(caught.exception.code, 'route_input')
+        self.assertEqual(no_sec.normalize_request('suborc', 'design', specialty='security'),
+                         ('suborc', 'design', 'standard', None, 'security'))
 
     def test_plan_task_exclusions_reject_unknown_tasks_and_other_agents(self):
         for task, selector, code in (

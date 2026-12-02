@@ -424,14 +424,14 @@ review = ["codex/gpt-6.2-astra/xhigh"]
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
             combo('antigravity', 'gemini-4-carbon', 'medium', 'frontier', pool='gemini', specialty=('security',)),
         ]
-        for kwargs in (
-            {'task': 'design', 'difficulty': 'hard', 'domain': 'security'},
-            {'task': '3d', 'specialty': 'security'},
+        for kwargs, expected_domain in (
+            ({'task': 'design', 'difficulty': 'hard', 'domain': 'security'}, 'security'),
+            ({'task': '3d', 'specialty': 'security'}, '3d'),
         ):
             with self.subTest(**kwargs):
                 route = self.route(models, [ULTRA, CODEX], **kwargs)
                 self.assertEqual((route['task_kind'], route['difficulty'], route['domain']),
-                                 ('design', 'hard', 'security'))
+                                 ('design', 'hard', expected_domain))
                 self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
                 self.assertNotIn(('gemini-4-carbon', 'medium'), {
                     (row['model'], row['effort']) for row in [route['primary'], *route['fallbacks']]
@@ -439,6 +439,43 @@ review = ["codex/gpt-6.2-astra/xhigh"]
                 self.assertIn(('gemini-4-carbon', 'medium', 'R-super-pool', 'super_pool_ineligible'), {
                     (row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']
                 })
+
+    def test_legacy_3d_with_security_keeps_neon_high_limit_and_requires_active_overlay(self):
+        import re
+
+        self.active('agy-auth', AGY)
+        neon_only = [
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini', status='discouraged'),
+        ]
+        route = self.route(neon_only, [ULTRA], task='3d', specialty='security')
+        self.assertEqual((route['task_kind'], route['difficulty'], route['domain']), ('design', 'hard', '3d'))
+        self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
+        self.assertEqual(route['fallbacks'], [])
+        self.assertIn(('gemini-4-neon', 'xhigh', 'R-super-pool', 'super_pool_ineligible'), {
+            (row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']
+        })
+
+        with_carbon = [
+            *neon_only,
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+        ]
+        route_carbon = self.route(with_carbon, [ULTRA], task='3d', specialty='security')
+        self.assertEqual((route_carbon['primary']['model'], route_carbon['primary']['effort']),
+                         ('gemini-4-carbon', 'high'))
+        self.assertEqual([(row['model'], row['effort']) for row in route_carbon['fallbacks']],
+                         [('gemini-4-neon', 'high')])
+
+        self.configure(re.sub(
+            r'(?ms)^\[domains\.security\]\n.*?(?=^\[|\Z)', '',
+            RULES_PATH.read_text(encoding='utf-8'),
+        ))
+        no_sec = self.route(with_carbon, [ULTRA], task='frontier', specialty='security')
+        self.assertIsNone(no_sec['domain'])
+        self.assertEqual((no_sec['primary']['model'], no_sec['primary']['effort']), ('gemini-4-neon', 'xhigh'))
+        self.assertIn(('gemini-4-carbon', 'high', 'R-specialty', 'specialty_required'), {
+            (row['model'], row['effort'], row['rule'], row['fact']) for row in no_sec['excluded']
+        })
 
     def test_frontier_shortlists_all_astra_efforts_with_and_without_security(self):
         self.active('codex-auth', CODEX)

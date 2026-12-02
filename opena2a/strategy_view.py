@@ -132,8 +132,8 @@ def _llm_review(root, previous, current, source, comparison, settings):
 def strategy_view(root: Path) -> dict:
     view = {
         'snapshot': None, 'confirmed': None, 'captured_at': None, 'rules_version': None, 'comparison': None,
-        'routes': [], 'rule_catalog': {}, 'expectations': None, 'backup_coverage': [], 'quota_context': None,
-        'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
+        'routes': [], 'removed_routes': [], 'rule_catalog': {}, 'expectations': None, 'backup_coverage': [],
+        'quota_context': None, 'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
     database = root.parent / 'opena2a.sqlite'
@@ -214,12 +214,13 @@ def strategy_view(root: Path) -> dict:
         })
     for row in changes.values():
         domain = _route_domain(row)
-        view['routes'].append({
+        view['removed_routes'].append({
             'role': row['role'], 'task_kind': row['task_kind'],
             'difficulty': route_difficulty(row), 'domain': domain, 'specialty': domain,
             'primary': None, 'fallbacks': [], 'rules': [], 'difference': _change(row),
         })
     view['routes'].sort(key=_route_sort_key)
+    view['removed_routes'].sort(key=_route_sort_key)
     return view
 
 

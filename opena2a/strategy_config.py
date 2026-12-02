@@ -203,10 +203,13 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             raise RouteRulesError(code)
         if difficulty is not None and difficulty not in DIFFICULTIES:
             raise RouteRulesError(code)
-        allowed_domains = set(rules.domains) if rules.domains else set(DOMAINS)
+        allowed_domains = set(rules.domains) if rules.orthogonal_routing else set(DOMAINS)
         if domain is not None and (not isinstance(domain, str) or domain not in allowed_domains or role != 'suborc'):
             raise RouteRulesError(code)
-        if specialty is not None and (specialty != 'security' or role != 'suborc'):
+        if specialty is not None and (
+            specialty != 'security' or role != 'suborc'
+            or (rules.orthogonal_routing and specialty not in allowed_domains)
+        ):
             raise RouteRulesError(code)
         if domain is not None and specialty is not None and domain != specialty:
             raise RouteRulesError(code)
@@ -215,7 +218,7 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             if not isinstance(task, str):
                 raise RouteRulesError(code)
             try:
-                _, resolved_task, resolved_difficulty, resolved_domain, _ = rules.normalize_request(
+                _, resolved_task, resolved_difficulty, resolved_domain, resolved_specialty = rules.normalize_request(
                     role, task, specialty=specialty, difficulty=difficulty, domain=domain,
                 )
             except RouteRulesError:
@@ -228,6 +231,7 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             resolved_task = None
             resolved_difficulty = difficulty
             resolved_domain = domain if domain is not None else specialty
+            resolved_specialty = resolved_domain
             if rules.orthogonal_routing and role == 'suborc' and resolved_difficulty is None and resolved_domain is not None:
                 overlay = rules.domains.get(resolved_domain)
                 if (overlay is not None and overlay.difficulties == ('hard',)) or resolved_domain == 'security':
@@ -263,7 +267,7 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
             raise RouteRulesError(code)
         ids.add(identifier)
         expectations.append(Expectation(
-            identifier, kind, role, resolved_task, resolved_domain, models, plan, origin, chain_plans, require_default,
+            identifier, kind, role, resolved_task, resolved_specialty, models, plan, origin, chain_plans, require_default,
             summary=summary.strip(), difficulty=resolved_difficulty, domain=resolved_domain,
         ))
     return tuple(expectations), digest

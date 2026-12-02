@@ -8,7 +8,7 @@ from .daemon.strategy import _fingerprint
 from .quota.accounts import load_accounts
 from .quota.forecast import load_quota_rules
 from .router.rules import RULES_PATH, RouteRulesError, load_route_rules
-from .strategy import evaluate_routes
+from .strategy import evaluate_all_routes
 from .timeutil import format_utc, utc_now
 
 
@@ -67,10 +67,10 @@ def effective_version(conn, *, rules, quota_rules, accounts, now, today, catalog
         from .cli_recommend import build_routing_catalog
 
         catalog = build_routing_catalog(conn, today)
-    routes = [(request.role, request.task_kind, request.difficulty or 'standard',
-               request.domain if request.domain is not None else request.specialty,
+    routes = [(choice.role, choice.task_kind, choice.difficulty, choice.domain,
+               request.specialty if request.specialty is not None else choice.domain,
                _choice(choice.primary), tuple(map(_choice, choice.fallbacks)))
-              for request, choice in evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today)]
+              for request, choice in evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today)]
     digest = sha256(json.dumps(routes).encode()).hexdigest()
     if fingerprint != _fingerprint(conn, RULES_PATH, inputs, routing=True):
         raise RouteRulesError('strategy_inputs_changed')

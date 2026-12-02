@@ -274,6 +274,16 @@ origin = "Human 2030-01-01"
 summary = "Legacy 3d + security dual-field expectation"
 
 [[expectation]]
+id = "legacy-3d-security-no-xhigh"
+kind = "exclude"
+role = "suborc"
+task = "3d"
+specialty = "security"
+model = "antigravity/gemini-4-neon/xhigh"
+origin = "Human 2030-01-01"
+summary = "Legacy 3d + security still excludes Neon xhigh"
+
+[[expectation]]
 id = "legacy-security"
 kind = "prefer_when_present"
 role = "suborc"
@@ -292,8 +302,9 @@ summary = "Legacy security specialty expectation"
         self.assertEqual((by_id['legacy-3d'].task, by_id['legacy-3d'].difficulty, by_id['legacy-3d'].domain),
                          ('design', 'hard', '3d'))
         self.assertEqual(
-            (by_id['legacy-3d-security'].task, by_id['legacy-3d-security'].difficulty, by_id['legacy-3d-security'].domain),
-            ('design', 'hard', 'security'),
+            (by_id['legacy-3d-security'].task, by_id['legacy-3d-security'].difficulty,
+             by_id['legacy-3d-security'].domain, by_id['legacy-3d-security'].specialty),
+            ('design', 'hard', '3d', 'security'),
         )
         self.assertEqual((by_id['legacy-security'].difficulty, by_id['legacy-security'].domain), ('hard', 'security'))
 
@@ -335,8 +346,107 @@ summary = "Legacy security specialty expectation"
         self.assertEqual(view['snapshot'], new_name)
         self.assertEqual(view['rules_version'], 14)
         self.assertEqual(view['comparison']['from'], old_name)
-        view_by_key = {(row['role'], row['task_kind'], row['difficulty'], row['domain']): row for row in view['routes']}
-        self.assertEqual(view_by_key[('suborc', 'frontier', 'hard', None)]['difference']['status'], 'removed')
+        self.assertEqual(len(view['routes']), 9)
+        removed_by_key = {
+            (row['role'], row['task_kind'], row['difficulty'], row['domain']): row
+            for row in view['removed_routes']
+        }
+        self.assertEqual(removed_by_key[('suborc', 'frontier', 'hard', None)]['difference']['status'], 'removed')
+        self.assertEqual(removed_by_key[('suborc', 'frontier', 'hard', 'security')]['difference']['status'], 'removed')
+
+    def test_legacy_v13_rules_snapshot_preserves_normalized_difficulty_without_phantom_diffs(self):
+        from opena2a.strategy import compare_snapshots
+
+        v13_text = re.sub(r'(?ms)^\[domains\.[^\]]+\]\n.*?(?=^\[|\Z)', '', RULES_PATH.read_text(encoding='utf-8'))
+        v13_text = v13_text.replace('version = 14', 'version = 13', 1)
+        v13_text = v13_text.replace(
+            '[super]\ntasks = ["design", "review", "investigation"]',
+            '[super]\ntasks = ["research", "frontier", "3d"]',
+        )
+        v13_text = re.sub(
+            r'(?m)^task_models = \{ design = \["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh".*$',
+            'task_models = { research = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/gemini-4-carbon/high"] }',
+            v13_text,
+        )
+        v13_text = re.sub(
+            r'(?m)^task_defaults = \{ design = \["antigravity/gemini-4-neon/xhigh".*$',
+            'task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }',
+            v13_text,
+        )
+        v13_text = v13_text.replace(
+            '[tasks]\n',
+            '[tasks]\nresearch = "科研"\nfrontier = "前沿"\n3d = "3D"\n',
+        )
+        v13_path = self.root.parent / 'v13-rules.toml'
+        v13_path.write_text(v13_text, encoding='utf-8')
+        fresh = audit(rules_path=v13_path, at='2030-01-01T12:00:00Z')
+        self.assertEqual(len(fresh['routes']), 22)
+        for row in fresh['routes']:
+            expected_diff = 'hard' if row['role'] == 'suborc' and row['task_kind'] in ('frontier', 'research', '3d') else 'standard'
+            self.assertEqual(row['difficulty'], expected_diff)
+        historical = {
+            **fresh,
+            'routes': [
+                {k: v for k, v in row.items() if k not in ('difficulty', 'domain')}
+                for row in fresh['routes']
+            ],
+        }
+        diff = compare_snapshots(historical, fresh, 'confirmed')
+        self.assertEqual(diff['summary']['changed_combinations'], 0)
+        self.assertEqual(diff['summary']['added'], 0)
+        self.assertEqual(diff['summary']['removed'], 0)
+
+    def test_effective_version_increments_on_off_table_routable_change(self):
+        from datetime import date
+        from opena2a.quota.accounts import load_accounts
+        from opena2a.quota.forecast import load_quota_rules
+        from opena2a.strategy_version import effective_version
+
+        now = '2030-01-01T12:00:00Z'
+        today = date(2030, 1, 1)
+        (self.config / 'accounts.toml').write_text(
+            '[[account]]\nid = "<codex-v>"\nagent = "codex"\nplan = "prolite"\n'
+            '[[account]]\nid = "<agy-v>"\nagent = "antigravity"\nplan = "ultra"\n',
+            encoding='utf-8',
+        )
+        cache = self.root.parent / 'codex-v.json'
+        cache.write_text(json.dumps({'models': [
+            {'slug': 'gpt-6.2-astra', 'visibility': 'list', 'supported_reasoning_levels': ['high', 'xhigh']},
+        ]}), encoding='utf-8')
+        with closing(open_db()) as conn:
+            collect(conn, agents=['codex'], codex_cache_path=cache, now=now)
+            collect(conn, agents=['antigravity'], now=now,
+                    runner=lambda _: 'gemini-4-neon-high\tNeon\ngemini-4-neon-xhigh\tNeonX')
+            save_aa_snapshot(conn, 5, [
+                {'slug': 'gpt-6-2-astra-high', 'name': 'gpt-6.2-astra',
+                 'evaluations': {'artificial_analysis_intelligence_index': 60}},
+                {'slug': 'gpt-6-2-astra-xhigh', 'name': 'gpt-6.2-astra',
+                 'evaluations': {'artificial_analysis_intelligence_index': 63}},
+                {'slug': 'gemini-4-neon-high', 'name': 'gemini-4-neon',
+                 'evaluations': {'artificial_analysis_intelligence_index': 59}},
+                {'slug': 'gemini-4-neon-xhigh', 'name': 'gemini-4-neon',
+                 'evaluations': {'artificial_analysis_intelligence_index': 64}},
+            ], now)
+            _save_run(conn, 'codex-auth', now, ParseResult(active={'codex': '<codex-v>'}), None)
+            _save_run(conn, 'agy-auth', now, ParseResult(active={'antigravity': '<agy-v>'}), None)
+            accounts, quota_rules = load_accounts(), load_quota_rules()
+            rules_v1 = self.root.parent / 'v1.toml'
+            rules_v1.write_text(RULES_PATH.read_text(encoding='utf-8'), encoding='utf-8')
+            rules_v2 = self.root.parent / 'v2.toml'
+            rules_v2.write_text(
+                RULES_PATH.read_text(encoding='utf-8').replace(
+                    'investigation = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"]',
+                    'investigation = ["codex/gpt-6.2-astra/xhigh"]',
+                ),
+                encoding='utf-8',
+            )
+            with patch('opena2a.strategy_version.RULES_PATH', rules_v1), conn:
+                v1 = effective_version(conn, rules=load_route_rules(rules_v1), quota_rules=quota_rules,
+                                       accounts=accounts, now=now, today=today)
+            with patch('opena2a.strategy_version.RULES_PATH', rules_v2), conn:
+                v2 = effective_version(conn, rules=load_route_rules(rules_v2), quota_rules=quota_rules,
+                                       accounts=accounts, now=now, today=today)
+        self.assertEqual((v1, v2), (1, 2))
 
     def test_expectations_cover_routable_combinations_outside_compact_snapshot_matrix(self):
         now = '2030-01-01T12:00:00Z'
