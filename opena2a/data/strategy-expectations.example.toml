@@ -38,18 +38,18 @@ id = "design-neon-high-astra-high"
 kind = "allow_only"
 role = "suborc"
 task = "design"
-models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"]
+models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求设计任务用 Astra high 或 Neon high"
+summary = "示例要求设计任务使用 Neon high、Astra high 或 Ultra AGY Opus 5.5 high（三家族强模型）"
 
 [[expectation]]
 id = "review-neon-high-astra-high"
 kind = "allow_only"
 role = "suborc"
 task = "review"
-models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"]
+models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
 origin = "Human 2030-01-01"
-summary = "示例要求审查任务优先 Astra high（GPT 更谨慎），回退 Neon high"
+summary = "示例要求审查任务优先 Astra high（GPT 更谨慎），回退 Neon high 或 Ultra AGY Opus 5.5 high"
 
 [[expectation]]
 id = "frontier-neon"

@@ -1,4 +1,4 @@
-version = 12
+version = 13
 
 [rootorc]
 chain = [
@@ -11,20 +11,20 @@ chain = [
 [daily]
 tasks = ["design", "review", "investigation"]
 tiers = ["medium", "high"]
-models = ["codex/gpt-6.2-sol", "codex/gpt-6.2-astra", "antigravity/gemini-4-neon"]
+models = ["codex/gpt-6.2-sol", "codex/gpt-6.2-astra", "antigravity/gemini-4-neon", "antigravity/claude-opus-5-5/high"]
 defaults = ["antigravity/gemini-4-neon/high"]
 exclude_models = ["codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
-task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high"], review = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
+task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high", "antigravity/claude-opus-5-5/high"], review = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
 task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.2-astra/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
 
 [super]
 tasks = ["research", "frontier", "3d"]
 tiers = ["frontier"]
-models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-carbon"]
+models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon"]
 defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]
 allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]
 specialty_models = ["antigravity/gemini-4-carbon"]
-task_models = { research = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/gemini-4-carbon/high"] }
+task_models = { research = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"] }
 task_defaults = { frontier = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"] }
 
 [worker]
@@ -65,7 +65,7 @@ frontier = "解决需要前沿推理能力的疑难问题。"
 exclude_models = ["claude/fable"]
 
 [plans.antigravity."*"]
-exclude_models = ["antigravity/gemini-4-carbon"]
+exclude_models = ["antigravity/gemini-4-carbon", "antigravity/claude-opus-5-5"]
 task_exclude_models = { frontier = ["antigravity/gemini-4-neon/xhigh"] }
 
 [plans.antigravity.ultra]
@@ -129,13 +129,13 @@ premise = "Human 2026-12-01. Rootorc ranks Antigravity Neon high first, then Cla
 confirm_with_human = true
 
 [rules.R-plan-exclusions]
-basis = "Human 2026-11-23"
-premise = "Human 2026-11-23. Claude Pro excludes Fable. Antigravity Opus 5.5 requires Ultra Claude pool. Frontier Neon xhigh and security Carbon both require Ultra; non-Ultra plans exclude Carbon and frontier Neon xhigh."
+basis = "Human 2026-12-02"
+premise = "Human 2026-12-02. Claude Pro excludes Fable. Antigravity Opus 5.5 requires Ultra Claude pool (excluded on non-Ultra plans). Frontier Neon xhigh and security Carbon both require Ultra; non-Ultra plans exclude Carbon, Antigravity Opus 5.5, and frontier Neon xhigh."
 confirm_with_human = true
 
 [rules.R-daily-medium]
-basis = "Human 2026-12-01"
-premise = "Human 2026-12-01. Design prefers Neon high with Codex Astra high fallback; review prefers Codex Astra high first (GPT is more cautious in review) with Neon high fallback; investigation retains Neon medium and Codex Sol tiers."
+basis = "Human 2026-12-02"
+premise = "Human 2026-12-02. Design prefers Neon high with Codex Astra high and Ultra AGY Opus 5.5 high (3-family strong-model triad for multi-agent discussion); review prefers Codex Astra high first (GPT is more cautious) with Neon high and Ultra AGY Opus 5.5 high; investigation retains Neon medium and Codex Sol tiers."
 confirm_with_human = true
 
 [rules.R-a2aops-route]
@@ -143,8 +143,8 @@ basis = "Human 2026-11-24"
 premise = "Human 2026-11-24. a2aops uses DeepSeek Flash in the dedicated DSH headless operations harness to assess runtime events and request a verified resolution or escalation."
 
 [rules.R-super-pool]
-basis = "Human 2026-11-23"
-premise = "Human 2026-11-23. Research and 3D downgrade Neon to high alongside Astra high/xhigh. Frontier allows Astra max and does not pin Neon effort on Ultra (high and xhigh both usable; Pro uses high)."
+basis = "Human 2026-12-02"
+premise = "Human 2026-12-02. Research and frontier include Ultra AGY Opus 5.5 high alongside Astra high/xhigh and Neon high (plus frontier Astra max and Ultra Neon xhigh) so 3-way discussions always have Opus + Astra + Neon; 3D retains Astra high/xhigh and Neon high."
 confirm_with_human = true
 
 [rules.R-specialty]

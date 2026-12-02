@@ -231,8 +231,8 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         fact = 'role_eligible' if tier in rules.worker_tiers else 'tier_not_allowed'
         return 'R-worker-order', fact, rules.worker_agents.index(agent), False
     if super_task:
-        explicit_high = tier == 'high' and (explicit_task_model or (effort is not None and combo in rules.super_models))
-        if (tier not in rules.super_tiers and not explicit_high) or not _matches(rules.super_models, combo):
+        explicit_override = tier in ('medium', 'high') and (explicit_task_model or (effort is not None and combo in rules.super_models))
+        if (tier not in rules.super_tiers and not explicit_override) or not _matches(rules.super_models, combo):
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         if _matches(rules.specialty_models, combo):
             if not request.specialty or request.specialty not in row['specialty']:
