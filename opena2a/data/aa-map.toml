@@ -586,6 +586,27 @@ pool = "default"
 
 [[entries]]
 agent = "grok"
+model = "grok-4.7-build-fast"
+effort = "low"
+aa_slug = "grok-4-7-low"
+pool = "default"
+
+[[entries]]
+agent = "grok"
+model = "grok-4.7-build-fast"
+effort = "high"
+aa_slug = "grok-4-7-high"
+pool = "default"
+
+[[entries]]
+agent = "grok"
+model = "grok-4.7-build-fast"
+effort = "xhigh"
+aa_slug = "grok-4-7"
+pool = "default"
+
+[[entries]]
+agent = "grok"
 model = "grok-4.6"
 effort = "low"
 aa_slug = "grok-4-6-low"

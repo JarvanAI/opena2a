@@ -60,7 +60,8 @@ class LaunchSpec:
             or (self.method == 'orca' and self.agent in _GENERIC_AGENTS)
             or (self.method == 'agyw' and self.agent == 'antigravity')
         )
-        if (not supported or not is_account_id(self.account) or not valid_model_id(self.cli_model_id, allow_space=True)
+        if (not supported or not is_account_id(self.account)
+                or not valid_model_id(self.cli_model_id, allow_space=True, allow_params=True)
                 or (self.effort is not None and self.effort not in EFFORTS)):
             raise LaunchError('launch_spec_invalid')
 

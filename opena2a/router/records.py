@@ -57,7 +57,8 @@ class Deviation:
     reason: str
 
     def __post_init__(self):
-        if (not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', self.agent) or not valid_model_id(self.model, allow_space=True)
+        if (not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', self.agent)
+                or not valid_model_id(self.model, allow_space=True, allow_params=True)
                 or self.effort not in EFFORTS or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', self.reason)):
             raise ReportError('deviation_invalid')
 

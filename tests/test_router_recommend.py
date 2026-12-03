@@ -122,7 +122,7 @@ class RecommendTests(unittest.TestCase):
             combo('codex', 'gpt-6.2-sol', 'medium', 'medium'),
             combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
             combo('codex', 'gpt-6.2-sol', 'low'),
-            combo('grok', 'grok-4.7', 'high'),
+            combo('grok', 'grok-4.7-build-fast', 'high'),
             combo('cursor', 'grok-4.7-high', pool='cursor-models'),
             combo('dsh', 'deepseek-flash'),
         ]
@@ -512,8 +512,10 @@ review = ["codex/gpt-6.2-astra/xhigh"]
     def test_worker_retires_grok_46_and_keeps_only_grok_47_high(self):
         self.active('grok-switch', GROK)
         models = [
+            *(combo('grok', 'grok-4.5', effort) for effort in ('low', 'medium', 'high')),
             *(combo('grok', 'grok-4.6', effort) for effort in ('low', 'medium', 'high', 'xhigh')),
             *(combo('grok', 'grok-4.7', effort) for effort in ('low', 'high', 'xhigh')),
+            *(combo('grok', 'grok-4.7-build-fast', effort) for effort in ('low', 'high', 'xhigh')),
             *(combo('cursor', f'cursor-grok-4.6-{effort}', pool='cursor-models')
               for effort in ('low', 'medium', 'high', 'xhigh')),
             *(combo('cursor', f'grok-4.7-{effort}', pool='cursor-models') for effort in ('low', 'high', 'xhigh')),
@@ -521,7 +523,13 @@ review = ["codex/gpt-6.2-astra/xhigh"]
         route = self.route(models, [GROK, CURSOR], role='worker', task='implement')
         candidates = [route['primary'], *route['fallbacks']]
         self.assertEqual([(row['agent'], row['model'], row['effort']) for row in candidates],
-                         [('grok', 'grok-4.7', 'high'), ('cursor', 'grok-4.7-high', None)])
+                         [('grok', 'grok-4.7-build-fast', 'high'), ('cursor', 'grok-4.7-high', None)])
+        cursor = next(row for row in candidates if row['agent'] == 'cursor')
+        self.assertEqual(cursor['cli_model_id'], 'grok-4.7[context=500k,reasoning_effort=high,fast=false]')
+        self.assertEqual(cursor['launch']['steps'][0][:5], [
+            'orca', 'orchestration', 'worker-start', '--agent', 'cursor',
+        ])
+        self.assertIn('grok-4.7[context=500k,reasoning_effort=high,fast=false]', cursor['launch']['steps'][0])
 
     def test_daily_and_super_pool_route_only_eligible_models(self):
         self.active('agy-auth', AGY)
@@ -557,7 +565,7 @@ review = ["codex/gpt-6.2-astra/xhigh"]
     def test_fixed_claude_and_worker_order_with_expiry(self):
         self.active('grok-switch', GROK)
         models = [
-            combo('grok', 'grok-4.7', 'high'), combo('claude', 'opus', 'high', 'high'),
+            combo('grok', 'grok-4.7-build-fast', 'high'), combo('claude', 'opus', 'high', 'high'),
             combo('cursor', 'grok-4.7-high', pool='cursor-models', cost=7),
             combo('cursor', 'composer-2.5', tier='unknown', pool='cursor-models', cost=None),
             combo('cursor', 'cursor-grok-4.6-high', pool='cursor-models', cost=1),
@@ -757,7 +765,7 @@ review = ["codex/gpt-6.2-astra/xhigh"]
     def test_stale_full_without_reset_ranks_nearly_exhausted(self):
         self.active('grok-switch', GROK)
         self.usage(GROK, 'default', 100, at='2030-01-01T11:29:00Z', reset=None)
-        models = [combo('grok', 'grok-4.7', 'high'), combo('cursor', 'grok-4.7-high', pool='cursor-models')]
+        models = [combo('grok', 'grok-4.7-build-fast', 'high'), combo('cursor', 'grok-4.7-high', pool='cursor-models')]
         route = self.route(models, [GROK, CURSOR], role='worker')
         self.assertEqual(route['primary']['agent'], 'cursor')
         fallback = route['fallbacks'][0]
@@ -869,7 +877,7 @@ review = ["codex/gpt-6.2-astra/xhigh"]
 
     def test_unknown_capacity_nearly_empty_ranks_last(self):
         self.active('grok-switch', GROK)
-        models = [combo('grok', 'grok-4.7', 'high'), combo('cursor', 'grok-4.7-high', pool='cursor-models')]
+        models = [combo('grok', 'grok-4.7-build-fast', 'high'), combo('cursor', 'grok-4.7-high', pool='cursor-models')]
         for used, at, reset, first in (
             (95, NOW, RESET, 'grok'),
             (97, '2030-01-01T11:48:00Z', RESET, 'cursor'),
@@ -981,7 +989,7 @@ review = ["codex/gpt-6.2-astra/xhigh"]
         self.usage(CURSOR, 'cursor-models', 20, period='monthly', reset='2030-01-20T00:00:00Z')
         models = [
             combo('codex', 'gpt-6.2-sol', 'high', 'medium'),
-            combo('grok', 'grok-4.7', 'high'),
+            combo('grok', 'grok-4.7-build-fast', 'high'),
             combo('cursor', 'grok-4.7-high', pool='cursor-models'),
             combo('dsh', 'deepseek-flash'),
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),

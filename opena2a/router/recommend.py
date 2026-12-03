@@ -609,14 +609,15 @@ def recommend(
                     specialty_rank = priority if super_suborc and defaults else 0
                     reset_rank = _primary_reset_rank(quota, now) if role == 'worker' else (0, '')
                     default_rank = preference if use_default else 0
+                    cli_model_id = rules.resolve_cli_model_id(agent, model, effort, row['cli_model_id'])
                     order = (
                         chain_rank, capacity_limited, reserved, specialty_rank, reset_rank, default_rank,
                         capacity_group, priority, cursor_rank, remaining_rank, *model_order,
                         _limiting_used_percent(quota),
-                        agent, model, EFFORT_ORDER.get(effort, -1), account.id, row['cli_model_id'],
+                        agent, model, EFFORT_ORDER.get(effort, -1), account.id, cli_model_id,
                     )
                     candidate = Candidate(
-                        '', agent, account.id, model, row['cli_model_id'], effort, (role,), posture, None,
+                        '', agent, account.id, model, cli_model_id, effort, (role,), posture, None,
                         tuple(reasons), quota, isolate,
                     )
                     result.append((order, candidate, row))
@@ -625,7 +626,7 @@ def recommend(
             return [candidate for _, candidate, _ in result]
 
         telemetry = load_telemetry(conn, (row for _, _, row in result), task_kind=request.task_kind, now=now)
-        evidence = [telemetry[item.agent, item.model, item.effort, item.cli_model_id] for _, item, _ in result]
+        evidence = [telemetry[item.agent, item.model, item.effort, row['cli_model_id']] for _, item, row in result]
 
         def shadow_key(index):
             # Preserve the rootorc chain and all policy priorities through default_rank.

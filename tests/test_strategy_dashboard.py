@@ -344,7 +344,7 @@ summary = "Legacy security specialty expectation"
         self.assertTrue(diff.has_substantive_changes)
         view = strategy_view(self.folder)
         self.assertEqual(view['snapshot'], new_name)
-        self.assertEqual(view['rules_version'], 14)
+        self.assertEqual(view['rules_version'], 15)
         self.assertEqual(view['comparison']['from'], old_name)
         self.assertEqual(len(view['routes']), 9)
         removed_by_key = {
@@ -358,7 +358,7 @@ summary = "Legacy security specialty expectation"
         from opena2a.strategy import compare_snapshots
 
         v13_text = re.sub(r'(?ms)^\[domains\.[^\]]+\]\n.*?(?=^\[|\Z)', '', RULES_PATH.read_text(encoding='utf-8'))
-        v13_text = v13_text.replace('version = 14', 'version = 13', 1)
+        v13_text = re.sub(r'(?m)^version = \d+', 'version = 13', v13_text, count=1)
         v13_text = v13_text.replace(
             '[super]\ntasks = ["design", "review", "investigation"]',
             '[super]\ntasks = ["research", "frontier", "3d"]',

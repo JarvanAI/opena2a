@@ -1,4 +1,4 @@
-version = 14
+version = 15
 
 [rootorc]
 chain = [
@@ -43,21 +43,25 @@ tasks = ["implement"]
 tiers = ["low", "medium"]
 models = [
   "codex/gpt-6.2-sol/high",
-  "grok/grok-4.5", "grok/grok-4.7/high",
+  "grok/grok-4.7-build-fast/high",
   "cursor/grok-4.7-high",
-  "cursor/cursor-grok-4.5-high",
   "dsh/deepseek-flash", "dsh/deepseek-v4-pro",
 ]
 defaults = ["codex/gpt-6.2-sol/high"]
 exclude_models = [
   "codex/gpt-6-luna",
-  "grok/grok-4.6", "grok/grok-4.7/low", "grok/grok-4.7/xhigh",
+  "grok/grok-4.5", "grok/grok-4.6", "grok/grok-4.7",
+  "grok/grok-4.7-build-fast/low", "grok/grok-4.7-build-fast/xhigh",
   "cursor/composer-2.5",
+  "cursor/cursor-grok-4.5-high",
   "cursor/cursor-grok-4.6-low", "cursor/cursor-grok-4.6-medium",
   "cursor/cursor-grok-4.6-high", "cursor/cursor-grok-4.6-xhigh",
   "cursor/grok-4.7-low", "cursor/grok-4.7-xhigh",
 ]
 cursor_models = ["cursor/grok-4.7-high"]
+
+[launch.cli_model_overrides]
+"cursor/grok-4.7-high" = "grok-4.7[context=500k,reasoning_effort=high,fast=false]"
 
 [a2aops]
 model = "dsh/deepseek-flash"
@@ -161,8 +165,8 @@ basis = "0010 section 6"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "Human 2026-12-01"
-premise = "Human 2026-12-01. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。排除 Luna、cursor/composer-2.5 与全部 grok-4.6，grok-4.7 仅用 high 档。"
+basis = "Human 2026-12-03"
+premise = "Human 2026-12-03. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。所有 grok CLI 统一用 grok-4.7-build-fast/high（Fast + 500k 上下文），排除非 Fast grok-4.7、grok-4.5、grok-4.6 与 low/xhigh；cursor-agent 统一用 cursor/grok-4.7-high 并以 500k 上下文参数（grok-4.7[context=500k,reasoning_effort=high,fast=false]）启动；排除 Luna 与 cursor/composer-2.5。"
 confirm_with_human = true
 # Review the Grok subscription premise used by this fallback order.
 expires = "2026-12-20"

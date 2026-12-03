@@ -141,6 +141,16 @@ class RouteRules:
     domains: dict[str, DomainOverlay] = field(default_factory=dict)
     a2aops_model: ModelSelector | None = None
     rule_review_days: int = DEFAULT_RULE_REVIEW_DAYS
+    cli_model_overrides: tuple[tuple[ModelSelector, str], ...] = ()
+
+    def resolve_cli_model_id(
+        self, agent: str, model: str, effort: str | None, default_cli_model_id: str,
+    ) -> str:
+        combo = (agent, model, effort)
+        for selector, override in self.cli_model_overrides:
+            if selector.matches(combo):
+                return override
+        return default_cli_model_id
 
     @property
     def orthogonal_routing(self) -> bool:
@@ -530,12 +540,27 @@ def _windows(value: object) -> dict[tuple[str, str, str], tuple[str, ...]]:
     return result
 
 
+def _cli_model_overrides(section: object, combos: set) -> tuple[tuple[ModelSelector, str], ...]:
+    if not isinstance(section, dict) or section.keys() - {'cli_model_overrides'}:
+        raise RouteRulesError('field')
+    raw = section.get('cli_model_overrides', {})
+    if not isinstance(raw, dict):
+        raise RouteRulesError('field')
+    overrides = []
+    for key, target in raw.items():
+        if not isinstance(key, str) or not valid_model_id(target, allow_space=True, allow_params=True):
+            raise RouteRulesError('field')
+        selector, = _selectors([key], combos)
+        overrides.append((selector, target))
+    return tuple(overrides)
+
+
 def load_route_rules(path: Path | None = None) -> RouteRules:
     data = _read(RULES_PATH if path is None else Path(path))
     required = {
         'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
     }
-    if required - data.keys() or data.keys() - (required | {'tasks', 'plans', 'a2aops', 'domains'}):
+    if required - data.keys() or data.keys() - (required | {'tasks', 'plans', 'a2aops', 'domains', 'launch'}):
         raise RouteRulesError('field')
     version = _positive(data['version'])
     metadata = _metadata(data['rules'], version, has_a2aops='a2aops' in data)
@@ -619,6 +644,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         _task_fields(frontier.get('task_defaults', {}), super_tasks), super_allowed, super_task_models,
     )
     domains = _domains(data['domains'], combos, super_pool, super_allowed) if 'domains' in data else {}
+    cli_model_overrides = _cli_model_overrides(data['launch'], combos) if 'launch' in data else ()
     all_tasks = daily_tasks | super_tasks | worker_tasks
     descriptions = _task_fields(data.get('tasks', {}), all_tasks)
     if 'tasks' in data and (descriptions.keys() != all_tasks or any(
@@ -673,7 +699,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         daily_task_models=daily_task_models,
         daily_task_defaults=daily_task_defaults,
         super_task_models=super_task_models, domains=domains, a2aops_model=a2aops_model,
-        rule_review_days=rule_review_days,
+        rule_review_days=rule_review_days, cli_model_overrides=cli_model_overrides,
     )
 
 

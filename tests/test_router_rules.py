@@ -26,7 +26,7 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules()
-        self.assertEqual(rules.version, 14)
+        self.assertEqual(rules.version, 15)
         self.assertTrue(rules.orthogonal_routing)
         self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
@@ -47,7 +47,11 @@ class RouteRulesTests(unittest.TestCase):
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
         self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Human 2026-12-01')
-        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-12-01')
+        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-12-03')
+        self.assertEqual(
+            rules.resolve_cli_model_id('cursor', 'grok-4.7-high', None, 'grok-4.7-high'),
+            'grok-4.7[context=500k,reasoning_effort=high,fast=false]',
+        )
         self.assertEqual(rules.metadata['R-plan-exclusions'].basis, 'Human 2026-12-02')
         self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Human 2026-12-02')
         self.assertEqual(rules.metadata['R-super-pool'].basis, 'Human 2026-12-02')
@@ -99,7 +103,8 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
-            ('version = 14', 'version = "fixture@example.com"', 'field'),
+            ('version = 15', 'version = "fixture@example.com"', 'field'),
+            ('grok-4.7[context=500k,reasoning_effort=high,fast=false]', 'grok-4.7[context=500k;rm -rf /]', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
             ('[rules.R-subscription-expiry]', '[rules.R-fixture]', 'rule_reference'),
