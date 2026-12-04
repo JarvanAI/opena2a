@@ -248,3 +248,32 @@ class LaunchTests(unittest.TestCase):
         ), use_agyw=False)
         self.assertEqual(launch.launch_argv(spec, worktree='current', spec_file='fixture path', account=codex)[-2:],
                          ['--effort', 'high'])
+        grok = Account('<grok-a>', 'grok', 'supergrokpro', 'fixture-grok', None, True)
+        grok_spec = launch.launch_for(SimpleNamespace(
+            agent='grok', account=grok.id, cli_model_id='grok-4.7-build-fast', effort='high', covers=('worker',),
+        ), use_agyw=False)
+        self.assertEqual(grok_spec.method, 'orca')
+        self.assertEqual(
+            launch.launch_argv(grok_spec, worktree='current', spec_file='fixture path', account=grok),
+            ['orca', 'orchestration', 'worker-start', '--agent', 'grok', '--model', 'grok-4.7-build-fast',
+             '--worktree', 'current', '--spec-file', 'fixture path', '--effort', 'high'],
+        )
+        dsh_spec = launch.launch_for(SimpleNamespace(
+            agent='dsh', account='<dsh>', cli_model_id='deepseek-flash', effort=None, covers=('worker',),
+        ), use_agyw=False)
+        self.assertEqual(dsh_spec.method, 'launch_unverified')
+
+    def test_checked_launch_verifies_active_grok_account(self):
+        grok_a = Account('<grok-a>', 'grok', 'supergrokpro', 'fixture-grok-a', None, True)
+        grok_b = Account('<grok-b>', 'grok', 'grokpro', 'fixture-grok-b', None, True)
+        spec = launch.launch_for(SimpleNamespace(
+            agent='grok', account=grok_a.id, cli_model_id='grok-4.7-build-fast', effort='high', covers=('worker',),
+        ), use_agyw=False)
+        with patch('opena2a.router.launch.latest_active', return_value={'grok': SimpleNamespace(account=grok_a.id)}):
+            with launch.checked_launch(None, spec, [grok_a, grok_b], grok_a.id, now='2030-01-01T12:00:00Z') as chosen:
+                self.assertEqual(chosen, grok_a)
+        with patch('opena2a.router.launch.latest_active', return_value={'grok': SimpleNamespace(account=grok_b.id)}):
+            with self.assertRaises(launch.LaunchError) as caught:
+                with launch.checked_launch(None, spec, [grok_a, grok_b], grok_a.id, now='2030-01-01T12:00:00Z'):
+                    pass
+            self.assertEqual(caught.exception.code, 'launch_active_account_changed')

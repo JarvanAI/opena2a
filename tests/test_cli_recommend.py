@@ -891,3 +891,45 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(result['scope_kind'], 'registered_rootorcs')
         self.assertEqual(result['run_count'], 2)
         self.assertEqual(result['counts']['unrecorded'], 2)
+
+    def test_dispatch_auto_launches_grok_worker_with_effort(self):
+        (self.config / 'accounts.toml').write_text(
+            '[[account]]\nid = "<grok-test>"\nagent = "grok"\nplan = "supergrokpro"\ngrok_account = "fixture-grok"\n',
+            encoding='utf-8',
+        )
+        collect(
+            self.conn,
+            runner=lambda argv: 'You are logged in with grok.com.\n  * grok-4.7-build-fast (default)\n',
+            agents=['grok'],
+            now=NOW,
+        )
+        save_snapshot(self.conn, 5, [{
+            'slug': 'grok-4-7-high', 'name': 'Fixture Grok 4.7 High',
+            'evaluations': {'artificial_analysis_intelligence_index': 51.0},
+            'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 0.8}},
+        }], NOW)
+        _save_run(self.conn, 'grok-switch', NOW, ParseResult(active={'grok': '<grok-test>'}), None)
+        _save_run(
+            self.conn, 'orca', NOW,
+            ParseResult(observations=[Observation('<grok-test>', 'grok', 'default', 'weekly', 12.0, RESET, NOW)]),
+            None,
+        )
+        self.enterContext(patch('opena2a.cli_dispatch._clock', return_value=(NOW, date(2030, 1, 1))))
+        receipt = {
+            'dispatchId': 'ctx_grok_auto', 'taskId': 'task_grok_auto', 'runId': 'run_fixture',
+            'state': 'ready', 'agent': 'grok', 'model': 'grok-4.7-build-fast', 'effort': 'high',
+        }
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': ''}),
+              patch('opena2a.cli_dispatch.call_orca', return_value=receipt) as orca):
+            code, out, err = self.invoke(
+                'dispatch', '--role', 'worker', '--task', 'implement',
+                '--', '--worktree', 'current', '--spec', 'Fixture grok task',
+            )
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('dispatched ctx_grok_auto', out)
+        argv = orca.call_args.args[0]
+        self.assertEqual(
+            argv,
+            ['orca', 'orchestration', 'worker-start', '--agent', 'grok', '--model', 'grok-4.7-build-fast',
+             '--effort', 'high', '--worktree', 'current', '--spec', 'Fixture grok task', '--json'],
+        )

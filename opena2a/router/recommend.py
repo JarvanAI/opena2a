@@ -573,9 +573,8 @@ def recommend(
                         reasons.append(reason('R-active-account', 'isolated_profile_configured'))
                     if agent == 'cursor' and plan == 'legacy':
                         reasons.append(reason('R-worker-order', 'cursor_shared_pool'))
-                    if agent in ('grok', 'dsh'):
-                        reasons.append(reason('R-launch', 'launch_unverified'))
                     if agent == 'dsh':
+                        reasons.append(reason('R-launch', 'launch_unverified'))
                         reasons.append(reason('R-worker-order', 'low_marginal_cost'))
                     if posture != 'normal':
                         reasons.append(reason('R-quota-posture', 'fast_review' if posture == 'push' else 'save_quota'))

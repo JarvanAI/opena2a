@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .recommend import Candidate
 
 _TERMINAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
-_GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor'})
+_GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor', 'grok'})
 _AGY_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 _CONVERSATION = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _AGY_STATE = Path('.gemini/antigravity-cli')
@@ -56,7 +56,7 @@ class LaunchSpec:
     def __post_init__(self):
         supported = (
             (self.method == 'existing_rootorc' and self.agent == 'claude')
-            or (self.method == 'launch_unverified' and self.agent in ('grok', 'dsh'))
+            or (self.method == 'launch_unverified' and self.agent == 'dsh')
             or (self.method == 'orca' and self.agent in _GENERIC_AGENTS)
             or (self.method == 'agyw' and self.agent == 'antigravity')
         )
@@ -113,7 +113,7 @@ def _generic_dispatch(spec: LaunchSpec, worktree: str, spec_file: str) -> list[s
 
 def worker_selection(spec: LaunchSpec, *, options=()) -> list[str]:
     argv = ['--agent', spec.agent, '--model', spec.cli_model_id, *options]
-    if spec.agent == 'codex' and spec.effort is not None:
+    if spec.agent in ('codex', 'grok') and spec.effort is not None:
         argv.extend(['--effort', spec.effort])
     return argv
 
@@ -186,7 +186,7 @@ def checked_launch(conn, spec, accounts, account_id, *, now=None, quota_rules=No
         if account is None:
             raise LaunchError('launch_account_mismatch')
         guard_paused(account)
-        if spec.method == 'orca' and spec.agent in ('antigravity', 'codex'):
+        if spec.method == 'orca' and spec.agent in ('antigravity', 'codex', 'grok'):
             rules = quota_rules or load_quota_rules()
             active = latest_active(conn, accounts, now or format_utc(), rules)[spec.agent]
             if active.account != account.id:
