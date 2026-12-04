@@ -7,6 +7,7 @@ from socketserver import TCPServer
 import threading
 import time
 import tomllib
+from urllib.parse import urlsplit
 
 from .directory import read_directory
 from .paths import config_dir
@@ -95,6 +96,22 @@ def _read_strategy():
     return strategy_view(data_dir() / 'strategy')
 
 
+def _switch_strategy(name):
+    from .paths import data_dir
+    from .router.rules import set_active_strategy_profile
+    from .strategy import snapshot
+    from .strategy_view import strategy_view
+
+    set_active_strategy_profile(name)
+    root = data_dir() / 'strategy'
+    label = f'switch-{name}' if name else 'switch-default'
+    snapshot(root, label)
+    return strategy_view(root)
+
+
+_MAX_POST_BYTES = 4096
+
+
 def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_host=None):
     """Bind the read-only Web UI; a supplied directory snapshot keeps demo mode offline."""
     if snapshot is None:
@@ -135,19 +152,32 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_h
             self.send_header('Content-Security-Policy', "default-src 'self'")
             super().end_headers()
 
-        def _respond(self, status, body=b'', mime='text/plain; charset=utf-8'):
+        def _respond(self, status, body=b'', mime='text/plain; charset=utf-8', *, allow='GET'):
             self.send_response(status)
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             if status == 405:
-                self.send_header('Allow', 'GET')
+                self.send_header('Allow', allow)
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
 
+        def _same_origin_post(self):
+            origin = self.headers.get('Origin')
+            if origin is None:
+                return True
+            parsed = urlsplit(origin)
+            if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                return False
+            host_header = (self.headers.get('Host') or '').lower()
+            return parsed.netloc.lower() == host_header
+
         def do_GET(self):
             path = self.path.split('?', 1)[0]
+            if path == '/api/strategy/use':
+                self._respond(405, b'method_not_allowed', allow='POST')
+                return
             route = api.get(path)
             if route is not None:
                 read_snapshot, error_message = route
@@ -169,9 +199,71 @@ def create_server(config, port=8765, *, host='127.0.0.1', snapshot=None, serve_h
                 return
             self._respond(200, body, resource[1])
 
+        def do_POST(self):
+            from .router.rules import RouteRulesError
+
+            path = self.path.split('?', 1)[0]
+            if path != '/api/strategy/use':
+                self._respond(405, b'method_not_allowed', allow='GET')
+                return
+            if snapshot is not None:
+                self._respond(403, json.dumps({'error': 'demo_mode_readonly'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            if not self._same_origin_post():
+                self._respond(403, json.dumps({'error': 'origin_rejected'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if ctype != 'application/json':
+                self._respond(415, json.dumps({'error': 'json_required'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self._respond(400, json.dumps({'error': 'invalid_content_length'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            if length <= 0 or length > _MAX_POST_BYTES:
+                self._respond(400, json.dumps({'error': 'invalid_body_size'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode('utf-8'))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                self._respond(400, json.dumps({'error': 'invalid_json'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            if not isinstance(payload, dict) or set(payload.keys()) != {'strategy'}:
+                self._respond(400, json.dumps({'error': 'invalid_arguments'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            selected = payload['strategy']
+            if selected is not None and not isinstance(selected, str):
+                self._respond(400, json.dumps({'error': 'strategy_profile_invalid'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            try:
+                view = _switch_strategy(selected)
+            except RouteRulesError as error:
+                self._respond(400, json.dumps({'error': error.code}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            except Exception:
+                self._respond(500, json.dumps({'error': 'strategy_switch_failed'}).encode('utf-8'),
+                              'application/json; charset=utf-8')
+                return
+            self._respond(200, json.dumps(view, ensure_ascii=True).encode('utf-8'),
+                          'application/json; charset=utf-8')
+
         def __getattr__(self, name):
             if name.startswith('do_'):
-                return lambda: self._respond(405, b'method_not_allowed')
+                def _reject():
+                    path = self.path.split('?', 1)[0]
+                    allow = 'POST' if path == '/api/strategy/use' else 'GET'
+                    self._respond(405, b'method_not_allowed', allow=allow)
+                return _reject
             raise AttributeError(name)
 
     return _NumericHTTPServer((host, port), Handler)

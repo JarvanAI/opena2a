@@ -3,6 +3,7 @@ const {test} = require('node:test');
 const {
   groupRoutes, splitRoutes, routeLabel, routeDifficulty, routeDomain,
   ruleInfo, reviewViewModel, renderRoutes, renderReview, renderLifecycle,
+  renderStrategySwitcher, strategyDisplayName,
 } = require('../opena2a/web/strategy.js');
 
 test('orders suborc specialty right after suborc and merges identical strategies', () => {
@@ -298,6 +299,45 @@ test('renderRoutes partitions base and domain tables safely without innerHTML', 
     assert.equal(elements.get('domain-routes-section').hidden, true);
     assert.equal(elements.get('removed-routes').children.length, 0);
     assert.equal(elements.get('removed-routes-section').hidden, true);
+  } finally {
+    delete global.document;
+  }
+});
+
+test('renderStrategySwitcher renders options safely and disables button until selection changes', () => {
+  const elements = new Map();
+  const makeEl = (tag) => ({
+    tagName: tag,
+    value: '',
+    textContent: '',
+    hidden: false,
+    disabled: false,
+    children: [],
+    set innerHTML(value) { assert.fail('unsafe HTML assignment: ' + value); },
+    replaceChildren(...nodes) { this.children = nodes; },
+  });
+  global.document = {
+    createElement: makeEl,
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeEl('div'));
+      return elements.get(id);
+    },
+  };
+  try {
+    renderStrategySwitcher({
+      active_strategy: 'personal',
+      available_strategies: ['agent-team', 'personal'],
+    });
+    assert.equal(elements.get('strategy-switcher').hidden, false);
+    const select = elements.get('strategy-select');
+    assert.deepEqual(select.children.map((opt) => opt.value), ['agent-team', 'personal', '']);
+    assert.equal(select.value, 'personal');
+    assert.equal(elements.get('strategy-switch-btn').disabled, true);
+    assert.equal(strategyDisplayName('agent-team'), 'agent-team');
+    assert.equal(strategyDisplayName(null), '默认规则（recommend.toml）');
+
+    renderStrategySwitcher({demo: true, available_strategies: ['personal']});
+    assert.equal(elements.get('strategy-switcher').hidden, true);
   } finally {
     delete global.document;
   }

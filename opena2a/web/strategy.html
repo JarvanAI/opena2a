@@ -31,6 +31,11 @@
         </div>
       </div>
       <div class="header-actions">
+        <div id="strategy-switcher" class="strategy-switcher" hidden>
+          <label for="strategy-select" class="switcher-label">策略档案</label>
+          <select id="strategy-select" class="strategy-select" aria-label="选择策略档案"></select>
+          <button id="strategy-switch-btn" type="button" class="btn-primary" disabled>切换策略</button>
+        </div>
         <button id="reload" type="button">刷新快照</button>
       </div>
     </header>
@@ -211,6 +216,19 @@
         <p id="rule-dialog-premise"></p>
       </div>
       <p id="rule-dialog-protect-note" class="rule-dialog-note" hidden></p>
+    </dialog>
+
+    <dialog id="strategy-confirm-dialog" class="rule-dialog confirm-dialog" aria-labelledby="strategy-confirm-title">
+      <div class="rule-dialog-head">
+        <h3 id="strategy-confirm-title">确认切换生效策略</h3>
+        <button id="strategy-confirm-close" type="button" class="dialog-close" aria-label="关闭切换确认">关闭</button>
+      </div>
+      <p id="strategy-confirm-summary" class="confirm-summary"></p>
+      <p id="strategy-confirm-error" class="confirm-error" hidden role="alert"></p>
+      <div class="confirm-actions">
+        <button id="strategy-confirm-cancel" type="button">取消</button>
+        <button id="strategy-confirm-ok" type="button" class="btn-primary">确认切换</button>
+      </div>
     </dialog>
   </main>
 </body>

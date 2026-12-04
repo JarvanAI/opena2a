@@ -60,6 +60,8 @@ const RULE_TITLES = {
 };
 
 let currentRuleCatalog = {};
+let currentActiveStrategy = null;
+let currentAvailableStrategies = [];
 
 function node(tag, text, cssClass) {
   const element = document.createElement(tag);
@@ -615,6 +617,140 @@ function renderReview(review) {
   findings.replaceChildren(...view.findings.map(text => node('li', text)));
 }
 
+function strategyDisplayName(name) {
+  return name ? name : '默认规则（recommend.toml）';
+}
+
+function updateSwitchButtonState() {
+  const select = byId('strategy-select');
+  const button = byId('strategy-switch-btn');
+  if (!select || !button) return;
+  const currentValue = currentActiveStrategy || '';
+  button.disabled = select.value === currentValue;
+}
+
+function renderStrategySwitcher(view) {
+  const container = byId('strategy-switcher');
+  const select = byId('strategy-select');
+  if (!container || !select) return;
+  const profiles = Array.isArray(view?.available_strategies)
+    ? view.available_strategies.filter((item) => typeof item === 'string' && item)
+    : [];
+  currentActiveStrategy = typeof view?.active_strategy === 'string' && view.active_strategy
+    ? view.active_strategy
+    : null;
+  currentAvailableStrategies = profiles;
+  if (view?.demo || !profiles.length) {
+    container.hidden = true;
+    select.replaceChildren();
+    return;
+  }
+  const options = [];
+  for (const name of profiles) {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name === currentActiveStrategy ? `${name}（当前）` : name;
+    options.push(opt);
+  }
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = currentActiveStrategy === null
+    ? '默认规则（当前）'
+    : '默认规则（recommend.toml）';
+  options.push(defaultOpt);
+  select.replaceChildren(...options);
+  select.value = currentActiveStrategy || '';
+  container.hidden = false;
+  updateSwitchButtonState();
+}
+
+function applyStrategyView(view, noticePrefix) {
+  const status = byId('snapshot-status');
+  currentRuleCatalog = view.rule_catalog || {};
+  renderStrategySwitcher(view);
+  renderDispatchAudit(view.dispatch_audit);
+  byId('route-section').hidden = !view.snapshot;
+  byId('details').hidden = !view.snapshot;
+  if (!view.snapshot) {
+    status.textContent = view.demo ? '演示模式不读取私有策略快照。' : '暂无策略快照。';
+    return;
+  }
+  const profilePrefix = view.active_strategy ? `策略 ${view.active_strategy} · ` : '';
+  status.textContent = `${noticePrefix || ''}${profilePrefix}快照 ${view.snapshot} · ${view.captured_at}`;
+  renderRoutes(view);
+  renderExpectations(view.expectations);
+  renderLifecycle(view.rule_lifecycle);
+  renderCoverage(view);
+  renderReview(view.llm_review);
+}
+
+function openSwitchConfirmDialog() {
+  const select = byId('strategy-select');
+  const dialog = byId('strategy-confirm-dialog');
+  if (!select || !dialog) return;
+  const target = select.value || null;
+  if (target === currentActiveStrategy) return;
+  const summary = byId('strategy-confirm-summary');
+  const errBox = byId('strategy-confirm-error');
+  const okBtn = byId('strategy-confirm-ok');
+  const cancelBtn = byId('strategy-confirm-cancel');
+  summary.textContent = `确认将全局生效策略从「${strategyDisplayName(currentActiveStrategy)}」切换为「${strategyDisplayName(target)}」？切换后会立即生成新快照并按新策略路由所有 recommend 请求与守护服务。`;
+  errBox.hidden = true;
+  errBox.textContent = '';
+  okBtn.disabled = false;
+  okBtn.textContent = '确认切换';
+  cancelBtn.disabled = false;
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
+function closeSwitchConfirmDialog() {
+  const dialog = byId('strategy-confirm-dialog');
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') {
+    dialog.close();
+  } else {
+    dialog.removeAttribute('open');
+  }
+}
+
+async function confirmSwitchStrategy() {
+  const select = byId('strategy-select');
+  const okBtn = byId('strategy-confirm-ok');
+  const cancelBtn = byId('strategy-confirm-cancel');
+  const errBox = byId('strategy-confirm-error');
+  if (!select || !okBtn) return;
+  const target = select.value || null;
+  okBtn.disabled = true;
+  cancelBtn.disabled = true;
+  okBtn.textContent = '切换中…';
+  errBox.hidden = true;
+  errBox.textContent = '';
+  try {
+    const response = await fetch('/api/strategy/use', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ strategy: target }),
+      cache: 'no-store',
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.error || 'strategy_switch_failed');
+    }
+    closeSwitchConfirmDialog();
+    applyStrategyView(body, '已切换 · ');
+  } catch (error) {
+    errBox.textContent = `切换失败：${error && error.message ? error.message : 'strategy_switch_failed'}`;
+    errBox.hidden = false;
+    okBtn.disabled = false;
+    cancelBtn.disabled = false;
+    okBtn.textContent = '确认切换';
+  }
+}
+
 async function refresh() {
   const reload = byId('reload');
   const status = byId('snapshot-status');
@@ -624,21 +760,7 @@ async function refresh() {
     const response = await fetch('/api/strategy', { cache: 'no-store' });
     if (!response.ok) throw new Error('strategy_unavailable');
     const view = await response.json();
-    currentRuleCatalog = view.rule_catalog || {};
-    renderDispatchAudit(view.dispatch_audit);
-    byId('route-section').hidden = !view.snapshot;
-    byId('details').hidden = !view.snapshot;
-    if (!view.snapshot) {
-      status.textContent = view.demo ? '演示模式不读取私有策略快照。' : '暂无策略快照。';
-      return;
-    }
-    const profilePrefix = view.active_strategy ? `策略 ${view.active_strategy} · ` : '';
-    status.textContent = `${profilePrefix}快照 ${view.snapshot} · ${view.captured_at}`;
-    renderRoutes(view);
-    renderExpectations(view.expectations);
-    renderLifecycle(view.rule_lifecycle);
-    renderCoverage(view);
-    renderReview(view.llm_review);
+    applyStrategyView(view);
   } catch (_) {
     renderDispatchAudit(null);
     status.className = 'warning';
@@ -660,6 +782,38 @@ function bindInteractions() {
         || event.clientY < rect.top || event.clientY > rect.bottom;
       if (outside) {
         dialog.close ? dialog.close() : dialog.removeAttribute('open');
+      }
+    });
+  }
+  const select = byId('strategy-select');
+  const switchBtn = byId('strategy-switch-btn');
+  const confirmDialog = byId('strategy-confirm-dialog');
+  const confirmOk = byId('strategy-confirm-ok');
+  const confirmCancel = byId('strategy-confirm-cancel');
+  const confirmClose = byId('strategy-confirm-close');
+  if (select) {
+    select.addEventListener('change', updateSwitchButtonState);
+  }
+  if (switchBtn) {
+    switchBtn.addEventListener('click', openSwitchConfirmDialog);
+  }
+  if (confirmOk) {
+    confirmOk.addEventListener('click', confirmSwitchStrategy);
+  }
+  if (confirmCancel) {
+    confirmCancel.addEventListener('click', closeSwitchConfirmDialog);
+  }
+  if (confirmClose) {
+    confirmClose.addEventListener('click', closeSwitchConfirmDialog);
+  }
+  if (confirmDialog) {
+    confirmDialog.addEventListener('click', (event) => {
+      if (event.target !== confirmDialog || !confirmDialog.getBoundingClientRect) return;
+      const rect = confirmDialog.getBoundingClientRect();
+      const outside = event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom;
+      if (outside) {
+        closeSwitchConfirmDialog();
       }
     });
   }
@@ -685,6 +839,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     groupRoutes, splitRoutes, routeLabel, routeDifficulty, routeDomain,
     ruleInfo, reviewViewModel, renderRoutes, renderReview, renderLifecycle,
+    renderStrategySwitcher, strategyDisplayName,
   };
 }
 if (typeof document !== 'undefined') {

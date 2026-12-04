@@ -57,8 +57,8 @@ class StrategyDashboardTests(unittest.TestCase):
         client = HTTPConnection('127.0.0.1', httpd.server_port, timeout=3)
         self.addCleanup(client.close)
 
-        def request(path, method='GET', headers=None):
-            client.request(method, path, headers=headers or {})
+        def request(path, method='GET', headers=None, body=None):
+            client.request(method, path, body=body, headers=headers or {})
             response = client.getresponse()
             return response.status, dict(response.getheaders()), response.read()
 
@@ -587,3 +587,68 @@ summary = "Hard review security expectation outside 9-row matrix"
         failed = json.loads(app('/api/strategy')[2])['llm_review']
         self.assertEqual((failed['status'], failed['error_code']), ('failed', 'review_timeout'))
         self.assertEqual((failed['summary'], failed['findings']), (None, []))
+
+    def test_strategy_use_endpoint_switches_profile_and_enforces_guards(self):
+        strategies = self.config / 'strategies'
+        strategies.mkdir(mode=0o700)
+        base = RULES_PATH.read_text(encoding='utf-8')
+        (strategies / 'alpha.toml').write_text(
+            base.replace('basis = "Reference policy"', 'basis = "Human 2030-05-05"', 1),
+            encoding='utf-8',
+        )
+        (strategies / 'beta.toml').write_text(
+            base.replace('basis = "Reference policy"', 'basis = "Human 2030-06-06"', 1),
+            encoding='utf-8',
+        )
+        app = self.app()
+        # GET /api/strategy/use is rejected with 405 Allow: POST.
+        status, headers, _ = app('/api/strategy/use', 'GET')
+        self.assertEqual((status, headers['Allow']), (405, 'POST'))
+        # Non-JSON Content-Type rejected.
+        status, _, body = app('/api/strategy/use', 'POST', headers={'Content-Type': 'text/plain'}, body=b'{}')
+        self.assertEqual(status, 415)
+        self.assertEqual(json.loads(body)['error'], 'json_required')
+        # Cross-origin rejected.
+        status, _, body = app(
+            '/api/strategy/use', 'POST',
+            headers={'Content-Type': 'application/json', 'Origin': 'https://evil.example'},
+            body=json.dumps({'strategy': 'alpha'}).encode('utf-8'),
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)['error'], 'origin_rejected')
+        # Missing/invalid profile rejected.
+        status, _, body = app(
+            '/api/strategy/use', 'POST',
+            headers={'Content-Type': 'application/json'},
+            body=json.dumps({'strategy': 'nonexistent'}).encode('utf-8'),
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)['error'], 'strategy_profile_missing')
+        # Valid switch succeeds, captures a fresh snapshot, and returns updated view.
+        status, _, body = app(
+            '/api/strategy/use', 'POST',
+            headers={'Content-Type': 'application/json'},
+            body=json.dumps({'strategy': 'beta'}).encode('utf-8'),
+        )
+        self.assertEqual(status, 200, body)
+        view = json.loads(body)
+        self.assertEqual(view['active_strategy'], 'beta')
+        self.assertEqual(view['available_strategies'], ['alpha', 'beta'])
+        self.assertEqual(view['rule_catalog']['R-rootorc-chain']['basis'], 'Human 2030-06-06')
+        # Switch back to default (null).
+        status, _, body = app(
+            '/api/strategy/use', 'POST',
+            headers={'Content-Type': 'application/json'},
+            body=json.dumps({'strategy': None}).encode('utf-8'),
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(json.loads(body)['active_strategy'])
+        # Demo mode rejects POST /api/strategy/use with 403.
+        demo_app = self.app(demo=True)
+        status, _, body = demo_app(
+            '/api/strategy/use', 'POST',
+            headers={'Content-Type': 'application/json'},
+            body=json.dumps({'strategy': 'alpha'}).encode('utf-8'),
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)['error'], 'demo_mode_readonly')
