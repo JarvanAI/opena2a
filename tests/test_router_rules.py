@@ -303,3 +303,29 @@ text = "unnumbered record"
                 with self.assertRaises(routing.RouteRulesError) as caught:
                     routing.load_route_rules(path)
                 self.assertEqual(caught.exception.code, code)
+
+    def test_worker_difficulty_models_and_defaults_validate_and_resolve(self):
+        base = routing.RULES_PATH.read_text(encoding='utf-8')
+        extra = (
+            'defaults = ["codex/gpt-6.2-sol/high"]\n'
+            'difficulty_models = { standard = ["grok/grok-4.7-build-fast/high", "cursor/grok-4.7-high"], '
+            'hard = ["codex/gpt-6.2-sol/high", "grok/grok-4.7-build-fast/high"] }\n'
+            'difficulty_defaults = { standard = ["grok/grok-4.7-build-fast/high", "cursor/grok-4.7-high"], '
+            'hard = ["codex/gpt-6.2-sol/high"] }'
+        )
+        rules = routing.load_route_rules(
+            self.write('worker-diff.toml', base.replace('defaults = ["codex/gpt-6.2-sol/high"]', extra, 1)),
+        )
+        self.assertTrue(rules.has_worker_difficulties)
+        self.assertEqual([item.agent for item in rules.worker_models_for('standard')], ['grok', 'cursor'])
+        self.assertEqual([item.agent for item in rules.worker_models_for('hard')], ['codex', 'grok'])
+        self.assertEqual(rules.preferred_combos('worker', 'implement', difficulty='standard')[0].agent, 'grok')
+        self.assertEqual(rules.preferred_combos('worker', 'implement', difficulty='hard')[0].agent, 'codex')
+        bad = base.replace(
+            'defaults = ["codex/gpt-6.2-sol/high"]',
+            'defaults = ["codex/gpt-6.2-sol/high"]\ndifficulty_defaults = { extreme = ["codex/gpt-6.2-sol/high"] }',
+            1,
+        )
+        with self.assertRaises(routing.RouteRulesError) as caught:
+            routing.load_route_rules(self.write('worker-diff-bad.toml', bad))
+        self.assertEqual(caught.exception.code, 'field')

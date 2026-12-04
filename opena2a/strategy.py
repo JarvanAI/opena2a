@@ -19,7 +19,7 @@ from .router.capacity import UNCERTAIN_FLAGS
 from .router.dispatch_audit import latest_audit
 from .router.recommend import Candidate, RouteRequest, recommend
 from .router.rules import (
-    LEGACY_TASK_ALIASES, ROLES, RULES_PATH, RouteRulesError, effective_rules_path, load_route_rules,
+    DIFFICULTIES, LEGACY_TASK_ALIASES, ROLES, RULES_PATH, RouteRulesError, effective_rules_path, load_route_rules,
 )
 from .store import open_db, open_db_readonly
 from .strategy_config import load_expectations, load_settings
@@ -257,7 +257,9 @@ def evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today)
         yield from evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today)
         return
     requests = [RouteRequest('rootorc', task, difficulty='standard') for task in sorted(rules.tasks_for_role('rootorc'))]
-    requests.extend(RouteRequest('worker', task, difficulty='standard') for task in sorted(rules.tasks_for_role('worker')))
+    worker_diffs = DIFFICULTIES if rules.has_worker_difficulties else ('standard',)
+    for diff in worker_diffs:
+        requests.extend(RouteRequest('worker', task, difficulty=diff) for task in sorted(rules.tasks_for_role('worker')))
     requests.extend(RouteRequest('suborc', task, difficulty='standard') for task in sorted(rules.daily_tasks))
     for task in sorted(rules.super_tasks):
         requests.append(RouteRequest('suborc', task, difficulty='hard'))
@@ -280,8 +282,10 @@ def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
         root_task = 'design' if 'design' in rules.daily_tasks else min(rules.daily_tasks)
         hard_anchor = 'design' if 'design' in rules.super_tasks else min(rules.super_tasks)
         requests = [RouteRequest('rootorc', root_task, difficulty='standard')]
-        for task in _ordered_subset(('implement',), rules.worker_tasks or ('implement',)):
-            requests.append(RouteRequest('worker', task, difficulty='standard'))
+        worker_diffs = DIFFICULTIES if rules.has_worker_difficulties else ('standard',)
+        for diff in worker_diffs:
+            for task in _ordered_subset(('implement',), rules.worker_tasks or ('implement',)):
+                requests.append(RouteRequest('worker', task, difficulty=diff))
         for task in _ordered_subset(('investigation', 'design', 'review'), rules.daily_tasks):
             requests.append(RouteRequest('suborc', task, difficulty='standard'))
         hard_tasks = [task for task in _ordered_subset(('design', 'review'), rules.super_tasks) if task != 'investigation']

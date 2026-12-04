@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..catalog.inventory import latest_inventory
 from ..paths import config_dir
-from ..router.rules import RULES_PATH, RouteRulesError, effective_rules_path
+from ..router.rules import ACTIVE_PROFILE_FILE, RULES_PATH, RouteRulesError, effective_rules_path
 from ..strategy import (
     audit, compare_snapshots, confirmed_snapshot, latest_audit, latest_snapshots, manually_reviewed,
     read_snapshot, save_snapshot, select_snapshots,
@@ -41,6 +41,8 @@ def _fingerprint(conn, rules_path, inputs, *, routing=False) -> str:
         'expectations': config_dir() / EXPECTATIONS_FILE,
     }
     data = {name: _file_digest(files[name]) for name in inputs if name in files}
+    if 'rules' in inputs:
+        data['active_strategy'] = _file_digest(config_dir() / ACTIVE_PROFILE_FILE)
     if 'aa' in inputs:
         row = conn.execute('SELECT id, fetched_at FROM aa_snapshots ORDER BY id DESC LIMIT 1').fetchone()
         data['aa'] = list(row) if row else None

@@ -12,7 +12,10 @@ import sys
 from .cli_recommend import FixedErrorParser, print_route_error
 from .paths import data_dir
 from .quota.accounts import AccountError
-from .router.rules import RouteRulesError, load_route_rules
+from .router.rules import (
+    RouteRulesError, active_strategy_profile, effective_rules_path, list_strategy_profiles,
+    load_route_rules, set_active_strategy_profile,
+)
 from .runner import CommandError
 from .store import StoreError, open_db
 from .strategy import CHOICE_FIELDS, audit, compare, confirm, mark_reviewed, read_snapshot, select_snapshots, snapshot
@@ -203,8 +206,17 @@ def main(argv: list[str] | None = None) -> int:
     lifecycle.add_argument('--outcome', choices=('approved', 'overridden'),
                            help='Use approved when Human approved the proposal unchanged.')
     commands.add_parser('version', help='Print the effective strategy version.')
+    profiles_cmd = commands.add_parser('profiles', help='List saved local strategy profiles and the active selection.')
+    profiles_cmd.add_argument('--json', action='store_true')
+    use_cmd = commands.add_parser('use', help='Switch the active local strategy profile.')
+    use_target = use_cmd.add_mutually_exclusive_group(required=True)
+    use_target.add_argument('name', nargs='?', help='Profile name under ~/.config/opena2a/strategies/<name>.toml.')
+    use_target.add_argument('--default', action='store_true', help='Clear the active profile and fall back to recommend.toml/default.')
+    use_cmd.add_argument('--json', action='store_true')
     for command in (capture, check):
-        command.add_argument('--rules', type=Path, help='Preview an alternate routing rules TOML file.')
+        rules_group = command.add_mutually_exclusive_group()
+        rules_group.add_argument('--rules', type=Path, help='Preview an alternate routing rules TOML file.')
+        rules_group.add_argument('--strategy', help='Preview a saved local strategy profile by name.')
         command.add_argument('--expectations', type=Path, help='Preview an alternate private expectations file.')
     approval = commands.add_parser('confirm', help='Record a checked snapshot after Human confirmation.')
     approval.add_argument('--snapshot', required=True, help='Filename of a private strategy snapshot.')
@@ -226,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
         root = data_dir() / 'strategy'
         if args.command == 'snapshot':
-            print(snapshot(root, args.label, rules_path=args.rules, expectations_path=args.expectations))
+            rules_path = effective_rules_path(args.strategy) if args.strategy else args.rules
+            print(snapshot(root, args.label, rules_path=rules_path, expectations_path=args.expectations))
         elif args.command == 'check':
             dispatch = None
             if args.run:
@@ -235,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
 
                 with closing(open_db()) as conn:
                     dispatch = audit_run(conn, args.run, None, format_utc())
-            data = audit(rules_path=args.rules, expectations_path=args.expectations, dispatch=dispatch)
+            rules_path = effective_rules_path(args.strategy) if args.strategy else args.rules
+            data = audit(rules_path=rules_path, expectations_path=args.expectations, dispatch=dispatch)
             report = data['expectations']
             if args.json:
                 print(json.dumps({**report, 'rule_lifecycle': data['rule_lifecycle']}, ensure_ascii=False))
@@ -260,6 +274,27 @@ def main(argv: list[str] | None = None) -> int:
             with closing(open_db()) as conn:
                 version = refresh_version(conn, now, today)
             print(version)
+        elif args.command == 'profiles':
+            active = active_strategy_profile()
+            profiles = list(list_strategy_profiles())
+            resolved = effective_rules_path()
+            payload = {'active': active, 'profiles': profiles, 'effective_file': resolved.name}
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                if not profiles:
+                    print(f'No saved strategy profiles (active: {active or "default"})')
+                for name in profiles:
+                    marker = '* ' if name == active else '  '
+                    print(f'{marker}{name}')
+        elif args.command == 'use':
+            selected = None if args.default else args.name
+            resolved = set_active_strategy_profile(selected)
+            payload = {'active': selected, 'effective_file': resolved.name}
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                print(selected or 'default')
         elif args.command == 'confirm':
             receipt = confirm(root, args.snapshot)
             print(receipt['snapshot'])

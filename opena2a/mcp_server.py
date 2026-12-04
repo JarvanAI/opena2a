@@ -20,16 +20,16 @@ class _InvalidParams(ValueError):
     pass
 
 
-def _recommend(role, task, specialty=None, difficulty=None, domain=None, include_reservations=False):
+def _recommend(role, task, specialty=None, difficulty=None, domain=None, include_reservations=False, strategy=None):
     from .cli_recommend import _clock, build_routing_catalog
     from .quota.accounts import load_accounts
     from .quota.forecast import load_quota_rules
     from .router.recommend import RouteRequest, recommend
-    from .router.rules import RouteRulesError, load_route_rules
+    from .router.rules import RouteRulesError, effective_rules_path, load_route_rules
     from .store import open_db_readonly
 
-    rules = load_route_rules()
     try:
+        rules = load_route_rules(effective_rules_path(strategy) if strategy is not None else None)
         rules.normalize_request(role, task, specialty=specialty, difficulty=difficulty, domain=domain)
     except RouteRulesError:
         raise _InvalidParams from None
@@ -248,6 +248,7 @@ _TOOLS = {
                            'difficulty': {**_TEXT, 'enum': ['standard', 'hard']},
                            'domain': {**_TEXT, 'enum': ['security', '3d']},
                            'specialty': _TEXT,
+                           'strategy': _TEXT,
                            'include_reservations': {'type': 'boolean', 'default': False}}, ('role', 'task')),
     'opena2a_registry_list': (_registry_list, 'List agents in the configured registry scope.',
                               {'role': _TEXT, 'brand': _TEXT, 'project': _TEXT,

@@ -454,3 +454,47 @@ summary = "Fixture private rule summary"
         fp1 = _fingerprint(self.conn, local, ('aa', 'inventory', 'accounts', 'rules'), routing=True)
         fp2 = _fingerprint(self.conn, local, ('aa', 'inventory', 'accounts', 'rules'), routing=True)
         self.assertEqual(fp1, fp2)
+
+    def test_strategy_profiles_list_use_and_preview_flag(self):
+        from opena2a.strategy_view import strategy_view
+
+        strategies = self.data.parent / 'config' / 'strategies'
+        strategies.mkdir(mode=0o700)
+        base = RULES_PATH.read_text(encoding='utf-8')
+        (strategies / 'alpha.toml').write_text(
+            base.replace('basis = "Reference policy"', 'basis = "Human 2030-03-03"', 1),
+            encoding='utf-8',
+        )
+        (strategies / 'beta.toml').write_text(
+            base.replace('basis = "Reference policy"', 'basis = "Human 2030-04-04"', 1),
+            encoding='utf-8',
+        )
+        code, out, err = self.invoke('profiles', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out), {'active': None, 'profiles': ['alpha', 'beta'], 'effective_file': 'recommend.toml'})
+
+        code, out, err = self.invoke('use', 'alpha', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out), {'active': 'alpha', 'effective_file': 'alpha.toml'})
+        self.assertEqual(load_route_rules().metadata['R-rootorc-chain'].basis, 'Human 2030-03-03')
+
+        # Preview --strategy beta without switching active profile.
+        preview = self.snapshot('--strategy', 'beta', '--label', 'beta-preview')
+        preview_data = json.loads(preview.read_text(encoding='utf-8'))
+        self.assertTrue(preview_data['preview'])
+        self.assertEqual(preview_data['rule_metadata']['R-rootorc-chain']['basis'], 'Human 2030-04-04')
+
+        # Active snapshot reflects alpha and surfaces active_strategy in strategy_view.
+        self.snapshot('--label', 'alpha-live')
+        view = strategy_view(self.data / 'strategy')
+        self.assertEqual(view['active_strategy'], 'alpha')
+        self.assertEqual(view['available_strategies'], ['alpha', 'beta'])
+
+        # Missing or invalid profile fails cleanly without changing active.
+        self.assertEqual(self.invoke('use', 'missing')[0], 2)
+        self.assertEqual(self.invoke('use', '../evil')[0], 2)
+
+        # --default clears active pointer.
+        code, out, err = self.invoke('use', '--default', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['active'], None)

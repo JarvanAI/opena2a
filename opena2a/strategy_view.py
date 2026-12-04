@@ -7,7 +7,9 @@ from .catalog.inventory import AGENTS, EFFORTS
 from .quota.accounts import is_account_id
 from .router.dispatch_audit import latest_audit
 from .router.launch import valid_model_id
-from .router.rules import A2AOPS_RULE, RouteRulesError, load_route_rules
+from .router.rules import (
+    A2AOPS_RULE, RouteRulesError, active_strategy_profile, list_strategy_profiles, load_route_rules,
+)
 from .store import open_db_readonly
 from .strategy import (
     compare_snapshots, confirmed_snapshot, latest_snapshots, read_snapshot, route_difficulty, select_snapshots,
@@ -136,6 +138,14 @@ def strategy_view(root: Path) -> dict:
         'quota_context': None, 'dispatch_audit': None, 'llm_review': None, 'rule_lifecycle': None,
         'gaps': [{'role': 'a2aops', 'reason': 'no_route_rule'}],
     }
+    try:
+        active_profile = active_strategy_profile()
+    except RouteRulesError:
+        active_profile = None
+    profiles = list(list_strategy_profiles())
+    if active_profile is not None or profiles:
+        view['active_strategy'] = active_profile
+        view['available_strategies'] = profiles
     database = root.parent / 'opena2a.sqlite'
     if database.is_file():
         with closing(open_db_readonly(database)) as conn:

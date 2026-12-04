@@ -243,8 +243,9 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         return rules.rootorc_rule, fact, 0, False
     if request.role == 'worker':
         policy = rules.worker_policy
-        if policy.models:
-            allowed = _matches(policy.models, combo)
+        worker_models = rules.worker_models_for(difficulty)
+        if worker_models:
+            allowed = _matches(worker_models, combo)
         else:
             allowed = agent in ('grok', 'cursor') or _matches(rules.weak_models, combo)
         if not allowed or _matches(policy.excluded, combo):
@@ -609,9 +610,11 @@ def recommend(
                     specialty_rank = priority if super_suborc and defaults else 0
                     reset_rank = _primary_reset_rank(quota, now) if role == 'worker' else (0, '')
                     default_rank = preference if use_default else 0
+                    worker_diff_pinned = role == 'worker' and bool(rules.worker_difficulty_defaults.get(difficulty))
                     cli_model_id = rules.resolve_cli_model_id(agent, model, effort, row['cli_model_id'])
+                    rank_pair = (default_rank, reset_rank) if worker_diff_pinned else (reset_rank, default_rank)
                     order = (
-                        chain_rank, capacity_limited, reserved, specialty_rank, reset_rank, default_rank,
+                        chain_rank, capacity_limited, reserved, specialty_rank, *rank_pair,
                         capacity_group, priority, cursor_rank, remaining_rank, *model_order,
                         _limiting_used_percent(quota),
                         agent, model, EFFORT_ORDER.get(effort, -1), account.id, cli_model_id,

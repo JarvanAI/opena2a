@@ -632,7 +632,8 @@ async function refresh() {
       status.textContent = view.demo ? '演示模式不读取私有策略快照。' : '暂无策略快照。';
       return;
     }
-    status.textContent = `快照 ${view.snapshot} · ${view.captured_at}`;
+    const profilePrefix = view.active_strategy ? `策略 ${view.active_strategy} · ` : '';
+    status.textContent = `${profilePrefix}快照 ${view.snapshot} · ${view.captured_at}`;
     renderRoutes(view);
     renderExpectations(view.expectations);
     renderLifecycle(view.rule_lifecycle);

@@ -26,7 +26,9 @@ from .router.records import (
     FINISH_STATUSES, HUMAN_RATINGS, Deviation, DispatchLink, ReportError, record_finish, record_start,
     report_needs_windows, save_decision,
 )
-from .router.rules import DIFFICULTIES, DOMAINS, ROLES, RouteRulesError, load_route_rules
+from .router.rules import (
+    DIFFICULTIES, DOMAINS, ROLES, RouteRulesError, effective_rules_path, load_route_rules,
+)
 from .store import StoreError, open_db
 from .timeutil import format_utc
 
@@ -207,6 +209,7 @@ def recommend_main(argv: list[str] | None = None) -> int:
         parser.add_argument('--difficulty', choices=DIFFICULTIES, default=None, help='Task difficulty: standard (default) or hard.')
         parser.add_argument('--domain', choices=DOMAINS, default=None, help='Optional domain overlay: security or 3d.')
         parser.add_argument('--specialty', help='Legacy alias for --domain (e.g. security).')
+        parser.add_argument('--strategy', default=None, help='Optional saved local strategy profile name.')
         parser.add_argument('--worktree', default='current', help='Target workspace path for warm lookup.')
         parser.add_argument('--reuse-warm', action='store_true', help='Look for an idle terminal in full output.')
         output = parser.add_mutually_exclusive_group()
@@ -214,6 +217,8 @@ def recommend_main(argv: list[str] | None = None) -> int:
         output.add_argument('--explain', action='store_true', help='Show full reasons and evidence.')
         output.add_argument('--json', action='store_true')
         args = parser.parse_args(argv)
+        if args.strategy is not None:
+            rules = load_route_rules(effective_rules_path(args.strategy))
         if args.domain is not None and args.specialty is not None and args.domain != args.specialty:
             parser.error('domain and specialty conflict')
         accounts = load_accounts()

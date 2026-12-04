@@ -52,6 +52,7 @@ class RecommendTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch.dict('os.environ', {'OPENA2A_CONFIG_DIR': str(self.root / 'config')}))
         self.conn = self.enterContext(closing(open_db(self.root / 'test.sqlite')))
         self.rules = load_route_rules()
         self.quota_rules = load_quota_rules()
@@ -1051,3 +1052,34 @@ review = ["codex/gpt-6.2-astra/xhigh"]
             evaluated = list(evaluate_all_routes(self.conn, no_design_super, None, [ULTRA], models, NOW, TODAY))
         self.assertTrue(evaluated)
         self.assertNotIn(('suborc', '3d', 'security'), [(req.role, req.task_kind, req.specialty) for req, _ in evaluated])
+
+    def test_worker_difficulty_defaults_rank_grok_for_standard_and_codex_sol_for_hard(self):
+        from opena2a.router.rules import ModelSelector
+
+        codex_plus = Account('<codex-plus>', 'codex', 'plus', None, None, True)
+        grok = Account('<grok-a>', 'grok', 'supergrokpro', None, None, True)
+        self.active('codex-auth', codex_plus)
+        self.active('grok-switch', grok)
+        # Codex resets EARLIER than Grok; standard must still pick Grok and hard must pick Codex Sol.
+        self.usage(codex_plus, 'default', 20, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(codex_plus, 'default', 20, period='weekly', reset='2030-01-02T00:00:00Z')
+        self.usage(grok, 'default', 20, period='weekly', reset='2030-01-06T00:00:00Z')
+        models = [
+            combo('codex', 'gpt-6.2-sol', 'high', 'medium', cost=1.0),
+            combo('grok', 'grok-4.7-build-fast', 'high', 'low', cost=0.8),
+        ]
+        self.rules = replace(
+            self.rules,
+            worker_difficulty_models={
+                'standard': (ModelSelector('grok', 'grok-4.7-build-fast', 'high'), ModelSelector('codex', 'gpt-6.2-sol', 'high')),
+                'hard': (ModelSelector('codex', 'gpt-6.2-sol', 'high'), ModelSelector('grok', 'grok-4.7-build-fast', 'high')),
+            },
+            worker_difficulty_defaults={
+                'standard': (ModelSelector('grok', 'grok-4.7-build-fast', 'high'),),
+                'hard': (ModelSelector('codex', 'gpt-6.2-sol', 'high'),),
+            },
+        )
+        std = self.route(models, [codex_plus, grok], role='worker', task='implement', difficulty='standard')
+        hard = self.route(models, [codex_plus, grok], role='worker', task='implement', difficulty='hard')
+        self.assertEqual((std['primary']['agent'], std['primary']['model']), ('grok', 'grok-4.7-build-fast'))
+        self.assertEqual((hard['primary']['agent'], hard['primary']['model']), ('codex', 'gpt-6.2-sol'))

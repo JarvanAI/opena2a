@@ -19,10 +19,84 @@ from ..quota.model import PERIODS, POOLS
 _DATA_PATH = Path(__file__).resolve().parents[1] / 'data'
 RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
 LOCAL_RULES_FILE = 'recommend.toml'
+STRATEGIES_DIR = 'strategies'
+ACTIVE_PROFILE_FILE = 'active-strategy.toml'
+_PROFILE_NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}')
 
 
-def effective_rules_path() -> Path:
-    """Return ~/.config/opena2a/recommend.toml if present, else the packaged default."""
+def valid_strategy_profile(name: str) -> bool:
+    return isinstance(name, str) and _PROFILE_NAME.fullmatch(name) is not None
+
+
+def strategy_profile_path(name: str) -> Path:
+    if not valid_strategy_profile(name):
+        raise RouteRulesError('strategy_profile_invalid')
+    return config_dir() / STRATEGIES_DIR / f'{name}.toml'
+
+
+def list_strategy_profiles() -> tuple[str, ...]:
+    folder = config_dir() / STRATEGIES_DIR
+    if not folder.is_dir() or folder.is_symlink():
+        return ()
+    names = []
+    for path in sorted(folder.glob('*.toml')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if valid_strategy_profile(path.stem):
+            names.append(path.stem)
+    return tuple(names)
+
+
+def active_strategy_profile() -> str | None:
+    pointer = config_dir() / ACTIVE_PROFILE_FILE
+    if pointer.is_symlink():
+        raise RouteRulesError('strategy_profile_invalid')
+    try:
+        with pointer.open('rb') as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise RouteRulesError('strategy_profile_invalid') from None
+    if not isinstance(data, dict) or set(data.keys()) - {'active'}:
+        raise RouteRulesError('strategy_profile_invalid')
+    active = data.get('active')
+    if active is None:
+        return None
+    if not valid_strategy_profile(active):
+        raise RouteRulesError('strategy_profile_invalid')
+    return active
+
+
+def set_active_strategy_profile(name: str | None) -> Path:
+    from ..daemon.delivery import atomic_private_text
+
+    pointer = config_dir() / ACTIVE_PROFILE_FILE
+    if name is None:
+        if pointer.exists() or pointer.is_symlink():
+            pointer.unlink()
+        return effective_rules_path()
+    target = strategy_profile_path(name)
+    if target.is_symlink() or not target.is_file():
+        raise RouteRulesError('strategy_profile_missing')
+    load_route_rules(target)
+    atomic_private_text(pointer, f'active = "{name}"\n')
+    return target
+
+
+def effective_rules_path(profile: str | None = None) -> Path:
+    """Resolve explicit profile, active local profile, ~/.config/opena2a/recommend.toml, or packaged default."""
+    if profile is not None:
+        target = strategy_profile_path(profile)
+        if target.is_symlink() or not target.is_file():
+            raise RouteRulesError('strategy_profile_missing')
+        return target
+    active = active_strategy_profile()
+    if active is not None:
+        target = strategy_profile_path(active)
+        if target.is_symlink() or not target.is_file():
+            raise RouteRulesError('strategy_profile_missing')
+        return target
     local = config_dir() / LOCAL_RULES_FILE
     return local if local.is_file() else RULES_PATH
 ROLES = ('rootorc', 'suborc', 'worker')
@@ -149,6 +223,17 @@ class RouteRules:
     a2aops_model: ModelSelector | None = None
     rule_review_days: int = DEFAULT_RULE_REVIEW_DAYS
     cli_model_overrides: tuple[tuple[ModelSelector, str], ...] = ()
+    worker_difficulty_models: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
+    worker_difficulty_defaults: dict[str, tuple[ModelSelector, ...]] = field(default_factory=dict)
+
+    @property
+    def has_worker_difficulties(self) -> bool:
+        return bool(self.worker_difficulty_models or self.worker_difficulty_defaults)
+
+    def worker_models_for(self, difficulty: str = 'standard') -> tuple[ModelSelector, ...]:
+        if difficulty in self.worker_difficulty_models:
+            return self.worker_difficulty_models[difficulty]
+        return self.worker_policy.models
 
     def resolve_cli_model_id(
         self, agent: str, model: str, effort: str | None, default_cli_model_id: str,
@@ -278,6 +363,8 @@ class RouteRules:
         if role == 'rootorc':
             return self.rootorc_policy.defaults
         if role == 'worker':
+            if difficulty in self.worker_difficulty_defaults:
+                return self.worker_difficulty_defaults[difficulty]
             return self.worker_policy.defaults
         if self.is_hard(task, difficulty):
             overlay = self.domain_overlay(domain, difficulty)
@@ -579,7 +666,10 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     daily = _section(data, 'daily', 'tasks tiers models defaults exclude_models', 'task_efforts task_models task_defaults')
     frontier = _section(data, 'super', 'tasks tiers models defaults allow_discouraged specialty_models',
                         'task_models task_defaults')
-    worker = _section(data, 'worker', 'agents tiers cursor_models', 'tasks weak_models models defaults exclude_models')
+    worker = _section(
+        data, 'worker', 'agents tiers cursor_models',
+        'tasks weak_models models defaults exclude_models difficulty_models difficulty_defaults',
+    )
     blocked = _section(data, 'blocked', 'models')
     expiry = _section(data, 'expiry', 'grok_review_days', 'rule_review_days')
     rule_review_days = expiry.get('rule_review_days', DEFAULT_RULE_REVIEW_DAYS)
@@ -665,6 +755,28 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
     min_unknown_remaining = _positive(capacity['min_unknown_remaining_points'], integer=False)
     if min_unknown_remaining > 100:
         raise RouteRulesError('field')
+    worker_policy = _model_policy(worker, worker_combos, implicit_worker, globally_blocked)
+    worker_allowed = (
+        _matching_combos(worker_combos, worker_policy.models)
+        if worker_policy.models else implicit_worker
+    ) - globally_blocked - _matching_combos(worker_combos, worker_policy.excluded)
+    worker_diff_models_raw = worker.get('difficulty_models', {})
+    if not isinstance(worker_diff_models_raw, dict) or set(worker_diff_models_raw) - set(DIFFICULTIES):
+        raise RouteRulesError('field')
+    worker_difficulty_models = {
+        diff: _selectors(values, worker_allowed)
+        for diff, values in worker_diff_models_raw.items()
+    }
+    worker_diff_defaults_raw = worker.get('difficulty_defaults', {})
+    if not isinstance(worker_diff_defaults_raw, dict) or set(worker_diff_defaults_raw) - set(DIFFICULTIES):
+        raise RouteRulesError('field')
+    worker_difficulty_defaults = {}
+    for diff, values in worker_diff_defaults_raw.items():
+        allowed_for_diff = (
+            _matching_combos(worker_allowed, worker_difficulty_models[diff])
+            if diff in worker_difficulty_models else worker_allowed
+        )
+        worker_difficulty_defaults[diff] = _selectors(values, allowed_for_diff)
     return RouteRules(
         version=version,
         metadata=metadata,
@@ -697,7 +809,7 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         push_reset_minutes=_positive(posture['push_reset_minutes']),
         push_min_credits=_positive(posture['push_min_credits']),
         rootorc_policy=rootorc_policy,
-        worker_policy=_model_policy(worker, worker_combos, implicit_worker, globally_blocked),
+        worker_policy=worker_policy,
         task_efforts=task_efforts,
         task_defaults=task_defaults,
         task_descriptions=descriptions,
@@ -707,6 +819,8 @@ def load_route_rules(path: Path | None = None) -> RouteRules:
         daily_task_defaults=daily_task_defaults,
         super_task_models=super_task_models, domains=domains, a2aops_model=a2aops_model,
         rule_review_days=rule_review_days, cli_model_overrides=cli_model_overrides,
+        worker_difficulty_models=worker_difficulty_models,
+        worker_difficulty_defaults=worker_difficulty_defaults,
     )
 
 
