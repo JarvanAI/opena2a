@@ -4,8 +4,8 @@ title = "Codex quota recovery"
 operation = "codex_switch"
 file = "P-codex-switch.md"
 [playbooks.versions]
-codex-auth = { min = "0.11.1", max = "0.11.1" }
-codex = { min = "0.169.1", max = "0.169.1" }
+codex-auth = { min = "0.11.1", max = "0.13.4" }
+codex = { min = "0.169.1", max = "0.174.0" }
 orca = { min = "1.4.263", max = "1.4.263" }
 
 [[playbooks]]
