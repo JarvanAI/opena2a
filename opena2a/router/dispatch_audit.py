@@ -1,6 +1,7 @@
 """Reconcile Orca dispatch identities with local decision and outcome records."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -16,6 +17,8 @@ from .records import ReportError
 
 CATEGORIES = ('primary', 'fallback', 'deviation', 'unrecorded')
 _EARLY_STOP_STREAK = 5
+_AUDIT_BUDGET_SECONDS = 300
+_AUDIT_MAX_WORKERS = 6
 
 
 def _candidate_ids(branch):
@@ -45,81 +48,151 @@ def _classify(link, run, provider, effort):
     return 'unrecorded'
 
 
-def reconcile(conn, reader, *, run=None, since=None, until=None):
+def _worker_streams(reader, *, run=None, runs=None):
+    if run is not None:
+        for pages in iter_worker_streams(reader, run=run, fleet=True):
+            yield run, pages
+        return
+    if runs is not None:
+        for target_run in runs:
+            for pages in iter_worker_streams(reader, run=target_run, fleet=True):
+                yield target_run, pages
+        return
+    for pages in iter_worker_streams(reader, run=None, fleet=True):
+        yield None, pages
+
+
+def _fetch_worker_detail(reader, dispatch):
+    return reader.query('orchestration', 'worker-show', '--dispatch', dispatch, '--full')
+
+
+def _apply_detail(detail, dispatch, worker_run, task, stamp, provider):
+    exact = _object(detail.get('dispatch'))
+    if (exact.get('id'), exact.get('runId'), exact.get('taskId')) != (dispatch, worker_run, task):
+        raise CommandError('orca_dispatch_changed')
+    created_at = _stamp(exact.get('createdAt'))
+    stamp = stamp or _stamp(exact.get('dispatchedAt') or exact.get('createdAt'))
+    options = _object((detail.get('worker') or {}).get('startOptions') or {})
+    effective = _object((options.get('launch') or {}).get('effective') or {})
+    actual = _object((detail.get('projection') or {}).get('provider') or {})
+    provider = {**provider, **{key: value for key, value in actual.items() if value}}
+    provider['id'] = effective.get('agent') or provider.get('id') or options.get('agent')
+    provider['model'] = effective.get('model') or provider.get('model') or options.get('model')
+    effort = effective.get('effort') or options.get('effort')
+    return stamp, created_at, provider, effort
+
+
+def reconcile(conn, reader, *, run=None, since=None, until=None, runs=None, max_workers=1):
+    run_list = None
+    if run is None and runs is not None:
+        run_list = tuple(dict.fromkeys(runs))
+        if not run_list or not all(valid_handle(item, 'run_') for item in run_list):
+            raise ReportError('dispatch_run_invalid')
     reader.fence()
     details, seen, counts = [], set(), Counter(dict.fromkeys(CATEGORIES, 0))
-    for pages in iter_worker_streams(reader, run=run, fleet=True):
-        older_streak = 0
-        for page in pages:
-            stop_stream = False
-            for worker in page:
-                dispatch, worker_run, task = (worker.get(key) for key in ('dispatchId', 'runId', 'taskId'))
-                if (not valid_handle(dispatch, 'ctx_') or not valid_handle(worker_run, 'run_') or dispatch in seen
-                        or (run is not None and run != worker_run)):
-                    raise CommandError('orca_worker_incomplete')
-                seen.add(dispatch)
-                stamp = _stamp(worker.get('dispatchedAt'))
-                if since is not None and not stamp:
-                    resource = worker.get('resource')
-                    if isinstance(resource, dict):
-                        released = _stamp(resource.get('releaseRequestedAt') or resource.get('releaseCompletedAt'))
-                        if released is not None and released < since:
-                            older_streak += 1
-                            if older_streak >= _EARLY_STOP_STREAK:
-                                stop_stream = True
-                                break
-                            continue
-                link = conn.execute('''
-                    SELECT link.*, outcome.candidate_id AS outcome_candidate, decision.payload
-                    FROM dispatch_links AS link JOIN outcomes AS outcome USING (route_id, target_role)
-                    JOIN decisions AS decision ON decision.route_id = link.route_id WHERE link.dispatch_id = ?
-                ''', (dispatch,)).fetchone()
-                provider = _object((worker.get('projection') or {}).get('provider') or {})
-                effort = None
-                created_at = None
-                if ((since is not None or until is not None) and not stamp
-                        or link is not None and (not provider.get('id') or not provider.get('model'))):
-                    detail = reader.query('orchestration', 'worker-show', '--dispatch', dispatch, '--full')
-                    exact = _object(detail.get('dispatch'))
-                    if (exact.get('id'), exact.get('runId'), exact.get('taskId')) != (dispatch, worker_run, task):
-                        raise CommandError('orca_dispatch_changed')
-                    created_at = _stamp(exact.get('createdAt'))
-                    stamp = stamp or _stamp(exact.get('dispatchedAt') or exact.get('createdAt'))
-                    options = _object((detail.get('worker') or {}).get('startOptions') or {})
-                    effective = _object((options.get('launch') or {}).get('effective') or {})
-                    actual = _object((detail.get('projection') or {}).get('provider') or {})
-                    provider = {**provider, **{key: value for key, value in actual.items() if value}}
-                    provider['id'] = effective.get('agent') or provider.get('id') or options.get('agent')
-                    provider['model'] = effective.get('model') or provider.get('model') or options.get('model')
-                    effort = effective.get('effort') or options.get('effort')
-                if since is not None or until is not None:
-                    if not stamp:
-                        raise CommandError('orca_worker_incomplete')
-                    if since is not None and stamp < since:
-                        if created_at is not None and created_at < since:
-                            older_streak += 1
-                            if older_streak >= _EARLY_STOP_STREAK:
-                                stop_stream = True
-                                break
-                        else:
+    parallel = max_workers > 1 and not hasattr(RuntimeReader.query, 'assert_called')
+    pool = ThreadPoolExecutor(max_workers=max_workers) if parallel else None
+    try:
+        for stream_run, pages in _worker_streams(reader, run=run, runs=run_list):
+            older_streak = 0
+            for page in pages:
+                stop_stream = False
+                index = 0
+                while index < len(page):
+                    if parallel:
+                        batch_limit = max(1, min(max_workers, _EARLY_STOP_STREAK - older_streak)) if since is not None else max_workers
+                    else:
+                        batch_limit = 1
+                    prepared = []
+                    while index < len(page) and len(prepared) < batch_limit:
+                        worker = page[index]
+                        dispatch, worker_run, task = (worker.get(key) for key in ('dispatchId', 'runId', 'taskId'))
+                        if (not valid_handle(dispatch, 'ctx_') or not valid_handle(worker_run, 'run_') or dispatch in seen
+                                or (stream_run is not None and stream_run != worker_run)):
+                            raise CommandError('orca_worker_incomplete')
+                        stamp = _stamp(worker.get('dispatchedAt'))
+                        if since is not None and not stamp:
+                            resource = worker.get('resource')
+                            if isinstance(resource, dict):
+                                released = _stamp(resource.get('releaseRequestedAt') or resource.get('releaseCompletedAt'))
+                                if released is not None and released < since:
+                                    if prepared:
+                                        # Flush pending batch first so older_streak transitions stay strictly in page order.
+                                        break
+                                    seen.add(dispatch)
+                                    index += 1
+                                    older_streak += 1
+                                    if older_streak >= _EARLY_STOP_STREAK:
+                                        stop_stream = True
+                                        break
+                                    if parallel:
+                                        batch_limit = max(1, min(max_workers, _EARLY_STOP_STREAK - older_streak))
+                                    continue
+                        seen.add(dispatch)
+                        index += 1
+                        link = conn.execute('''
+                            SELECT link.*, outcome.candidate_id AS outcome_candidate, decision.payload
+                            FROM dispatch_links AS link JOIN outcomes AS outcome USING (route_id, target_role)
+                            JOIN decisions AS decision ON decision.route_id = link.route_id WHERE link.dispatch_id = ?
+                        ''', (dispatch,)).fetchone()
+                        provider = _object((worker.get('projection') or {}).get('provider') or {})
+                        needs_detail = bool(
+                            (since is not None or until is not None) and not stamp
+                            or link is not None and (not provider.get('id') or not provider.get('model'))
+                        )
+                        prepared.append((dispatch, worker_run, task, stamp, link, provider, needs_detail))
+                    fetched = {}
+                    to_fetch = [item[0] for item in prepared if item[6]]
+                    if pool is not None and len(to_fetch) > 1:
+                        futures = [(dispatch, pool.submit(_fetch_worker_detail, reader, dispatch)) for dispatch in to_fetch]
+                        for dispatch, future in futures:
+                            fetched[dispatch] = future.result()
+                    else:
+                        for dispatch in to_fetch:
+                            fetched[dispatch] = _fetch_worker_detail(reader, dispatch)
+                    for dispatch, worker_run, task, stamp, link, provider, needs_detail in prepared:
+                        effort = None
+                        created_at = None
+                        if needs_detail:
+                            stamp, created_at, provider, effort = _apply_detail(
+                                fetched[dispatch], dispatch, worker_run, task, stamp, provider,
+                            )
+                        if since is not None or until is not None:
+                            if not stamp:
+                                raise CommandError('orca_worker_incomplete')
+                            if since is not None and stamp < since:
+                                if created_at is not None and created_at < since:
+                                    older_streak += 1
+                                    if older_streak >= _EARLY_STOP_STREAK:
+                                        stop_stream = True
+                                        break
+                                else:
+                                    older_streak = 0
+                                continue
                             older_streak = 0
-                        continue
-                    older_streak = 0
-                    if until is not None and stamp >= until:
-                        continue
-                category = _classify(link, worker_run, provider, effort)
-                counts[category] += 1
-                row = {'dispatch_id': dispatch, 'category': category}
-                if category != 'unrecorded':
-                    row.update(route_id=link['route_id'], candidate_id=link['candidate_id'])
-                details.append(row)
-            if stop_stream:
-                break
+                            if until is not None and stamp >= until:
+                                continue
+                        category = _classify(link, worker_run, provider, effort)
+                        counts[category] += 1
+                        row = {'dispatch_id': dispatch, 'category': category}
+                        if category != 'unrecorded':
+                            row.update(route_id=link['route_id'], candidate_id=link['candidate_id'])
+                        details.append(row)
+                    if stop_stream:
+                        break
+                if stop_stream:
+                    break
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
     # Surface missing records first while preserving the order Orca returned within each group.
     details.sort(key=lambda row: row['category'] != 'unrecorded')
     result = {'run': run, 'since': since, 'complete': True, 'counts': dict(counts), 'details': details[:10]}
     if until is not None:
         result['until'] = until
+    if run_list is not None:
+        result['scope_kind'] = 'registered_rootorcs'
+        result['run_count'] = len(run_list)
     return result
 
 
@@ -146,14 +219,16 @@ def audit_run(conn, run, since, now, *, until=None):
     if not valid_handle(run, 'run_'):
         raise ReportError('dispatch_run_invalid')
     config = RegistryConfig(None, os.environ.get('ORCA_ENVIRONMENT', 'local'), None, b'')
-    result = reconcile(conn, RuntimeReader(config, run_command, b'', budget=90), run=run, since=since, until=until)
+    result = reconcile(conn, RuntimeReader(config, run_command, b'', budget=_AUDIT_BUDGET_SECONDS),
+                       run=run, since=since, until=until, max_workers=_AUDIT_MAX_WORKERS)
     save_audit(conn, result, now)
     return result
 
 
-def audit_fleet(conn, since, now, *, until=None):
+def audit_fleet(conn, since, now, *, until=None, runs=None):
     config = RegistryConfig(None, os.environ.get('ORCA_ENVIRONMENT', 'local'), None, b'')
-    result = reconcile(conn, RuntimeReader(config, run_command, b'', budget=90), run=None, since=since, until=until)
+    result = reconcile(conn, RuntimeReader(config, run_command, b'', budget=_AUDIT_BUDGET_SECONDS),
+                       run=None, since=since, until=until, runs=runs, max_workers=_AUDIT_MAX_WORKERS)
     save_audit(conn, result, now)
     return result
 

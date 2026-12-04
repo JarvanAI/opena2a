@@ -98,8 +98,8 @@ def _backup_coverage(rules, catalog, accounts, today, ranked_routes) -> list[dic
 
 def _dispatch_expectation(identifier, origin, dispatch):
     missing = dispatch['counts']['unrecorded'] if dispatch and dispatch['complete'] else None
-    return {'id': identifier, 'kind': 'dispatch_recorded', 'origin': origin, 'routes': [],
-            'status': 'not_applicable' if missing is None else 'fail' if missing else 'pass', 'unrecorded': missing}
+    return {'id': identifier, 'kind': 'dispatch_recorded', 'origin': origin, 'routes': [], 'advisory': True,
+            'status': 'not_applicable' if missing is None else 'warn' if missing else 'pass', 'unrecorded': missing}
 
 
 def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, *, effective) -> dict:
@@ -548,14 +548,16 @@ def confirm(root: Path, name: str) -> dict:
     if report.get('configured') is not True or not report.get('results'):
         raise RouteRulesError('strategy_expectations_unchecked')
     if report.get('violations') != 0 or any(
-        row['status'] not in ('pass', 'not_applicable') for row in report['results']
+        row['status'] not in ('pass', 'not_applicable', 'warn') for row in report['results']
+        if row.get('kind') != 'dispatch_recorded'
     ):
         raise RouteRulesError('strategy_expectations_failed')
     rules = load_route_rules()
     expectations, digest = load_expectations(rules)
     if (data.get('rules_digest') != sha256(RULES_PATH.read_bytes()).hexdigest()
             or not digest or data.get('expectations_digest') != digest
-            or {item.id for item in expectations} != {row['id'] for row in report['results']}):
+            or {item.id for item in expectations if item.kind != 'dispatch_recorded'}
+            != {row['id'] for row in report['results'] if row.get('kind') != 'dispatch_recorded'}):
         raise RouteRulesError('strategy_snapshot_outdated')
     receipt = {'snapshot': name, 'digest': sha256(raw).hexdigest(), 'confirmed_at': format_utc()}
     atomic_private_text(root / _CONFIRMED, json.dumps(receipt) + '\n')

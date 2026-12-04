@@ -34,7 +34,7 @@ _MARKERS = {
     },
 }
 _AGY_CHROME = re.compile(r'(?:Introducing(?:\s+.*)?|(?:Press\s+)?esc to dismiss[.!]?|›)?', re.IGNORECASE)
-_BUDGET = 22
+_BUDGET = 60
 _SCREEN_BYTES = 65536
 _SCREEN_LINES = 80
 _MAIL_LIMIT = 100

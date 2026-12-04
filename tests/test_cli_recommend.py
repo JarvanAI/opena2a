@@ -644,8 +644,13 @@ class CliRecommendTests(unittest.TestCase):
         self.assertEqual(next(row['dispatch_id'] for row in result['details'] if row['category'] == 'unrecorded'),
                          'ctx_fixture_3')
         check = self.invoke('strategy', 'check', '--json')
-        self.assertEqual(check[0], 1)
-        self.assertEqual(json.loads(check[1])['violations'], 1)
+        self.assertEqual(check[0], 0)
+        report = json.loads(check[1])
+        self.assertEqual(report['violations'], 0)
+        dispatch_row = next(row for row in report['results'] if row['id'] == 'dispatch-recorded')
+        self.assertEqual(dispatch_row['status'], 'warn')
+        self.assertTrue(dispatch_row['advisory'])
+        self.assertEqual(dispatch_row['unrecorded'], 1)
         workers.extend(dict(dispatchId=f'ctx_extra_{i}', runId='run_fixture', dispatchedAt=END) for i in range(12))
         with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
             code, out, err = self.invoke('dispatch', 'audit', '--run', 'run_fixture', '--since', END, '--json')
@@ -856,3 +861,33 @@ class CliRecommendTests(unittest.TestCase):
         latest = latest_audit(self.conn)
         self.assertIsNone(latest['run'])
         self.assertEqual(latest['until'], until)
+
+    def test_dispatch_audit_registered_runs_scope(self):
+        from opena2a.daemon.orca import RegistryConfig, RuntimeReader
+        from opena2a.router.dispatch_audit import reconcile
+
+        self.prepare()
+        seen_runs = []
+
+        def orca(reader, *args, **kwargs):
+            if args == ('status',):
+                return {'runtime': {'state': 'ready', 'reachable': True, 'runtimeId': 'runtime_fixture'}}
+            if args[1] == 'worker-list':
+                run_id = args[args.index('--run') + 1]
+                seen_runs.append(run_id)
+                return {
+                    'scope': {'source': 'flag', 'run': run_id},
+                    'workers': [{'dispatchId': f'ctx_{run_id}', 'taskId': f'task_{run_id}',
+                                 'runId': run_id, 'dispatchedAt': NOW}],
+                    'page': {'hasMore': False, 'nextCursor': None},
+                }
+            self.fail(f'unexpected call: {args}')
+
+        reader = RuntimeReader(RegistryConfig(None, 'local', None, b''), lambda *a, **k: '', b'', budget=60)
+        with patch('opena2a.daemon.orca.RuntimeReader.query', autospec=True, side_effect=orca):
+            result = reconcile(self.conn, reader, since=NOW, runs=('run_alpha', 'run_beta', 'run_alpha'))
+        self.assertEqual(seen_runs, ['run_alpha', 'run_beta'])
+        self.assertIsNone(result['run'])
+        self.assertEqual(result['scope_kind'], 'registered_rootorcs')
+        self.assertEqual(result['run_count'], 2)
+        self.assertEqual(result['counts']['unrecorded'], 2)

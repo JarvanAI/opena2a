@@ -18,6 +18,8 @@ _AGENTS = ('antigravity', 'claude', 'codex', 'cursor', 'grok')
 _WAIT = ('trust_wait', 'external_read_wait', 'command_wait')
 _AUTH = ('agy_unauthorized', 'agy_eligibility_failed', 'authentication_failed')
 _WORKER_CODES = ('start_unconfirmed', 'idle', 'stalled')
+_TRANSIENT_SESSION_CODES = ('confirmation_wait', *_WORKER_CODES)
+_TAB_MISSING_TTL = timedelta(hours=24)
 _SESSION_CODES = (*_AUTH, 'confirmation_wait', 'ended_without_report', 'quota_limit',
                   *_WORKER_CODES, 'tab_missing')
 _EVENT_ID = re.compile(r'evt_[a-f0-9]{32}')
@@ -343,9 +345,21 @@ def _session_signals(conn, item, now, rules, runtime, *, complete, merged=None):
         elif recovered:
             _close(conn, 'session', item.key, code, now, 'recovered')
 
-    signal('tab_missing', expected and absent >= 2, 'runtime_census', item.live is True)
     if item.absent:
+        if absent >= 2:
+            for code in _TRANSIENT_SESSION_CODES:
+                _close(conn, 'session', item.key, code, now, 'session_absent')
+            existing_missing = conn.execute("""
+                SELECT first_at FROM daemon_events
+                WHERE scope = 'session' AND scope_key = ? AND code = 'tab_missing' AND closed_at IS NULL
+            """, (item.key,)).fetchone()
+            if existing_missing is not None and utc_now(now) - utc_now(existing_missing['first_at']) >= _TAB_MISSING_TTL:
+                _close(conn, 'session', item.key, 'tab_missing', now, 'session_expired')
+                conn.execute('DELETE FROM daemon_session_health WHERE scope_key = ?', (item.key,))
+                return
+        signal('tab_missing', expected and absent >= 2, 'runtime_census', False)
         return
+    signal('tab_missing', False, 'runtime_census', item.live is True)
     signal('confirmation_wait', waiting, next((code for code in _WAIT if code in item.markers), 'agent_wait'),
            item.waiting is False and not waiting)
     if item.dispatched:
@@ -446,6 +460,16 @@ def detect_events(conn, snapshot, quota_rows, *, now, rules, active_accounts=Non
                   account=row.account, agent=row.agent, pool=row.pool, period=row.period, resets_at=reset,
                   unused_points=points, unused_tasks=evidence.unused_tasks_at_reset)
         if runtime is not None:
+            if snapshot.complete:
+                conn.execute("""
+                    UPDATE daemon_events SET closed_at = ?, close_reason = 'runtime_restarted'
+                    WHERE scope = 'session' AND runtime_key IS NOT NULL AND runtime_key <> ?
+                      AND closed_at IS NULL AND last_at <= ?
+                """, (now, runtime, now))
+                conn.execute("""
+                    DELETE FROM daemon_session_health
+                    WHERE runtime_key IS NOT NULL AND runtime_key <> ?
+                """, (runtime,))
             seen = set()
             for session in snapshot.sessions:
                 if session.scope != runtime or not _private_key(session.key):

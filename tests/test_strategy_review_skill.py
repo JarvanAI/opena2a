@@ -47,3 +47,26 @@ class StrategyReviewSkillTests(unittest.TestCase):
         self.assertIn('review_not_found', review)
         self.assertIn('[llm_review]', edit)
         self.assertIn('Human', edit)
+
+    def test_review_omits_a2aops_gap_when_configured_and_renders_advisory_dispatch(self):
+        render = runpy.run_path(str(SKILL / 'scripts' / 'render_review.py'))['render']
+        row = {'role': 'worker', 'task_kind': 'implement', 'specialty': None, 'rules': ['R-rootorc-chain'],
+               'primary': model('opus'), 'fallbacks': []}
+        data = {
+            'routes': [row],
+            'a2aops_model': 'codex/gpt-5.4/high',
+            'rule_metadata': {
+                'R-rootorc-chain': {'basis': 'Human 2030-01-01', 'confirm_with_human': True},
+                'R-a2aops-route': {'basis': 'Human 2030-01-01', 'confirm_with_human': False},
+            },
+            'backup_coverage': [{'agent': 'claude', 'model': 'opus', 'primary': True, 'backup_configured': True}],
+            'expectations': {'configured': True, 'results': [
+                {'id': 'dispatch-recorded', 'kind': 'dispatch_recorded', 'status': 'warn',
+                 'advisory': True, 'unrecorded': 3},
+            ]},
+        }
+        output = render(data)
+        self.assertIn('当前快照没有违反项。', output)
+        self.assertIn('未记录派活 3 次（不阻塞基线确认）', output)
+        self.assertNotIn('a2aops 尚缺少可核对的路由规则', output)
+        self.assertIn('当前快照没有规则缺口。', output)

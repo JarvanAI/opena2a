@@ -168,3 +168,36 @@ class EventsTests(unittest.TestCase):
         self.assertEqual((notice.code, notice.unused_tasks, notice.unused_points),
                          ('unused_quota_at_reset', 3, 18))
         self.assertEqual(observe(Forecast('lasts_to_reset', unused_at_reset=18))[0].id, notice.id)
+
+    def test_absent_session_closes_transient_alerts_and_expires_old_tab_missing(self):
+        self.assertEqual(self.codes(session(expected=True, waiting=True), at=BEGAN), {'confirmation_wait'})
+        self.assertEqual(self.codes(at='2031-05-01T12:01:00Z'), {'confirmation_wait'})
+        self.assertEqual(self.codes(at='2031-05-01T12:02:00Z'), {'tab_missing'})
+        wait_reason = self.conn.execute(
+            "SELECT close_reason FROM daemon_events WHERE code='confirmation_wait'"
+        ).fetchone()[0]
+        self.assertEqual(wait_reason, 'session_absent')
+        # Still open before 24h, auto-expires at >= 24h.
+        self.assertEqual(self.codes(at='2031-05-02T12:01:00Z'), {'tab_missing'})
+        self.assertEqual(self.codes(at='2031-05-02T12:03:00Z'), set())
+        missing_reason = self.conn.execute(
+            "SELECT close_reason FROM daemon_events WHERE code='tab_missing'"
+        ).fetchone()[0]
+        self.assertEqual(missing_reason, 'session_expired')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM daemon_session_health').fetchone()[0], 0)
+
+    def test_runtime_restart_closes_stale_session_events_from_old_runtime(self):
+        from opena2a.daemon.events import DetectionRules, detect_events
+
+        self.assertEqual(self.codes(session(expected=True, waiting=True), at=BEGAN), {'confirmation_wait'})
+        new_scope = '3' * 64
+        events = detect_events(
+            self.conn, RuntimeSnapshot('active', True, new_scope, ()), (),
+            now=LATEST, rules=DetectionRules(),
+        )
+        self.assertEqual(events, [])
+        row = self.conn.execute(
+            "SELECT closed_at, close_reason FROM daemon_events WHERE code='confirmation_wait'"
+        ).fetchone()
+        self.assertEqual((row['closed_at'], row['close_reason']), (LATEST, 'runtime_restarted'))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM daemon_session_health').fetchone()[0], 0)

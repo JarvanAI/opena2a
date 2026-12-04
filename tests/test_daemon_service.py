@@ -661,3 +661,81 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('orca_sender_rejected', snapshots[0]['degraded'])
         self.assertIn('orca_sender_rejected', snapshots[1]['degraded'])
         self.assertNotIn('orca_sender_rejected', snapshots[2]['degraded'])
+
+    def test_runtime_changed_auto_rebinds_when_unpinned_and_stays_locked_when_pinned(self):
+        from opena2a.daemon.orca import RuntimeSnapshot
+        from opena2a.daemon.service import CycleResult, DaemonConfig, DaemonRules, serve
+
+        seen_runtime_ids = []
+        cycles = iter([
+            CycleResult(RuntimeSnapshot('active', True, KEY, runtime_id='rt_old'), False, event_count=0, codes=()),
+            CycleResult(RuntimeSnapshot('unknown', False, None), False, event_count=0, codes=('orca_runtime_changed',)),
+            CycleResult(RuntimeSnapshot('active', True, KEY, runtime_id='rt_new'), False, event_count=0, codes=()),
+        ])
+
+        def fake_cycle(*args, **kwargs):
+            seen_runtime_ids.append(kwargs['registry'].runtime_id)
+            return next(cycles)
+
+        class StopAfter(Event):
+            def __init__(self, limit):
+                super().__init__()
+                self.limit = limit
+                self.count = 0
+
+            def wait(self, timeout=None):
+                self.count += 1
+                if self.count >= self.limit:
+                    self.set()
+                return self.is_set()
+
+        with (patch('opena2a.daemon.service.run_cycle', side_effect=fake_cycle),
+              patch('opena2a.daemon.service.maintain', return_value=()),
+              patch('opena2a.daemon.strategy.watch_strategy', return_value=())):
+            serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(poll_seconds=0),
+                  quota_rules=self.quota, accounts=[], stop=StopAfter(3), clock=lambda: NOW)
+        self.assertEqual(seen_runtime_ids, [None, 'rt_old', None])
+
+        # Explicitly pinned runtime_id in config must NOT auto-rebind.
+        pinned_seen = []
+        pinned_cycles = iter([
+            CycleResult(RuntimeSnapshot('unknown', False, None), False, event_count=0, codes=('orca_runtime_changed',)),
+            CycleResult(RuntimeSnapshot('unknown', False, None), False, event_count=0, codes=('orca_runtime_changed',)),
+        ])
+
+        def fake_pinned(*args, **kwargs):
+            pinned_seen.append(kwargs['registry'].runtime_id)
+            return next(pinned_cycles)
+
+        with (patch('opena2a.daemon.service.run_cycle', side_effect=fake_pinned),
+              patch('opena2a.daemon.service.maintain', return_value=()),
+              patch('opena2a.daemon.strategy.watch_strategy', return_value=())):
+            serve(root=self.root, config=DaemonConfig(runtime_id='rt_pinned'), rules=DaemonRules(poll_seconds=0),
+                  quota_rules=self.quota, accounts=[], stop=StopAfter(2), clock=lambda: NOW)
+        self.assertEqual(pinned_seen, ['rt_pinned', 'rt_pinned'])
+
+    def test_transient_delivery_degraded_clears_when_no_open_events_remain(self):
+        from opena2a.daemon.service import CycleResult, DaemonConfig, DaemonRules, serve
+
+        cycles = iter([
+            CycleResult(self.snapshot, False, delivery=('target_unknown',), event_count=1, codes=()),
+            CycleResult(self.snapshot, False, delivery=(), event_count=0, codes=()),
+        ])
+        snapshots = []
+
+        class CapturingStop(Event):
+            def wait(self, timeout=None):
+                snapshots.append(json.loads((self.root / 'daemon-health.json').read_text(encoding='utf-8')))
+                if len(snapshots) >= 2:
+                    self.set()
+                return self.is_set()
+
+        stop = CapturingStop()
+        stop.root = self.root
+        with (patch('opena2a.daemon.service.run_cycle', side_effect=lambda *a, **k: next(cycles)),
+              patch('opena2a.daemon.service.maintain', return_value=()),
+              patch('opena2a.daemon.strategy.watch_strategy', return_value=())):
+            serve(root=self.root, config=DaemonConfig(), rules=DaemonRules(poll_seconds=0),
+                  quota_rules=self.quota, accounts=[], stop=stop, clock=lambda: NOW)
+        self.assertIn('delivery_degraded', snapshots[0]['degraded'])
+        self.assertNotIn('delivery_degraded', snapshots[1]['degraded'])

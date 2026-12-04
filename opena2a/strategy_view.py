@@ -143,8 +143,9 @@ def strategy_view(root: Path) -> dict:
         if dispatches is not None:
             audit_view = {key: dispatches[key] for key in ('complete', 'counts', 'captured_at', 'run', 'since')
                           if key in dispatches}
-            if dispatches.get('until') is not None:
-                audit_view['until'] = dispatches['until']
+            for key in ('until', 'scope_kind', 'run_count'):
+                if dispatches.get(key) is not None:
+                    audit_view[key] = dispatches[key]
             view['dispatch_audit'] = audit_view
     latest = next(latest_snapshots(root, effective_only=True), None)
     if latest is None:

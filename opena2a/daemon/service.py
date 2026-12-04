@@ -470,7 +470,7 @@ def record_playbook_advice(conn, event_id, *, now, codex_context=None, agy_conte
     return result if saved else 'already_claimed'
 
 
-def _daily_summary(conn, channel, now, *, registry=None, runner=run_command, degraded=None):
+def _daily_summary(conn, channel, now, *, registry=None, runner=run_command, degraded=None, runs=None):
     at = utc_now(now).astimezone()
     day = at.date().isoformat()
     if conn.execute('SELECT 1 FROM daemon_summary_days WHERE day = ?', (day,)).fetchone():
@@ -494,7 +494,7 @@ def _daily_summary(conn, channel, now, *, registry=None, runner=run_command, deg
     """).fetchone()
     compliance = None
     if registry is not None:
-        from ..router.dispatch_audit import reconcile, save_audit
+        from ..router.dispatch_audit import _AUDIT_BUDGET_SECONDS, _AUDIT_MAX_WORKERS, reconcile, save_audit
         from .orca import RuntimeReader
 
         midnight = at.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -502,8 +502,9 @@ def _daily_summary(conn, channel, now, *, registry=None, runner=run_command, deg
         since = format_utc((midnight.replace(tzinfo=None) - timedelta(days=1)).astimezone())
         until = format_utc(midnight.replace(tzinfo=None).astimezone())
         try:
-            reader = RuntimeReader(registry, runner, registry.secret, budget=60)
-            audit = reconcile(conn, reader, since=since, until=until)
+            reader = RuntimeReader(registry, runner, registry.secret, budget=_AUDIT_BUDGET_SECONDS)
+            workers = _AUDIT_MAX_WORKERS if (runner is run_command or getattr(runner, '_thread_safe', False)) else 1
+            audit = reconcile(conn, reader, since=since, until=until, runs=runs, max_workers=workers)
             save_audit(conn, audit, now)
             total = sum(audit['counts'].values())
             compliance = {'recorded': total - audit['counts']['unrecorded'], 'total': total}
@@ -664,8 +665,16 @@ def run_cycle(
             else:
                 schedule_ops(candidate.id, now)
         if summary_channel is not None:
+            from ..router.launch import valid_handle
+
             audit_registry = replace(registry, runtime_id=snapshot.runtime_id) if snapshot.runtime_id else None
-            summary = _daily_summary(conn, summary_channel, now, registry=audit_registry, runner=runner, degraded=codes)
+            registered_runs = tuple(sorted({
+                item.mailbox.removeprefix('run:')
+                for item in snapshot.recipients
+                if item.mailbox.startswith('run:') and valid_handle(item.mailbox.removeprefix('run:'), 'run_')
+            })) or None
+            summary = _daily_summary(conn, summary_channel, now, registry=audit_registry, runner=runner,
+                                     degraded=codes, runs=registered_runs)
             if summary != 'recorded':
                 codes.add(FEISHU_FAILED if summary == FEISHU_FAILED else 'summary_delivery_failed')
     codes.update(code for code in delivery if code in _DEGRADED)
@@ -695,6 +704,7 @@ def _managed_runner(config, stop):
                            discard_stdout=argv[:2] == ['codex-auth', 'refresh-usage'], env=env,
                            known_json_errors=(ORCA_MAIL_REJECTIONS if sending_mail else
                                               ('agent_prompt_blocked',) if terminal_input else ()))
+    run._thread_safe = True
     return run
 
 
@@ -928,7 +938,9 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                         if cycle_mail_errors:
                             for code in cycle_mail_errors:
                                 mail_issue.add(code if code in _PERSISTENT_MAIL_DEGRADED else 'delivery_degraded')
-                        elif 'mail_accepted' in cycle.delivery:
+                        elif ('mail_accepted' in cycle.delivery
+                              or (mail_issue == {'delivery_degraded'} and cycle.snapshot.activity != 'unknown'
+                                  and cycle.event_count == 0)):
                             mail_issue.clear()
                         cycle_human_errors = {c for c in cycle.delivery if c in _HUMAN_FAILURE_RESULTS}
                         if cycle_human_errors:
@@ -971,7 +983,11 @@ def serve(*, root, config, rules, quota_rules, accounts, stop=None, runner=None,
                             except (AccountError, OSError, ValueError, sqlite3.Error, AttributeError, KeyError,
                                     TypeError, OverflowError):
                                 codes.add('strategy_watch_failed')
-                        if cycle.snapshot.runtime_id and registry.runtime_id is None:
+                        if (config.runtime_id is None and 'orca_runtime_changed' in cycle.codes
+                                and registry.runtime_id is not None):
+                            registry = replace(registry, runtime_id=None)
+                            cursor = ObservationCursor()
+                        elif cycle.snapshot.runtime_id and registry.runtime_id is None:
                             registry = replace(registry, runtime_id=cycle.snapshot.runtime_id)
                         if cycle.costs:
                             last_costs = cycle.costs

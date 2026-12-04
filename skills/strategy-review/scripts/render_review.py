@@ -88,6 +88,7 @@ def render(snapshot, diff=None):
 
     report = snapshot.get('expectations') or {}
     failed = [entry for entry in report.get('results', []) if entry['status'] == 'fail']
+    advisory = [entry for entry in report.get('results', []) if entry['status'] == 'warn']
     lines.extend(('', '**违反的期望**', ''))
     if failed:
         for entry in failed:
@@ -95,14 +96,21 @@ def render(snapshot, diff=None):
             lines.append(f"- `{entry['id']}` · {entry['origin']} · {affected}")
     else:
         lines.append('当前快照没有违反项。' if report.get('configured') else '当前快照未记录已配置的期望。')
+    for entry in advisory:
+        if entry.get('kind') == 'dispatch_recorded':
+            lines.append(f"- `{entry['id']}` · 仅观测 · 未记录派活 {entry.get('unrecorded', 0)} 次（不阻塞基线确认）")
 
-    lines.extend(('', '**规则缺口**', '', '- a2aops 尚缺少可核对的路由规则。'))
+    gaps = []
+    if not (snapshot.get('a2aops_model') and 'R-a2aops-route' in metadata):
+        gaps.append('- a2aops 尚缺少可核对的路由规则。')
     coverage = snapshot.get('backup_coverage', [])
     for row in coverage:
         if not row['primary'] and not row['backup_configured']:
-            lines.append(f"- rootorc 的 `{row['agent']} {row['model']}` 缺少符合条件的备选账号配置。")
+            gaps.append(f"- rootorc 的 `{row['agent']} {row['model']}` 缺少符合条件的备选账号配置。")
     if not coverage:
-        lines.append('- 当前快照未记录 rootorc 接管覆盖。')
+        gaps.append('- 当前快照未记录 rootorc 接管覆盖。')
+    lines.extend(('', '**规则缺口**', ''))
+    lines.extend(gaps or ['当前快照没有规则缺口。'])
     if context := snapshot.get('quota_context'):
         lines.extend(_quota_lines(context))
     return '\n'.join(lines) + '\n'

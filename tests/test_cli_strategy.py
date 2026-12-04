@@ -184,6 +184,29 @@ summary = "Fixture private rule summary"
         self.assertEqual(self.invoke('confirm', '--snapshot', str(failed)), (2, '', 'strategy_snapshot_id\n'))
         self.assertFalse((self.data / 'strategy' / 'confirmed.json').exists())
 
+    def test_confirm_allows_advisory_dispatch_recorded_warn(self):
+        from opena2a.router.dispatch_audit import save_audit
+
+        self.expectation()
+        now = '2030-01-01T12:00:00Z'
+        save_audit(self.conn, {
+            'run': None, 'since': now, 'complete': True,
+            'counts': {'primary': 2, 'fallback': 0, 'deviation': 0, 'unrecorded': 3},
+            'details': [{'dispatch_id': 'ctx_u1', 'category': 'unrecorded'}],
+        }, now)
+        code, out, err = self.invoke('check', '--json')
+        self.assertEqual((code, err), (0, ''))
+        report = json.loads(out)
+        self.assertEqual(report['violations'], 0)
+        dispatch_row = next(row for row in report['results'] if row.get('kind') == 'dispatch_recorded')
+        self.assertEqual(dispatch_row['status'], 'warn')
+        self.assertTrue(dispatch_row['advisory'])
+        self.assertEqual(dispatch_row['unrecorded'], 3)
+        snap = self.snapshot('--label', 'advisory-ok')
+        code, out, err = self.invoke('confirm', '--snapshot', snap.name)
+        self.assertEqual((code, err), (0, ''))
+        self.assertTrue((self.data / 'strategy' / 'confirmed.json').exists())
+
     def test_plan_exclusion_change_requires_review_even_when_choices_are_identical(self):
         before = self.snapshot()
         preview = self.root / 'proposal.toml'

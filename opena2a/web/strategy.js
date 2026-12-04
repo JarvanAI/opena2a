@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const statusLabels = { added: '新增', removed: '已移除', changed: '有变化', unchanged: '相同' };
-const expectationLabels = { pass: '通过', fail: '违反', not_applicable: '不适用' };
+const expectationLabels = { pass: '通过', warn: '仅观测', fail: '违反', not_applicable: '不适用' };
 const expectationKindLabels = {
   exclude: '禁止使用',
   allow_only: '白名单限定',
@@ -505,8 +505,8 @@ function renderExpectations(report) {
       detail.append(node('code', result.models.join(sep)));
     }
     if (result.kind === 'dispatch_recorded' && typeof result.unrecorded === 'number') {
-      detail.append(node('span', result.unrecorded > 0 ? `未记录派活：${result.unrecorded} 次` : '全部派活均有记录',
-        result.unrecorded > 0 ? 'warning' : 'ok-text'));
+      detail.append(node('span', result.unrecorded > 0 ? `未记录派活：${result.unrecorded} 次（不阻塞基线确认）` : '全部派活均有记录',
+        result.unrecorded > 0 ? 'pending' : 'ok-text'));
     }
     if (Array.isArray(result.routes) && result.routes.length) {
       detail.append(node('span', `违反组合：${result.routes.map(routeLabel).join('、')}`, 'warning'));
@@ -563,7 +563,11 @@ function renderDispatchAudit(audit) {
     pill.append(node('span', label), node('strong', String(val)));
     return pill;
   });
-  const scopeLabel = audit.run ? `单 Run ${audit.run}` : '全机';
+  const scopeLabel = audit.run
+    ? `单 Run ${audit.run}`
+    : audit.scope_kind === 'registered_rootorcs'
+      ? (Number.isInteger(audit.run_count) ? `已注册 Rootorc (${audit.run_count} Run)` : '已注册 Rootorc')
+      : '全机';
   const windowLabel = audit.since
     ? (audit.until ? `${audit.since} ~ ${audit.until}` : `自 ${audit.since}`)
     : '全历史';

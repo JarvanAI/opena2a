@@ -241,8 +241,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({**report, 'rule_lifecycle': data['rule_lifecycle']}, ensure_ascii=False))
             else:
                 for row in report['results']:
-                    if row.get('kind') == 'dispatch_recorded' and row['status'] == 'fail':
-                        print(f"{row['id']} {row['unrecorded']} unrecorded")
+                    if row.get('kind') == 'dispatch_recorded' and row['status'] in ('fail', 'warn'):
+                        print(f"{row['id']} {row['unrecorded']} unrecorded (advisory)")
                     for route in row['routes']:
                         domain = route.get('domain') if route.get('domain') is not None else route.get('specialty')
                         diff_part = route.get('difficulty') if route.get('difficulty') and route['difficulty'] != 'standard' else None
