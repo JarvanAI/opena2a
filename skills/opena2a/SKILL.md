@@ -7,6 +7,8 @@ description: >-
   Also use for local Orca role recommendations, quota-aware dispatch,
   dispatch reporting or audit, and OpenA2A daemon health and alerts.
   Use for native OA registration and cross-project or cross-Run Orca mail.
+  Also use to continue another agent's session, including a prompt that
+  starts "Continue work from the prior Orca session".
 ---
 
 # OpenA2A routing
@@ -177,6 +179,16 @@ history, and leaf. Follow `next_cursor` until `done`. In layered view,
 `deferred_reports` gives the pinned full-view arguments and character range
 for each report. Both commands select compacted sessions the way `continue`
 does; `--history full` keeps the earlier replies.
+
+An Orca hand-off prompt ("Continue work from the prior Orca session") names
+the original agent and gives a transcript path. Read that path with the
+commands above: `inspect` and `read` for Claude Code, `continue --file <path>`
+for the others. They select the public dialogue across compactions, which the
+raw file hides behind tool output; a Grok `chat_history.jsonl` path reads the
+full `updates.jsonl` beside it. In focused mode, start from the end of the
+selection and read back only as far as the task needs. Without a path, Orca
+sent only a recent terminal capture: `search` for a phrase from it within the
+original working directory's project, then read the matching session.
 
 Use `continue --after <turn-id>` when an exact public turn anchor is available.
 For an unanchored takeover, the built-in reader reports `claude_branch_reader`
