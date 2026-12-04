@@ -159,7 +159,7 @@ class DemoPreviewTests(unittest.TestCase):
         self.assertEqual(snapshot['counts']['local_registered'], sum(agent['host_status'] == 'local' for agent in agents))
         self.assertEqual(snapshot['counts']['remote_excluded'], 0)
         raw = json.dumps(snapshot)
-        for banned in ('/home/', 'shenzhou', '"online"', 'dag'):
+        for banned in ('/home/', '/Users/', '"online"', 'dag'):
             self.assertNotIn(banned, raw)
 
     def test_demo_http_does_not_read_directory_or_launch_ao(self):

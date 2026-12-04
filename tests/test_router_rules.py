@@ -25,7 +25,7 @@ class RouteRulesTests(unittest.TestCase):
                        if not line.startswith(('task_models = ', 'task_defaults = ')))
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
-        rules = routing.load_route_rules()
+        rules = routing.load_route_rules(routing.RULES_PATH)
         self.assertEqual(rules.version, 15)
         self.assertTrue(rules.orthogonal_routing)
         self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
@@ -46,17 +46,17 @@ class RouteRulesTests(unittest.TestCase):
         self.assertEqual(len(rules.blocked_models), 3)
         self.assertTrue(all(item.model.startswith('gemini-pro-orchestrator') for item in rules.blocked_models))
         self.assertEqual(rules.worker_agents, ('grok', 'cursor', 'dsh', 'codex'))
-        self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Human 2026-12-01')
-        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Human 2026-12-03')
+        self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Reference policy')
+        self.assertEqual(rules.metadata['R-worker-order'].basis, 'Reference policy')
         self.assertEqual(
             rules.resolve_cli_model_id('cursor', 'grok-4.7-high', None, 'grok-4.7-high'),
             'grok-4.7[context=500k,reasoning_effort=high,fast=false]',
         )
-        self.assertEqual(rules.metadata['R-plan-exclusions'].basis, 'Human 2026-12-02')
-        self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Human 2026-12-02')
-        self.assertEqual(rules.metadata['R-super-pool'].basis, 'Human 2026-12-02')
-        self.assertEqual(rules.metadata['R-specialty'].basis, 'Human 2026-12-02')
-        self.assertEqual(rules.metadata['R-a2aops-route'].basis, 'Human 2026-11-24')
+        self.assertEqual(rules.metadata['R-plan-exclusions'].basis, 'Reference policy')
+        self.assertEqual(rules.metadata['R-daily-medium'].basis, 'Reference policy')
+        self.assertEqual(rules.metadata['R-super-pool'].basis, 'Reference policy')
+        self.assertEqual(rules.metadata['R-specialty'].basis, 'Reference policy')
+        self.assertEqual(rules.metadata['R-a2aops-route'].basis, 'Reference policy')
         self.assertEqual(rules.a2aops_model, ('dsh', 'deepseek-flash', None))
         self.assertEqual(rules.metadata['R-subscription-expiry'].version, rules.version)
         self.assertEqual(rules.max_open_outcome_hours, 24)

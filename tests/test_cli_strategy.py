@@ -429,3 +429,28 @@ summary = "Fixture private rule summary"
         self.assertEqual((code, err), (0, ''))
         non_ascii = len(payload['fixture'])
         self.assertEqual(json.loads(out)['estimated_input_tokens'], ceil((len(text) - non_ascii) / 3.75 + 6))
+
+    def test_local_config_recommend_toml_overrides_packaged_default(self):
+        from opena2a.daemon.strategy import _fingerprint
+        from opena2a.router.rules import effective_rules_path
+
+        local = self.data.parent / 'config' / 'recommend.toml'
+        local.write_text(
+            RULES_PATH.read_text(encoding='utf-8').replace('basis = "Reference policy"', 'basis = "Human 2030-02-02"', 1),
+            encoding='utf-8',
+        )
+        local.chmod(0o600)
+        self.assertEqual(effective_rules_path(), local)
+        rules = load_route_rules()
+        self.assertEqual(rules.metadata['R-rootorc-chain'].basis, 'Human 2030-02-02')
+        self.expectation()
+        snap = self.snapshot('--label', 'local-override')
+        data = json.loads(snap.read_text(encoding='utf-8'))
+        self.assertFalse(data['preview'])
+        self.assertEqual(data['rule_metadata']['R-rootorc-chain']['basis'], 'Human 2030-02-02')
+        code, _, err = self.invoke('confirm', '--snapshot', snap.name)
+        self.assertEqual((code, err), (0, ''))
+        # Routing fingerprint must still hash packaged tiers/quota cleanly when recommend.toml lives in config_dir.
+        fp1 = _fingerprint(self.conn, local, ('aa', 'inventory', 'accounts', 'rules'), routing=True)
+        fp2 = _fingerprint(self.conn, local, ('aa', 'inventory', 'accounts', 'rules'), routing=True)
+        self.assertEqual(fp1, fp2)

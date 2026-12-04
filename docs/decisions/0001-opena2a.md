@@ -139,7 +139,7 @@ flowchart LR
 
 当前接口版本差异：router 估算方法仅覆盖 M0/M1/M2/M4/M6；costbook 的新公式集还有 M3/M5/M7。adapter 使用能力交集，未支持返回 unsupported_method。costbook snapshot hash 采用自己的 canonical 规则，不能用 OA-C14N-1 覆写；原始字节作为 Artifact，外层 envelope 独立摘要。
 
-router 首次接入采用每调用独立临时工作目录或单写者，避免现有 index/request 文件并发覆盖。agent-handoff 的新搜索/命名代码本轮仍有未提交工作树内容，发布集成时须固定可复现构建版本。costbook 当前未选择公开许可证，设计采用独立 CLI/HTTP 接入，本轮不复制或捆绑其代码。
+router 首次接入采用每调用独立临时工作目录或单写者，避免现有 index/request 文件并发覆盖。外部组件集成须固定可复现构建版本，并通过独立 CLI/HTTP 边界接入，不捆绑未声明公开许可证的第三方代码。
 
 强制预算封顶若后续需要，由 Task authority 单独实现 reserve/settle/release，不能把成本估计当预占锁。V1 先完成建议估价和证据引用；启用实际观测导入需要授权写入 costbook。
 
@@ -839,11 +839,11 @@ V1 永远拒绝首次出现但已过 TTL 的旧 envelope。tombstone 至少保�
 
 ### 12.1 本机现状与未来接口
 
-2026-09-27 按用户新要求统一为 **agent-handoff**，取代初稿的 agent-relay 拟议名称。本机 `/home/shenzhou/Codes/Agents/agent-handoff/pyproject.toml` 当前工作树声明 `agent-handoff`、`handoff`、`session-distill` 与 `session-search` 入口；迁移和搜索代码尚有未提交内容，不能仅凭旧 HEAD 声称已有稳定发布。已核对的兼容命令仍可用于产物生成：
+2026-09-27 统一命名为 **agent-handoff**，取代初稿的 agent-relay 拟议名称。`agent-handoff` 包声明 `agent-handoff`、`handoff`、`session-distill` 与 `session-search` 入口；兼容调用示例：
 
 ```bash
 session-distill run --from antigravity \
-  --session 8b98a02c-3a1d-4043-8b20-42e6682b6185 \
+  --session <session-id> \
   --output-playbook ./playbook.md \
   --output-handoff ./distilled.json
 ```

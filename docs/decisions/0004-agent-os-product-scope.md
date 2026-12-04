@@ -22,7 +22,7 @@
 | Project（项目） | 一项持续存在的工作，可跨多个仓库 | OpenA2A、Research Relay |
 | Run（任务运行） | 一次 DAG Planner 执行，有自己的运行 ID | “实现登录功能 · 第 2 次运行” |
 | Task（任务节点） | 一次 Run 的 DAG 中的一项工作 | 编码、测试、审查 |
-| Worktree（工作目录） | Agent 所在的目录，展示完整路径；可以是 Git worktree 或普通目录 | `/home/shenzhou/Codes/Agents/opena2a` |
+| Worktree（工作目录） | Agent 所在的目录，展示完整路径；可以是 Git worktree 或普通目录 | `/path/to/project` |
 
 建议将一次执行称为 **Run**。Mission 可以在未来表示长期目标；若引入，它可以包含多次 Run。首版无需增加 Mission 层。
 

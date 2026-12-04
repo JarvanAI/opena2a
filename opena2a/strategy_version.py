@@ -7,9 +7,15 @@ import json
 from .daemon.strategy import _fingerprint
 from .quota.accounts import load_accounts
 from .quota.forecast import load_quota_rules
-from .router.rules import RULES_PATH, RouteRulesError, load_route_rules
+from .router.rules import RULES_PATH, RouteRulesError, effective_rules_path, load_route_rules
 from .strategy import evaluate_all_routes
 from .timeutil import format_utc, utc_now
+
+_SHIPPED_RULES_PATH = RULES_PATH
+
+
+def _default_rules_path():
+    return RULES_PATH if RULES_PATH != _SHIPPED_RULES_PATH else effective_rules_path()
 
 
 def _choice(candidate):
@@ -58,7 +64,8 @@ def _next_boundary(conn, now, rules, quota_rules):
 def effective_version(conn, *, rules, quota_rules, accounts, now, today, catalog=None):
     """Read or update the singleton inside the caller's write transaction."""
     inputs = ('aa', 'inventory', 'accounts', 'rules')
-    fingerprint = _fingerprint(conn, RULES_PATH, inputs, routing=True)
+    rules_path = _default_rules_path()
+    fingerprint = _fingerprint(conn, rules_path, inputs, routing=True)
     state = conn.execute('SELECT * FROM strategy_version WHERE singleton = 1').fetchone()
     if state:
         if now < state['checked_at'] or (state['fingerprint'] == fingerprint and now < state['valid_until']):
@@ -72,7 +79,7 @@ def effective_version(conn, *, rules, quota_rules, accounts, now, today, catalog
                _choice(choice.primary), tuple(map(_choice, choice.fallbacks)))
               for request, choice in evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today)]
     digest = sha256(json.dumps(routes).encode()).hexdigest()
-    if fingerprint != _fingerprint(conn, RULES_PATH, inputs, routing=True):
+    if fingerprint != _fingerprint(conn, _default_rules_path(), inputs, routing=True):
         raise RouteRulesError('strategy_inputs_changed')
     version = 1 if state is None else state['version'] + (state['result_digest'] != digest)
     conn.execute('REPLACE INTO strategy_version VALUES (1, ?, ?, ?, ?, ?)',

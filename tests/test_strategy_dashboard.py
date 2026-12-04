@@ -84,7 +84,7 @@ class StrategyDashboardTests(unittest.TestCase):
                         min(i for i, r in enumerate(roles_in_order) if r == 'worker'))
         route = next(row for row in data['routes'] if row['role'] == 'rootorc')
         self.assertEqual(route['primary']['account'], '<fixture-current>')
-        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Human 2026-12-01', 'confirm_with_human': True},
+        self.assertIn({'id': 'R-rootorc-chain', 'basis': 'Reference policy', 'confirm_with_human': True},
                       route['rules'])
         self.assertIn('R-rootorc-chain', data['rule_catalog'])
         self.assertTrue(data['rule_catalog']['R-rootorc-chain']['premise'])

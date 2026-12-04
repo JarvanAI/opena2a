@@ -47,9 +47,9 @@ class PackagedPlaybookTests(unittest.TestCase):
         self.assertTrue(resource.is_file())
         body = resource.read_text(encoding='utf-8')
         for check, evidence in (
-            ('Experiment 1', 'wrote it back about 66 minutes after the switch'),
-            ('Experiment 2', 'All eight conversations reattached'),
-            ('Experiment 3', 'The original tabs and history were recovered'),
+            ('Experiment 1', 'refresh its in-memory credential and write it back'),
+            ('Experiment 2', 'Conversations can reattach after switching'),
+            ('Experiment 3', 'Original tabs and history can recover'),
             ('Experiment 4', 'Two interrupted sessions received one continuation each'),
             ('One-hour observation', 'The record covers only the first few minutes'),
         ):

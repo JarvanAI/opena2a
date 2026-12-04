@@ -4,10 +4,10 @@
 
 ## 近期规划
 
-- **自适应路由 Phase 2（`JAR-56`）**：在 Phase 1 影子遥测与真实派发结果积累满观察周期（≥2 周）后，引入基于历史成功/失败、TTFT 与缓存命中率的自适应打分与阈值调整。
-- **本机 `dsh` 接入团队聚合网关并纳入路由策略（`JAR-61`）**：将团队 `new-api` 签发的合规子 Key 接入 `dsh` 多模型切换，并把该低成本/可反代渠道纳入 `opena2a recommend` 路由规则。
-- **团队订阅额度最小化协作层与主仓抽象接口（`JAR-60`）**：先通过独立 Fork（`opena2a-team`）验证脱敏只读团队额度看板、飞书播报与异步协作；跑通后评估将通用扩展协议（`QuotaSnapshotExporter`、`ReservationStore`、`ApprovalGate`、`RemoteExecutionAdapter`）回并主仓。
-- **多 CLI 非交互式调度演进（`JAR-44`）**：围绕已核实的本地 CLI headless 参数演进受控执行适配与回归验收。
+- **自适应路由 Phase 2**：在 Phase 1 影子遥测与真实派发结果积累满观察周期（≥2 周）后，引入基于历史成功/失败、TTFT 与缓存命中率的自适应打分与阈值调整。
+- **可选聚合网关接入与路由策略扩展**：支持将合规 API 网关渠道接入 headless runner 多模型切换，并按需纳入 `opena2a recommend` 路由规则。
+- **团队订阅额度协作与可扩展协议**：验证脱敏只读团队额度看板与异步协作后，评估将通用扩展协议（`QuotaSnapshotExporter`、`ReservationStore`、`ApprovalGate`、`RemoteExecutionAdapter`）沉淀到主仓。
+- **多 CLI 非交互式调度演进**：围绕已核实的本地 CLI headless 参数演进受控执行适配与回归验收。
 
 ## 长期技术储备
 

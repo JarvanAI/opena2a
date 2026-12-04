@@ -176,8 +176,8 @@ HTTP 仅暴露 `/`、`/style.css`、`/app.js`、`/api/directory`；未知路径�
 
 ## 6. 真实接入的现状
 
-只读核查 AO 精确版本 0.6.25，所选 `main-59140-rekey/development` 域返回 74 条注册记录；这不是全机在线数。11 条有 `task_ref`，没有可直接用作产品 Run 的正式字段；该引用还可能保留旧观察值。
+在已配置 AO 注册域的只读验收中，Registry 返回该域的注册记录（不等同于全机在线数）；其中 `task_ref` 不是产品 Run 的正式字段，且可能保留旧观察值。
 
-已通过所选 Orca 环境的公开只读 `run-show/task-list/dispatch-show` 核实一组真实关联：agent-costbook 的 Run `run_12830de3bf61`、Task `task_09e3d87b36cc` 与已注册 Agent `ac-v04-grok-impler`。Dispatch 的受派句柄、任务结果中的报告者与 Registry 绑定一致；Registry 的目录观测时间处于该 Dispatch 的执行区间内。完整身份和目录写入本机显式关联文件，不修改来源。来源报告的历史完成状态不等于本产品验收通过。
+可通过所选 Orca 环境的公开只读 `run-show/task-list/dispatch-show` 核实 Run / Task / Agent 关联（例如 `run-1` / `task-1` / `sample-agent`）：确认 Dispatch 的受派句柄、任务结果中的报告者与 Registry 绑定一致，且目录观测时间处于执行区间内。完整身份和目录写入本机显式关联文件，不修改来源；来源报告的历史完成状态不等于本产品验收通过。
 
-本机证据保存在 `.worktree/agent-os-v1/real-run-task-evidence.json`，包括脱敏后的身份对应、时间和来源摘要哈希；API 不返回原始绑定、终端句柄或报告正文。此次读取前后 Registry 文件 SHA-256 相同。关联文件是已核实的快照，后续关联变化由原有 Planner/注册方提供更新，V1 不自动发现所有历史执行。真实 WebUI 的三个维度筛选、Task、来源详情及周期刷新已在共享 Edge 中验收；交付概览见 [Release Notes](../release-notes.md)（历史 V1 验证原稿已归档至本机 `.docs/tasks/archive/`）。
+本机验收证据保存在仓库外的私有路径，仅记录脱敏后的身份对应、时间和来源摘要哈希；API 不返回原始绑定、终端句柄或报告正文。读取前后 Registry 文件 SHA-256 保持不变。关联文件是已核实的快照，后续关联变化由原有 Planner/注册方提供更新，V1 不自动发现所有历史执行。交付概览见 [Release Notes](../release-notes.md)。

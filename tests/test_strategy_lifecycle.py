@@ -22,7 +22,7 @@ from opena2a.strategy_view import strategy_view
 
 
 RULE = 'R-worker-order'
-EXPIRY = '2026-12-20'
+EXPIRY = '2030-01-01'
 
 
 class StrategyLifecycleTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class StrategyLifecycleTests(unittest.TestCase):
                 return recommend(
                     conn, RouteRequest('worker', 'implement'), accounts=[], rules=rules,
                     quota_rules=load_quota_rules(), catalog=Catalog([], [], None, {}),
-                    now='2026-12-21T12:00:00Z', today=date(2026, 12, 21),
+                    now='2030-01-02T12:00:00Z', today=date(2030, 1, 2),
                 ).warnings
 
             warning = f'rule_premise_review:{RULE}'
@@ -88,14 +88,14 @@ class StrategyLifecycleTests(unittest.TestCase):
 
     def test_expiry_classifies_day_zero_and_the_inclusive_lead_window(self):
         rules = load_route_rules().metadata
-        for day, days, status in ((date(2026, 12, 21), -1, 'expired'), (date(2026, 12, 20), 0, 'expiring_soon'),
-                                  (date(2026, 12, 6), 14, 'expiring_soon'), (date(2026, 12, 5), 15, 'ok')):
+        for day, days, status in ((date(2030, 1, 2), -1, 'expired'), (date(2030, 1, 1), 0, 'expiring_soon'),
+                                  (date(2029, 12, 18), 14, 'expiring_soon'), (date(2029, 12, 17), 15, 'ok')):
             with self.subTest(day=day):
                 self.assertEqual(evaluate_rule_expiry(rules, today=day), [{
                     'rule_id': RULE, 'expires': EXPIRY, 'days_remaining': days, 'status': status,
                     'needs_review': status != 'ok',
                 }])
-        self.assertEqual(evaluate_rule_expiry(rules, today=date(2026, 12, 6), warn_days=0)[0]['status'], 'ok')
+        self.assertEqual(evaluate_rule_expiry(rules, today=date(2029, 12, 18), warn_days=0)[0]['status'], 'ok')
 
     def test_ten_approvals_are_advisory_and_an_override_resets_the_streak(self):
         self.assertEqual(approval_streaks(self.folder), {})
@@ -133,7 +133,7 @@ class StrategyLifecycleTests(unittest.TestCase):
 
     def test_lifecycle_cli_inspects_and_records_only_explicit_events(self):
         with patch('opena2a.strategy_lifecycle.date', wraps=date) as clock:
-            clock.today.return_value = date(2026, 12, 21)
+            clock.today.return_value = date(2030, 1, 2)
             code, out, err = self.invoke('lifecycle', '--json')
             self.assertEqual((code, err), (0, ''))
             self.assertEqual(json.loads(out)['expiring_rules'][0]['status'], 'expired')
@@ -146,8 +146,8 @@ class StrategyLifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(out)['streaks'][RULE]['streak'], 1)
 
     def test_snapshot_and_check_include_advisories_without_route_or_expectation_changes(self):
-        today = date(2026, 12, 6)
-        with patch('opena2a.strategy._clock', return_value=('2026-12-06T12:00:00Z', today)):
+        today = date(2029, 12, 18)
+        with patch('opena2a.strategy._clock', return_value=('2029-12-18T12:00:00Z', today)):
             code, out, err = self.invoke('snapshot')
             self.assertEqual((code, err), (0, ''))
             snapshot = read_snapshot(self.folder / out.strip())
@@ -171,15 +171,15 @@ class StrategyLifecycleTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM decisions').fetchone()[0], 0)
 
     def test_strategy_view_surfaces_lifecycle_and_accepts_legacy_snapshots(self):
-        with patch('opena2a.strategy._clock', return_value=('2026-12-06T12:00:00Z', date(2026, 12, 6))):
+        with patch('opena2a.strategy._clock', return_value=('2029-12-18T12:00:00Z', date(2029, 12, 18))):
             code, out, err = self.invoke('snapshot')
         self.assertEqual((code, err), (0, ''))
         snapshot = read_snapshot(self.folder / out.strip())
         lifecycle = snapshot.pop('rule_lifecycle')
         with patch('opena2a.strategy_lifecycle.date', wraps=date) as clock:
-            clock.today.return_value = date(2026, 12, 6)
+            clock.today.return_value = date(2029, 12, 18)
             self.assertEqual(strategy_view(self.folder)['rule_lifecycle'], lifecycle)
-            clock.today.return_value = date(2026, 12, 21)
+            clock.today.return_value = date(2030, 1, 2)
             self.assertEqual(strategy_view(self.folder)['rule_lifecycle']['expiring_rules'][0]['status'], 'expired')
         self.assertEqual(self.invoke('lifecycle', '--record-approval', RULE, '--outcome', 'approved')[0], 0)
         self.assertEqual(strategy_view(self.folder)['rule_lifecycle']['streaks'][RULE]['streak'], 1)

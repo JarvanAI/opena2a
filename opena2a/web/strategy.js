@@ -194,7 +194,7 @@ function ruleInfo(ruleId, inlineMeta) {
     id: ruleId,
     title: own(RULE_TITLES, ruleId) ? RULE_TITLES[ruleId] : '路由决策规则',
     basis: meta.basis || fromCatalog.basis || '系统内置规则',
-    premise: fromCatalog.premise || '该规则当前快照未附带详细说明文本，可在 opena2a/data/rules/recommend.toml 中查看定义。',
+    premise: fromCatalog.premise || '该规则当前快照未附带详细说明文本，可在 ~/.config/opena2a/recommend.toml 或默认规则文件中查看定义。',
     confirm_with_human: Boolean(meta.confirm_with_human ?? fromCatalog.confirm_with_human),
     expires: fromCatalog.expires || null,
   };

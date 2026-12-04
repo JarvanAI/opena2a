@@ -18,6 +18,13 @@ from ..quota.model import PERIODS, POOLS
 
 _DATA_PATH = Path(__file__).resolve().parents[1] / 'data'
 RULES_PATH = _DATA_PATH / 'rules' / 'recommend.toml'
+LOCAL_RULES_FILE = 'recommend.toml'
+
+
+def effective_rules_path() -> Path:
+    """Return ~/.config/opena2a/recommend.toml if present, else the packaged default."""
+    local = config_dir() / LOCAL_RULES_FILE
+    return local if local.is_file() else RULES_PATH
 ROLES = ('rootorc', 'suborc', 'worker')
 TIERS = ('low', 'medium', 'high', 'frontier')
 DIFFICULTIES = ('standard', 'hard')
@@ -556,7 +563,7 @@ def _cli_model_overrides(section: object, combos: set) -> tuple[tuple[ModelSelec
 
 
 def load_route_rules(path: Path | None = None) -> RouteRules:
-    data = _read(RULES_PATH if path is None else Path(path))
+    data = _read(effective_rules_path() if path is None else Path(path))
     required = {
         'version', 'rules', 'rootorc', 'daily', 'super', 'worker', 'blocked', 'expiry', 'capacity', 'posture', 'windows',
     }

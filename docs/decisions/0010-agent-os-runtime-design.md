@@ -20,7 +20,7 @@
 **一句话：让本机 Agent 读一个 Skill，就能按本机实际情况选对 Agent、模型、档位和账号；额度、速度和报错有人盯着，出事有人按手册处理，只有需要判断时才叫醒 rootorc，只有人才能做的事才问你。**
 
 为什么〔定〕：
-- 本机有多家订阅（Codex Plus/Pro、Gemini Ultra 20x/Pro、Claude Pro、grok、cursor、费用不由 Human 个人承担的 DSH），各家额度窗口、重置方式、智能上限都不同，且一直在变。选错就会浪费快作废的额度，或者把稀缺额度花在低价值的活上。
+- 本机可能同时配置多家模型与订阅（不同档位、额度窗口、重置周期与按量渠道），各家限额机制与智能上限都在持续变化。选错就会浪费快作废的额度，或者把稀缺额度花在低价值的活上。
 - 旧架构里 agent-router（AR）和 agent-costbook（AC）是两个服务，AC 要部署公网、AR 通过 HTTP 读它，Human 认为太复杂，决定合并，可以接受重构。
 - dogfood 证明 rootorc 只在收到汇报或 Human 发消息时才醒：Agent 撞限、卡在确认提示上时会悄悄停下，rootorc 看不到。需要一个独立于 rootorc 的监控与运维层。
 - AR 是 OpenA2A（Agent OS）的一环；监控/运维角色是 OpenA2A 架构的一部分。
@@ -91,7 +91,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
    - 平时只跑代码，不叫醒任何 Agent，不花模型额度。
 2. **a2aops（全局一个，由服务托管的 DSH 会话）**〔提，依据 Human 2026-11-19 的反馈修订〕
    - 全局只有一个：账号是全局的（切 Codex 账号影响所有项目），全局操作必须只有一个执行者；事件少、操作短，一个够用。服务按账号加锁、事件排队。
-   - 固定用 DSH：开源、由 Human 维护的 harness，API 费用不由 Human 个人承担，且没有订阅撞限，所以不存在"鸡生蛋"；还能在 harness 层限制它可执行的命令（只允许手册里的命令）。
+   - 固定用 DSH：开源 headless harness，走独立按量 API 而非订阅限额，不存在"鸡生蛋"锁死；还能在 harness 层限制它可执行的命令（只允许手册里的命令）。
    - 服务用 `dsh --profile headless --session-id <a2aops 会话> --json "<事件编号>"` 把每个事件喂给同一个持久会话：有连续性，又不需要常驻终端。WebUI 可看它的运行记录，也可在 Orca 里只读地打开该会话。
    - 不设 a2aops 降级顺序，也不设 subops：操作很短，换 Agent 不划算。暂时固定用 DSH〔定〕；后续迭代支持通过配置换成别的 Agent（如 cursor-agent 里的 grok）〔定〕，但不自动在多个 Agent 之间跳。
    - DSH 不可用时：已知手册由服务代码照常执行、告警照常发出；需要推理的新问题暂时直接上报 rootorc。
@@ -117,11 +117,11 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 
 | 角色 | 职责 | 需要的能力 | 当前由谁担任（router 动态决定） |
 |---|---|---|---|
-| rootorc | 唯一和 Human 沟通的编排者：拆任务、派活、汇总、请示 | 与人沟通汇报能力最强 | Claude（只有 Pro 额度，所以不干重活）〔定〕 |
+| rootorc | 唯一和 Human 沟通的编排者：拆任务、派活、汇总、请示 | 与人沟通汇报能力最强 | 按本地策略链动态选择（默认优先高沟通质量模型，不承担重执行）〔定〕 |
 | suborc | 设计、调研、review、子任务编排 | 日常中智能；超高模用途池里的任务才用高智能（见下） | Codex、agy〔定〕 |
 | worker | 执行 | 低智能即可 | grok > cursor-agent > 弱模型/dsh〔定〕 |
-| a2aops | 监控之外的运维：看懂报错、按手册操作、上报 | 低智能；不会撞订阅限额 | 全局一个，固定 DSH，由服务托管（第 5.2、10.4 节）〔提〕。原名 rootops，2026-11-19 Human 改名〔定〕：它和 a2a 服务同级，不和 rootorc 同级 |
-| 备份 rootorc | rootorc 将撞限时接任 | 与 rootorc 同等智能、额度充足 | 优先级：agy Opus 5.5 > agy Carbon high > agy Hydrogen xhigh > Codex Astra〔定〕。理由：社区多数人认为 GPT 与人沟通较差，Human 体感一致。agy 的 Opus 仅计 Ultra 账号（Pro 的 Opus 额度只够一次对话）；前提"有 Gemini Ultra 订阅"，Ultra 停用时该规则被标记复核 |
+| a2aops | 监控之外的运维：看懂报错、按手册操作、上报 | 低智能；不会撞订阅限额 | 全局一个，固定 DSH，由服务托管（第 5.2、10.4 节）〔提〕。原名 rootops，后更名为 a2aops〔定〕：它和 a2a 服务同级，不和 rootorc 同级 |
+| 备份 rootorc | rootorc 将撞限时接任 | 与 rootorc 同等智能、额度充足 | 按本地 `recommend.toml` 中的 `[rootorc].chain` 顺序接管（示例：agy Opus > agy Carbon > Codex Astra）；套餐约束规则可通过本机配置按需调整 |
 
 任务拆分规则〔定〕：
 - rootorc 只做沟通与编排；设计、调研、review 交给 suborc；执行交给 worker。
@@ -147,7 +147,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 ### 7.2 本机事实
 | 事实 | 内容 | 来源 |
 |---|---|---|
-| Agent 与账号 | 每个 Agent 有哪些账号、各自订阅档位、额度池（如 Gemini Ultra 分 gemini 池和 claude/gpt 池；<agy-pro> 的 Argon 单独一池；cursor 分 Cursor Models 与 Other Models 两池、按月重置〔定〕；Human 的 cursor 与 grok 都是旧版套餐〔定〕，与 Cursor 官方文档对旧版套餐的描述一致。新版套餐是 Grok 与 Cursor 共用的单一周额度池，若迁到新版须改规则） | Human 的建议 + 切换工具的 list |
+| Agent 与账号 | 每个 Agent 有哪些账号、各自订阅档位、额度池（如 Gemini Ultra 分 gemini 池和 claude/gpt 池；`<agy-pro>` 的 Argon 单独一池；旧版 Cursor 套餐分 Cursor Models 与 Other Models 两池、按月重置，新版套餐合并为周额度池，按本机配置适配） | 本地配置 + 切换工具的 list |
 | 额度快照 | 每个账号每个池：窗口（5h/周/月）、已用百分比、重置时间 | 见 7.3 |
 | 重置卡 | 数量、每张的过期时间 | Codex：Orca `rateLimits.codex.rateLimitResetCredits`（2026-11-19 实测可用）；其他家目前没发现这类机制 |
 | 速度样本 | 每个 Agent+模型：首字等待、生成速度（tok/s） | 从会话日志的时间戳与 token 数计算 |
@@ -174,10 +174,10 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 
 ### 7.4 token 与速度统计工具
 - 现成开源工具（agentsview、tokscale、ccusage、toll、tokstat 等）都能统计 token、缓存、成本，但都**不算速度**。
-- **token 与缓存统计先用 agentsview**〔定，2026-11-19，JAR-45〕：本机已装 v0.46.1 并作为常驻服务在跑，自带 SQLite、MCP 和 JSON 命令行；覆盖 Claude Code、Codex、agy（含 Orchestrator 模式）、grok，每次调用带模型、时间戳、输入/输出/缓存读/缓存写 token。OpenA2A 只读它的输出（`session list --json`、`session usage <id> --json`），不复制解析逻辑。ccusage 只作交叉核对（不支持 agy）。
+- **token 与缓存统计先用 agentsview**：复用其 SQLite、MCP 和 JSON 命令行，覆盖 Claude Code、Codex、agy、grok，OpenA2A 只读它的输出（`session list --json`、`session usage <id> --json`），不复制解析逻辑。ccusage 只作交叉核对。
 - agentsview 的外传功能（raw-sync、pg、clickhouse）必须保持关闭，否则就违反第 12.1 节的私有数据规定。
 - **自己补的只有四项**〔提〕：速度（agentsview 没有耗时字段）、DSH（它不支持）、cursor-agent 的 token（它只列出会话）、会话所属账号。这四项建在 `sessions`（来自 AH 的 adapter）之上。
-- 首次使用的实测（2026-11-12 至 11-19，缓存命中率 = 缓存读取 ÷ 全部输入）：Orchestrator (Carbon) 约 7%、Orchestrator (Argon) 约 9%，Gemini 4 Hydrogen 85–89%，Codex 与 Claude 94–99%。这证实了 R-agy-no-orchestrator。直接调用的 Carbon (High) 约 28%，但样本少，待复核。
+- 示例观测（缓存命中率 = 缓存读取 ÷ 全部输入）：Orchestrator 模式的缓存命中率显著偏低（个位数百分比），而常规直连会话可达 85–99%，这是设置 `R-agy-no-orchestrator` 的实证依据。
 
 ## 8. 判断（变换）
 
@@ -198,23 +198,20 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 - 分档带前提"来自 AA 某日快照"；AA 出新模型或分数变化时，相关条目被标记待复核。
 - **档位阈值**〔定，Human 2026-11-19〕：只看 AA 智力指数，各档下限不重叠：超高 ≥60，高 ≥56，中 ≥47，其余为低。阈值本身是数字规则，按第 11 节迭代。
 - **动态数据怎么更新**：新模型推出时，Human 告诉 rootorc〔定，Human 2026-11-19〕，rootorc 运行 `opena2a models refresh-aa` 和 `opena2a models inventory`，档位随之现算；新模型的标签由 suborc 按"动态模型分档"提议、Human 批准。〔提〕另加被动发现作为兜底：清单里出现映射表没有的模型、或 AA 快照里映射过的 slug 消失时，`models list` 给警告；P4 起由服务每天检查一次，有变化就告诉 rootorc。
-- 2026-11-19 起，分档本身作为 dogfood 由 suborc 重做（**动态模型分档**）：suborc 读 AA、本机模型列表和 Human 的规则，交出档位定义和"Agent + 模型 + effort → 档位"表（带来源、日期、置信度，并标出被拐点规则剔除和被禁用的组合），Human 批准后替换上面的旧快照。第一次由 agy Neon high 执行（Run `run_d52a1e28e81d`），结果在私有区 `~/.local/share/opena2a/dogfood/model-tiering-2026-11-19/`。
+- 分档本身可由 suborc 动态复核（**动态模型分档**）：读取 AA 快照、本机模型列表与规则，生成带来源、日期与置信度的档位建议，批准后写入本地配置（实验产物保存在 `~/.local/share/opena2a/` 私有区）。
 - 第一次 dogfood 的发现：AA Coding Agent 页面没有下载接口，要靠解析前端分块才能取全 41 条；claude 和 dsh 没有只读的模型列表命令；cursor 的模型列表混着大量旧型号。所以每家 CLI 都要有自己的模型清单适配器〔定〕。分档用 `opena2a models list` 现算。
 
 ### 8.2 额度态度（posture）〔提〕
 - **消耗预测**〔定，Human 2026-11-19，JAR-48〕：按最近的消耗速度，估算每个池多久用完；早于重置时间就提示提前切换，晚于重置时间就给出"重置时大约还剩多少会作废"，作为猛蹬的输入。只作参考，不自动切换。
-- **池容量**〔提，dogfood 2026-11-20〕：已用百分比不能跨账号、跨池比较。P2 的实现者被派到 <agy-pro> 的 claude-gpt 池，当时已用 0%，看起来最松；结果只做完一个小任务，这个池的 5 小时额度就用光了，周额度也用掉一半。原因是这个池本身很小。所以推荐时要估"还够做几个任务"：按账号和池记录每个任务用掉的百分比（和消耗预测用同一批样本），再拿剩余百分比去除，不能直接比剩余百分比。由 P3 的 `recommend` 实现。
+- **池容量**：已用百分比不能跨账号、跨池直接比较（小容量池在 0% 时也可能一次任务即耗尽）。因此推荐时按账号与池的历史单任务消耗样本估算"剩余可用任务数"，而不是只比较剩余百分比。
 - **省着用**：额度紧，选够用的最低档。
 - **正常**。
 - **猛蹬**：快到重置时间且剩得多，或有多张重置卡且额度充足 → 升高档、开 /fast〔定，触发条件来自 Human〕。要不要多开并行由 rootorc 决定，服务只提示"这份额度 X 小时内不用就作废"。
 
 ### 8.3 选择规则（示例，正式版进规则文件并编号）
 - rootorc 固定为 Claude；suborc 在 Codex 与 agy 之间按"智能档要求 + 额度态度 + 速度"选。日常要求中档（Sol 或 Neon），哪家额度松用哪家。例：Codex 周额度快用完、<agy-ultra> 的 gemini 池还松时，日常调研派给 agy Neon。
-- worker 顺序：grok > cursor-agent > 视情况在 Codex Luna / Gemini Hydrogen / dsh 之间选〔定〕。grok 优先于 cursor 是因为 grok 按周算额度、cursor 按月〔定〕。**grok 订阅约 2026-12-20 到期，到期后不可用**，该规则带到期日，到期前提醒复核〔定〕。
-- Codex、Gemini 额度充足时，worker 可以先用它们的弱模型〔定〕。
-- DSH 便宜，且费用不由 Human 个人承担，对 Human 的边际成本最低〔定〕。
-- cursor-agent 是共用账号，先抢着用〔定〕。
-- 执行者排序依据"这份额度对 Human 的边际成本"〔提〕：快作废的订阅额度≈0；共用池会被别人用掉；不由 Human 个人付费的额度也排前面。
+- worker 顺序示例：grok > cursor-agent > 视情况在弱模型 / dsh 之间选（可在 `~/.config/opena2a/recommend.toml` 按本机订阅自定义）；任意 worker 规则均可附带 `expires` 到期复核日期，临期前自动提醒复核。
+- 当某类订阅额度充裕或存在共享池/低边际成本按量渠道时，排序优先消耗即将重置或边际成本更低的池。
 
 ### 8.4 速度
 - 只采集、先不定处理方式〔定〕。〔提〕"慢"= 今天的中位数比同一 Agent+模型过去 7 天的中位数低多少；首字等待与生成速度分开看；只读已有日志，不发测试请求。
@@ -306,23 +303,23 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 
 已知手册（草稿）：
 - **P-codex-switch**：`codex-auth switch <账号>`（Plus `<codex-plus>` ↔ Pro Lite `<codex-prolite>`）→ 验证日志 `plan_type` → 给停下的会话各发一次"继续"（用 Orca 邮件 `orchestration send`，不直接往别的 Agent 终端打字；Orca 能否唤醒撞限后停下的会话待实测）。codex-auth 在所有 Codex 会话停止时自动重启 daemon。
-- **P-agy-global-switch**（依据 2026-11-18 的实际操作）：
+- **P-agy-global-switch**：
   1. 保存每个 agy 会话的 session ID 与 tab/worktree 对应关系（`~/.local/state/agy-auth/session-restarts/`，权限 0600）；
   2. 所有使用默认 HOME 的 agy 经 `/exit` 退出，Orca tab 与工作区保留；
   3. `agy-auth switch --target=cli <agy-ultra>`；
   4. `agy models` 确认模型（如 Gemini 4 Neon），`agy-auth current` 确认账号；
   5. 按原 session ID 恢复会话，给原来在干活的发"继续"。
-  - 坑：旧 agy 进程还活着时，刷新登录会把旧账号写回默认凭证（11-18 切换约 50 分钟后被改回 <agy-pro>）。所以必须先全部退出，切完复查 `agy-auth current`。
+  - 坑：旧 agy 进程还活着时，刷新登录会把旧账号写回默认凭证。所以必须先全部退出，切完复查 `agy-auth current`。
   - 与 Codex 不同：agy 两个额度池分开，gemini 池撞了，用 Opus 的会话不会停、进程还活着，所以不能直接切。
-  - 第 2 步要往其他 Agent 的终端输入 `/exit`，这是 Orca 指南默认不允许的操作。Human 已同意 agy 切换可以自动做，因此本手册是写明的例外，别的手册不得照搬。
+  - 第 2 步要往其他 Agent 的终端输入 `/exit`，这是 Orca 指南默认不允许的操作；仅在获批执行本手册时作为显式例外，别的手册不得照搬。
 - **P-agyw-launch**：`agyw exec <agy-ultra>|<agy-pro>` 启动指定账号的隔离 agy；旧对话不能直接续，要交接。
 - **P-grok-switch**：`grok-switch run <账号> -- <参数>`（单会话）或 `switch`（全局）。
-- **P-agy-auth-repair**：调用 `repair-agy-access` Skill。2026-11-19 发现它依赖的本机代理配置结构在 11-16 变了，脚本整体失效（退出码 1），已标"待复核"。
-- **P-agy-eligibility-restart**（dogfood 2026-11-19）：worker 启动时正赶上本机代理重载，资格检查断开，此后 agy 每条消息都报同一个 EOF。处理：确认线路正常 → 确认 worktree 没有未保存的改动 → `orchestration worker-stop --dispatch <id>` → `orchestration worker-start --task <task> --retry-of <id> --worktree <同一 worktree> --agent antigravity --model <原模型>` → 读屏确认开工。不能用 `--terminal` 在原终端重开（dispatch 还开着，会被拒）。
-- **手册依赖检查**（dogfood 2026-11-19）：每本手册写明依赖的外部配置结构（例如代理配置里的分组名和字段），执行前先检查；不符合就不执行、标"待复核"并上报，不硬跑。
-- 启动时指定账号：Orca `account select --agent codex|claude|antigravity --account <id>` 可让新启动的 Agent 用指定账号（不含 grok、cursor），本机尚未登记托管账号，待实测。
+- **P-agy-auth-repair**：调用本机代理/认证修复脚本；执行前需先校验外部依赖配置结构，结构变化时标"待复核"而不盲跑。
+- **P-agy-eligibility-restart**：worker 启动期间若因网络/代理波动导致资格检查中断，确认网络正常与 worktree 无未保存改动后，经 `worker-stop` + `worker-start --retry-of` 重新拉起并读屏确认。不能用 `--terminal` 在原终端重开（dispatch 还开着，会被拒）。
+- **手册依赖检查**：每本手册写明依赖的外部配置结构，执行前先检查；不符合就不执行、标"待复核"并上报，不硬跑。
+- 启动时指定账号：Orca `account select --agent codex|claude|antigravity --account <id>` 可让新启动的 Agent 用指定账号（不含 grok、cursor）。
 
-切换账号的代价（实测）：Codex 切换后第一轮只命中 2.5%–6% 缓存，第二轮起恢复约 100%；每切一次，每个会话按全价重读整段上下文（最大一次约 47 万 token）。停着等待本身也会让缓存过期，两者分不开。agy、Claude、grok 待测。
+切换账号的代价（示例）：账号切换后首轮提示缓存可能大幅回落（按全价重读上下文），第二轮起恢复正常命中率；长时间空闲也会导致缓存过期。
 
 ### 10.4 a2aops：运行方式与防死锁〔提〕
 - 全局一个、固定 DSH、由服务托管一个持久会话（见 5.2）。Human 原先提出的"按低智能额度排序选 a2aops（grok > cursor-agent > Luna/Hydrogen/dsh）"改为只用于 worker；a2aops 不再需要这条排序。
@@ -456,11 +453,7 @@ a2aops（全局一个 DSH 会话，由服务托管）◄────────
 3. 迁 AC：数据模型、能力目录、AA 快照导入 → `facts`；丢弃公网 API、Docker 发布链路〔提〕。
 4. 迁 AR：推荐与库存逻辑 → `router`；丢弃 HTTP CostClient、AC 子模块、默认服务地址；Jev 改为可选〔提〕。
 5. 新写 `telemetry`、`ops`、`daemon`。
-6. 三个旧仓库：README 指向 OpenA2A 后归档〔定，按 rootorc 推荐〕。迁移时一并处理以下三处〔定，按 rootorc 推荐〕：
-   - AR 未推送的 `6a9b0f2`：先检查不含私有数据，再推送到远端保留历史，然后归档（这段 HTTP 代码不会迁移）。
-   - AH 未提交的 `SKILL.md` 改动和 `references/continuation-reading.md`：这是 10-05 改进 handoff Skill 留下的文档，内容完整，先提交到 AH，再随迁移并入；`src/agent_handoff.egg-info/` 是构建产物，加进 `.gitignore`，不提交。
-   - AC 未提交的 `.gitignore`（新增 `.worktrees/`）：提交。AC 两个已合并且干净的 worktree（`ac-dx-1.1`、`ac-public-1.2`）归档时一并清理。
-   - 另：AR 里三个来历不明的未跟踪文件（`src/arborist_orca/release_resolver.py`、`tests/test_release_resolver.py`、`github-promotion-guide.md`）看起来属于 Arborist-Orca，归档前先确认归属，不随迁移带走。
+6. 三个旧仓库迁移并核对脱敏后，在各自 README 指向 OpenA2A 后归档。
 
 ## 15. 术语表（草稿，设计定稿后对齐）
 

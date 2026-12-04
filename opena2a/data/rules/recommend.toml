@@ -133,50 +133,50 @@ push_reset_minutes = 120
 push_min_credits = 2
 
 [rules.R-rootorc-chain]
-basis = "Human 2026-12-01"
-premise = "Human 2026-12-01. Rootorc ranks Antigravity Neon high first, then Claude Pro Opus 5.5 high (downgraded from xhigh), Ultra Antigravity Opus 5.5, and Codex Astra high."
+basis = "Reference policy"
+premise = "Reference rootorc fallback chain: Antigravity Neon high, Claude Pro Opus 5.5 high, Ultra Antigravity Opus 5.5, and Codex Astra high. Override locally in ~/.config/opena2a/recommend.toml."
 confirm_with_human = true
 
 [rules.R-plan-exclusions]
-basis = "Human 2026-12-02"
-premise = "Human 2026-12-02. Claude Pro excludes Fable. Antigravity Opus 5.5, hard Neon xhigh, and security Carbon all require Ultra; non-Ultra Antigravity plans exclude Carbon, Antigravity Opus 5.5, and Neon xhigh."
+basis = "Reference policy"
+premise = "Plan-gated exclusions: Claude Pro excludes Fable; non-Ultra Antigravity plans exclude Carbon, Antigravity Opus 5.5, and Neon xhigh."
 confirm_with_human = true
 
 [rules.R-daily-medium]
-basis = "Human 2026-12-02"
-premise = "Human 2026-12-02. Standard suborc pool (difficulty=standard): design prefers Neon high with Codex Astra high and Ultra AGY Opus 5.5 high (3-family triad); review prefers Codex Astra high first (GPT is more cautious) with Neon high and Ultra AGY Opus 5.5 high; investigation uses Neon medium and Codex Sol."
+basis = "Reference policy"
+premise = "Standard suborc pool (difficulty=standard): design prefers Neon high with Codex Astra high and Ultra Antigravity Opus 5.5 high; review prefers Codex Astra high first; investigation uses Neon medium and Codex Sol."
 confirm_with_human = true
 
 [rules.R-a2aops-route]
-basis = "Human 2026-11-24"
-premise = "Human 2026-11-24. a2aops uses DeepSeek Flash in the dedicated DSH headless operations harness to assess runtime events and request a verified resolution or escalation."
+basis = "Reference policy"
+premise = "a2aops uses DeepSeek Flash in the dedicated DSH headless operations harness to assess runtime events and request a verified resolution or escalation."
 
 [rules.R-super-pool]
-basis = "Human 2026-12-02"
-premise = "Human 2026-12-02. Hard suborc pool (difficulty=hard): design/investigation prefers Ultra Neon xhigh (or Neon high) alongside Astra high/xhigh/max and Ultra AGY Opus 5.5 high; review preserves GPT caution by preferring Astra xhigh/max/high first alongside Ultra Neon xhigh (or Neon high) and Ultra AGY Opus 5.5 high."
+basis = "Reference policy"
+premise = "Hard suborc pool (difficulty=hard): design/investigation prefers Ultra Neon xhigh (or Neon high) alongside Astra high/xhigh/max and Ultra Antigravity Opus 5.5 high; review prefers Astra xhigh/max/high first."
 confirm_with_human = true
 
 [rules.R-specialty]
-basis = "Human 2026-12-02"
-premise = "Human 2026-12-02. Domain overlays apply on hard suborc tasks without Cartesian expansion: domain=security unlocks and prioritizes Ultra Antigravity Carbon high; domain=3d pins Neon to high (excluding xhigh) alongside Astra high/xhigh."
+basis = "Reference policy"
+premise = "Domain overlays apply on hard suborc tasks without Cartesian expansion: domain=security unlocks Ultra Antigravity Carbon high; domain=3d pins Neon to high alongside Astra high/xhigh."
 
 [rules.R-agy-no-orchestrator]
-basis = "0010 section 6"
+basis = "Reference policy"
 premise = "Antigravity Orchestrator cache behavior requires review after the tool changes."
 
 [rules.R-worker-order]
-basis = "Human 2026-12-03"
-premise = "Human 2026-12-03. implement 由 worker 执行，额度充足时按主周期（最长追踪窗口）最早 reset 优先，无 reset 按量池排后；reset 相同或缺失时首选 Codex Sol high，依次回退 Grok、Cursor、DSH。所有 grok CLI 统一用 grok-4.7-build-fast/high（Fast + 500k 上下文），排除非 Fast grok-4.7、grok-4.5、grok-4.6 与 low/xhigh；cursor-agent 统一用 cursor/grok-4.7-high 并以 500k 上下文参数（grok-4.7[context=500k,reasoning_effort=high,fast=false]）启动；排除 Luna 与 cursor/composer-2.5。"
+basis = "Reference policy"
+premise = "Worker implement routing: prefer pools with the earliest primary-window reset when capacity is healthy; tie-break by Codex Sol high, Grok 4.7 Build Fast high, Cursor Grok 4.7 high (500k context launch override), and DSH."
 confirm_with_human = true
-# Review the Grok subscription premise used by this fallback order.
-expires = "2026-12-20"
+# Example rule review date; set your own subscription review date in ~/.config/opena2a/recommend.toml.
+expires = "2030-01-01"
 
 [rules.R-cursor-composer]
-basis = "Human 2026-12-01"
-premise = "Human 2026-12-01. Composer 2.5 has been retired and excluded from worker routing."
+basis = "Reference policy"
+premise = "Composer 2.5 is retired and excluded from worker routing."
 
 [rules.R-subscription-expiry]
-basis = "Decision D5 and 0011 task 21"
+basis = "Reference policy"
 premise = "A dated subscription is valid through its last usable day."
 
 [rules.R-account-paused]
@@ -184,25 +184,25 @@ basis = "Explicit account configuration"
 premise = "An account is unavailable for recommendations before its configured local resume date."
 
 [rules.R-pool-capacity]
-basis = "Decisions D1, D2, D3, D11 and D12"
+basis = "Reference policy"
 premise = "Recent windows inform pool ranking. Account configuration marks pools reserved for human use."
 
 [rules.R-quota-posture]
-basis = "Decision D4"
+basis = "Reference policy"
 premise = "Current capacity, reset time and reset credits support the suggested posture."
 
 [rules.R-active-account]
-basis = "0011 task 19"
+basis = "Reference policy"
 premise = "A switch tool confirmed the active account or the account has an isolated agy profile."
 
 [rules.R-catalog-availability]
-basis = "0011 tasks 17 and 19"
+basis = "Reference policy"
 premise = "The current inventory, pool mapping and inherited labels allow the combination."
 
 [rules.R-pareto-knee]
-basis = "0010 section 8.1"
+basis = "Reference policy"
 premise = "Current P1 facts show the higher effort gains enough capability for its cost."
 
 [rules.R-launch]
-basis = "Decision D6"
+basis = "Reference policy"
 premise = "The implementation has a verified local launch path for the selected combination."

@@ -24,9 +24,8 @@ isolated profile remain available for rootorc review.
 
 ## Plan A — case-approved restart switch
 
-The first live run on 2026-11-20 restored eight conversations in their
-original tabs. See the [live runbook](../../../docs/guides/agy-global-switch.md).
-General enablement remains subject to the JAR-51 checks below.
+See the [global switch runbook](../../../docs/guides/agy-global-switch.md).
+General enablement remains subject to the controlled verification checks below.
 
 For a case approved by a registered rootorc or Human, the `agy-global-switch` Skill coordinates the
 OpenA2A steps. Use `opena2a agy switch --to '<agy-free>' --plan --json`
@@ -215,19 +214,18 @@ sends no continuation to a proxied Human tab.
   the revised plan before another attempt. Keep tabs on the verified former
   account or follow the approved recovery order in the revised plan.
 
-## JAR-51 evidence before enabling global recovery
+## Controlled verification before enabling global recovery
 
-The live run answered experiments 2–4 for the observed sessions. Use two
-approved test accounts in a temporary agyw HOME and explicitly approved
-disposable Orca tabs for remaining controlled checks. Verify file fallback,
+Use two approved test accounts in a temporary agyw HOME and explicitly approved
+disposable Orca tabs for controlled checks. Verify file fallback,
 keyring isolation, symlinks and environment overrides before testing. Every
 resolved credential path must stay inside the isolated environment.
 
-| Check | First live run | Remaining acceptance evidence |
+| Check | Observed constraint | Remaining acceptance evidence |
 | --- | --- | --- |
-| Experiment 1 — old-process refresh | A default-HOME agy process refreshed its in-memory original credential and wrote it back about 66 minutes after the switch. | The default-HOME switch requires verified exit of every old agy process. |
-| Experiment 2 — cross-account restore | All eight conversations reattached after switching. | Verify different project IDs in isolation where this distinction matters. |
-| Experiment 3 — idle and reopen | The original tabs and history were recovered. An agent timer and a stale banner marker affected Orca's state. | Verify structured idle evidence and the guarded exit path with disposable tabs. |
+| Experiment 1 — old-process refresh | A surviving default-HOME agy process can refresh its in-memory credential and write it back after a switch. | The default-HOME switch requires verified exit of every old agy process. |
+| Experiment 2 — cross-account restore | Conversations can reattach after switching when project context matches. | Verify different project IDs in isolation where this distinction matters. |
+| Experiment 3 — idle and reopen | Original tabs and history can recover; background timers and stale banners can affect Orca state. | Verify structured idle evidence and the guarded exit path with disposable tabs. |
 | Experiment 4 — busy and partial recovery | Two interrupted sessions received one continuation each. Two readable drafts were restored, with probable loss of a folded paste. | Exercise true busy timeouts, pending confirmations, unknown state and partial exit recovery. Verify folded pastes pause for Human. |
 | One-hour observation | Credential identity still matched at handoff. The record covers only the first few minutes. | Record at least one hour of identity and modification-time checks after restoring at least two previously working tabs. |
 

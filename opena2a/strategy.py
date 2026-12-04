@@ -18,7 +18,9 @@ from .quota.snapshot import read_snapshot as read_quota_snapshot
 from .router.capacity import UNCERTAIN_FLAGS
 from .router.dispatch_audit import latest_audit
 from .router.recommend import Candidate, RouteRequest, recommend
-from .router.rules import LEGACY_TASK_ALIASES, ROLES, RULES_PATH, RouteRulesError, load_route_rules
+from .router.rules import (
+    LEGACY_TASK_ALIASES, ROLES, RULES_PATH, RouteRulesError, effective_rules_path, load_route_rules,
+)
 from .store import open_db, open_db_readonly
 from .strategy_config import load_expectations, load_settings
 from .strategy_lifecycle import rule_lifecycle
@@ -31,6 +33,11 @@ _DIGEST = re.compile(r'[0-9a-f]{64}')
 CHOICE_FIELDS = ('agent', 'account', 'model', 'effort')
 _SNAPSHOT_VERSION = 2
 _QUOTA_ROW_LIMIT = 30
+_SHIPPED_RULES_PATH = RULES_PATH
+
+
+def _default_rules_path() -> Path:
+    return RULES_PATH if RULES_PATH != _SHIPPED_RULES_PATH else effective_rules_path()
 
 
 def _choice(candidate: Candidate | None) -> dict | None:
@@ -47,7 +54,8 @@ def _combo(candidate: Candidate) -> tuple:
 
 
 def _public_basis(basis: str) -> str | None:
-    if basis == 'Explicit account configuration' or re.fullmatch(r'Human [0-9]{4}-[0-9]{2}-[0-9]{2}', basis):
+    if (basis in ('Explicit account configuration', 'Reference policy')
+            or re.fullmatch(r'Human [0-9]{4}-[0-9]{2}-[0-9]{2}', basis)):
         return basis
     terms = {'Decision', 'Decisions', 'decision', 'section', 'sections', 'tasks', 'task', 'and'}
     parts = basis.replace(',', '').split()
@@ -168,7 +176,7 @@ def _expectation_report(expectations, ranked_routes, rules, accounts, dispatch, 
             'routes': failed,
         })
     if effective and dispatch is not None and not any(entry.kind == 'dispatch_recorded' for entry in expectations):
-        results.append(_dispatch_expectation('dispatch-recorded', 'Human 2026-11-22', dispatch))
+        results.append(_dispatch_expectation('dispatch-recorded', 'Reference policy', dispatch))
     return {'configured': bool(results), 'violations': sum(row['status'] == 'fail' for row in results),
             'results': results}
 
@@ -330,7 +338,8 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
           database: Path | None = None, initialize: bool = False, at: str | None = None,
           dispatch=None, strategy_dir: Path | None = None) -> dict:
     """Evaluate strategies from one SQLite read transaction without recording decisions."""
-    path = RULES_PATH if rules_path is None else rules_path
+    default_rules = _default_rules_path()
+    path = default_rules if rules_path is None else rules_path
     try:
         rules_digest = sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError:
@@ -345,7 +354,7 @@ def audit(*, rules_path: Path | None = None, expectations_path: Path | None = No
         strategy_dir = (Path(database).parent if database is not None else data_dir()) / 'strategy'
     routes, ranked_routes = [], []
     connect = open_db if initialize else open_db_readonly
-    preview = (rules_path is not None and path.resolve() != RULES_PATH.resolve()) or expectations_path is not None
+    preview = (rules_path is not None and path.resolve() != default_rules.resolve()) or expectations_path is not None
     with closing(connect(database)) as conn, conn:
         conn.execute('BEGIN')
         catalog = build_routing_catalog(conn, today)
@@ -552,9 +561,10 @@ def confirm(root: Path, name: str) -> dict:
         if row.get('kind') != 'dispatch_recorded'
     ):
         raise RouteRulesError('strategy_expectations_failed')
-    rules = load_route_rules()
+    rules_file = _default_rules_path()
+    rules = load_route_rules(rules_file)
     expectations, digest = load_expectations(rules)
-    if (data.get('rules_digest') != sha256(RULES_PATH.read_bytes()).hexdigest()
+    if (data.get('rules_digest') != sha256(rules_file.read_bytes()).hexdigest()
             or not digest or data.get('expectations_digest') != digest
             or {item.id for item in expectations if item.kind != 'dispatch_recorded'}
             != {row['id'] for row in report['results'] if row.get('kind') != 'dispatch_recorded'}):

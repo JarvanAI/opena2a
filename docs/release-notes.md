@@ -7,7 +7,7 @@
 - **跨平台核心兼容**：实现 `opena2a/platform_compat.py`（Windows `msvcrt` 文件锁、POSIX 权限保护、跨平台 HOME 解析与进程终止）、按 OS 原生规范分层路径（Linux XDG / Windows `%APPDATA%` & `%LOCALAPPDATA%` / macOS `Application Support`），以及非 POSIX 管道 `ThreadedPipeReader` 与 UTF-8 编码加固。
 - **环境探测与迁移包**：新增 `opena2a setup`（自动探测并登记复用 14 项本机工具、初始化脱敏配置、注册 Claude/Codex/Antigravity MCP、安装系统服务并支持 `--web-port`）与 `opena2a bundle export/import`（白名单导出、拒绝密钥、路径穿越与 SHA-256 校验）。
 - **多平台安装器**：交付 Windows Tk/CLI 安装向导、`packaging/windows/install.ps1`（支持 `-InstallDir` / `-WebPort`）、Inno Setup 脚本、`packaging/linux/install.sh`、`packaging/macos/install.sh` 与 LaunchAgents 模板，详见 [guides/installation.md](guides/installation.md)。
-- **实机验证**：在 Windows 11（9700X）与 Linux 双平台实测通过全量单测与服务部署。
+- **实机验证**：在 Windows 11 与 Linux 双平台实测通过全量单测与服务部署。
 
 ## 2026-11：Agent OS 运行时、MCP 与目录治理（`JAR-39` / `JAR-56` Phase 1）
 

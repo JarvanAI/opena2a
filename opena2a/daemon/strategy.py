@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..catalog.inventory import latest_inventory
 from ..paths import config_dir
-from ..router.rules import RULES_PATH, RouteRulesError
+from ..router.rules import RULES_PATH, RouteRulesError, effective_rules_path
 from ..strategy import (
     audit, compare_snapshots, confirmed_snapshot, latest_audit, latest_snapshots, manually_reviewed,
     read_snapshot, save_snapshot, select_snapshots,
@@ -52,10 +52,12 @@ def _fingerprint(conn, rules_path, inputs, *, routing=False) -> str:
     if not routing and (audit_result := latest_audit(conn)) is not None:
         data['dispatch_audit'] = {key: audit_result[key] for key in ('run', 'since', 'complete', 'counts')}
     if routing:
+        package_data = RULES_PATH.parents[1]
         data['routing'] = [
             _file_digest(config_dir() / 'labels.toml'),
             _file_digest(config_dir() / 'aa-map.toml'),
-            *(_file_digest(rules_path.parent.parent / name) for name in (
+            _file_digest(config_dir() / 'quota.toml'),
+            *(_file_digest(package_data / name) for name in (
                 'labels.toml', 'aa-map.toml', 'rules/tiers.toml', 'rules/quota.toml',
             )),
             list(conn.execute('SELECT coalesce(max(id), 0), count(*), max(started_at) FROM quota_runs').fetchone()),
@@ -167,9 +169,10 @@ def _matches_confirmed(folder, path, data, start, max_input_chars):
                           max_input_chars=max_input_chars).has_substantive_changes
 
 
-def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RULES_PATH,
+def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path | None = None,
                    schedule_review=None, review_jobs=None, stop=None) -> tuple[str, ...]:
     """Evaluate changed inputs and hand optional review work to the service executor."""
+    active_rules = effective_rules_path() if rules_path is None else rules_path
     folder = root / 'strategy'
     state_path = folder / _STATE
     state = _read_state(state_path)
@@ -184,10 +187,10 @@ def watch_strategy(conn, *, root: Path, channel, now: str, rules_path: Path = RU
     _standalone_notice(state_path, state, channel, settings, now, completed, codes)
     if not settings.inputs:
         return tuple(codes)
-    fingerprint = _fingerprint(conn, rules_path, settings.inputs)
+    fingerprint = _fingerprint(conn, active_rules, settings.inputs)
     if state.get('fingerprint') == fingerprint:
         return tuple(codes)
-    path, data = _new_snapshot(conn, root, rules_path, settings, now, fingerprint)
+    path, data = _new_snapshot(conn, root, active_rules, settings, now, fingerprint)
     counts = {'expectations': data['expectations']['violations'], 'human_review': 0}
     diff, cached, start = None, None, None
     llm = settings.llm_review

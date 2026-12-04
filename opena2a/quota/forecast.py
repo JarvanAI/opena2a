@@ -5,6 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 import tomllib
 
+from ..paths import config_dir
 from ..timeutil import format_utc, utc_now
 from .collect import NETWORK_SOURCES, OBSERVATION_ORDER
 from .model import ResetCredits
@@ -32,7 +33,12 @@ class QuotaRules:
 
 
 def load_quota_rules(path: Path | None = None) -> QuotaRules:
-    with (path or _RULES_PATH).open('rb') as handle:
+    if path is None:
+        local = config_dir() / 'quota.toml'
+        target = local if local.is_file() else _RULES_PATH
+    else:
+        target = Path(path)
+    with target.open('rb') as handle:
         data = tomllib.load(handle)
     rules = data['forecast']
     return QuotaRules(
