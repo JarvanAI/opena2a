@@ -22,8 +22,8 @@ def _read_session(args):
     except RuntimeError as error:
         raise ClaudeBranchReadError('transcript_unavailable') from error
     if args.command == 'inspect':
-        return inspect_transcript(path, view=args.view, leaf=args.leaf)
-    return read_transcript_page(path, view=args.view, leaf=args.leaf, sha256=args.sha256,
+        return inspect_transcript(path, view=args.view, leaf=args.leaf, history=args.history)
+    return read_transcript_page(path, view=args.view, leaf=args.leaf, history=args.history, sha256=args.sha256,
                                 selection_id=args.selection_id, cursor=args.cursor, chars=args.chars)
 
 
@@ -73,6 +73,9 @@ def main(argv=None):
         command.add_argument('--view', choices=('full', 'layered'), default='full',
                              help='Layered view previews agent reports longer than 1200 characters')
         command.add_argument('--leaf', help='Explicit leaf UUID for branch selection')
+        command.add_argument('--history', choices=('latest', 'full'), default='latest',
+                             help='latest: the latest compaction summary replaces the assistant replies '
+                                  'before it; full: keep them')
     read.add_argument('--sha256', required=True, help='Transcript digest from inspect')
     read.add_argument('--selection-id', required=True, help='Selection ID from inspect')
     read.add_argument('--cursor', type=int, default=0, help='Character offset or next_cursor from a previous page')

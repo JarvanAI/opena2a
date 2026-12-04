@@ -298,16 +298,71 @@ class ClaudeBranchReaderTests(unittest.TestCase):
         self.assertEqual(selection['excluded_blocks'], {'tool_use': 1, 'tool_result': 1, 'thinking': 1, 'image': 1})
         self.assertEqual(selection['limitations'], ['nontext_content:image'])
 
-    def test_compaction_meta_and_synthetic_turns_are_counted_and_ignored(self):
+    def test_meta_and_synthetic_turns_are_counted_and_ignored(self):
         self.write(turn('root', None, 'Initial request'),
-                   turn('compact', 'root', 'Synthetic summary', isCompactSummary=True),
-                   turn('meta', 'compact', 'Synthetic metadata', isMeta=True),
+                   turn('meta', 'root', 'Synthetic metadata', isMeta=True),
                    turn('injected', 'meta', 'Synthetic injection', isSynthetic=True),
                    turn('reply', 'injected', 'Public reply', role='assistant'))
         selection = self.inspect()
-        self.assertEqual(selection['ignored_records'], {'compaction_summary': 1, 'injected_reference': 2})
+        self.assertEqual(selection['ignored_records'], {'injected_reference': 2})
         self.assertEqual(selection['selected_messages'], 2)
         self.assertNotIn('Synthetic', self.page(selection)['text'])
+
+    def compacted(self):
+        def boundary(uuid, logical, preserved):
+            return dict(type='system', subtype='compact_boundary', uuid=uuid, parentUuid=None,
+                        logicalParentUuid=logical, compactMetadata=dict(preservedMessages=dict(
+                            anchorUuid='x', uuids=preserved, allUuids=preserved)))
+
+        # No last-prompt record: the leaf must resolve across the boundaries.
+        self.write(turn('u1', None, 'First request'),
+                   turn('a1', 'u1', 'First reply', role='assistant'),
+                   boundary('b1', 'a1', ['a1']),
+                   turn('s1', 'b1', 'Old summary', isCompactSummary=True),
+                   turn('u2', 's1', 'Second request'),
+                   turn('a2', 'u2', 'Second reply', role='assistant'),
+                   turn('p2', 'a2', 'Preserved reply', role='assistant'),
+                   boundary('b2', 'p2', ['p2']),
+                   turn('s2', 'b2', 'Latest summary', isCompactSummary=True),
+                   turn('u3', 's2', 'Third request'),
+                   turn('a3', 'u3', 'Third reply', role='assistant'))
+
+    def test_compaction_joins_segments_and_latest_summary_replaces_earlier_replies(self):
+        self.compacted()
+        selection = self.inspect()
+        self.assertEqual((selection['leaf_uuid'], selection['history'], selection['compactions']), ('a3', 'latest', 2))
+        self.assertEqual(selection['limitations'], [])
+        self.assertEqual(selection['ignored_records'], {'compaction_summary': 1, 'replaced_by_summary': 2, 'system': 2})
+        text = self.page(selection)['text']
+        order = ['First request', 'Second request', 'Preserved reply', 'Latest summary', 'Third request', 'Third reply']
+        self.assertEqual([text.index(part) for part in order], sorted(text.index(part) for part in order))
+        self.assertIn('[compaction_summary; selected;', text)
+        for absent in ('First reply', 'Second reply', 'Old summary'):
+            self.assertNotIn(absent, text)
+        self.assertEqual(self.reader.read_transcript_full(self.path), (text, 'claude_branch_reader'))
+
+        full = self.inspect(history='full')
+        self.assertNotEqual(full['selection_id'], selection['selection_id'])
+        self.assertEqual(full['ignored_records'], {'compaction_summary': 1, 'system': 2})
+        page = self.reader.read_transcript_page(self.path, sha256=full['sha256'], selection_id=full['selection_id'],
+                                                history='full')
+        for present in ('First reply', 'Second reply', 'Latest summary'):
+            self.assertIn(present, page['text'])
+        self.assertNotIn('Old summary', page['text'])
+        with self.assertRaises(self.reader.ClaudeBranchReadError) as error:
+            self.reader.read_transcript_page(self.path, sha256=full['sha256'], selection_id=full['selection_id'])
+        self.assertEqual(error.exception.reason, 'selection_changed')
+
+    def test_boundary_without_its_logical_parent_starts_the_branch(self):
+        self.write(dict(type='system', subtype='compact_boundary', uuid='b1', parentUuid=None,
+                        logicalParentUuid='elsewhere'),
+                   turn('s1', 'b1', 'Inherited summary', isCompactSummary=True),
+                   turn('u1', 's1', 'Next request'),
+                   turn('a1', 'u1', 'Next reply', role='assistant'))
+        selection = self.inspect()
+        self.assertEqual(selection['limitations'], [])
+        self.assertEqual(selection['counts'], {'compaction_summary': 1, 'user_text_origin_unknown': 1,
+                                               'assistant_public': 1})
 
 
 class SessionReaderCliTests(unittest.TestCase):
@@ -335,6 +390,11 @@ class SessionReaderCliTests(unittest.TestCase):
         page = json.loads(read.stdout)
         self.assertEqual((page['result'], page['start'], page['next_cursor'], page['done']), ('PAGE', 0, 12, False))
         self.assertEqual(list(self.home.iterdir()), [])
+        full = json.loads(self.invoke('inspect', '--history', 'full').stdout)
+        self.assertEqual(full['history'], 'full')
+        read = self.invoke('read', '--history', 'full', '--sha256', full['sha256'],
+                           '--selection-id', full['selection_id'])
+        self.assertEqual(json.loads(read.stdout)['result'], 'PAGE', read.stdout)
 
     def test_reader_errors_emit_fixed_json_and_exit_two(self):
         missing = self.invoke('read', '--sha256', 'missing')

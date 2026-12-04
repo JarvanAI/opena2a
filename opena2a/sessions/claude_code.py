@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from opena2a.sessions.base import BaseSessionAdapter
+from opena2a.sessions.claude_branch_reader import preserved_uuids
 from opena2a.sessions.relocation import claude_relocation
 from opena2a.sessions.models import (
     ToolCallRecord,
@@ -150,7 +151,10 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             uid = rec.get("uuid")
             return active_uuids is None or not uid or uid in active_uuids
 
-        compactions = sum(1 for r in records if _is_compact_boundary(r) and on_branch(r))
+        boundaries = [r for r in records if _is_compact_boundary(r) and on_branch(r)]
+        compactions = len(boundaries)
+        # Claude keeps these messages verbatim after its latest summary.
+        preserved = preserved_uuids(boundaries[-1]) if boundaries else set()
         summaries = [
             idx for idx, r in enumerate(records)
             if r.get("isCompactSummary") and on_branch(r)
@@ -196,6 +200,8 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                 text, tool_calls, tool_results = self._extract_blocks(raw_content)
 
                 metadata = {"uuid": uid, "parentUuid": r.get("parentUuid"), "type": rec_type}
+                if uid in preserved:
+                    metadata["preserved"] = True
                 if rec_type == "user" and _is_injected(r, text):
                     metadata["synthetic_reason"] = "injected_reference"
                 turn = UnifiedTurn(

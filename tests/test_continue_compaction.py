@@ -1,7 +1,8 @@
 """session continue on compacted sessions (JAR-75).
 
-The output must carry the whole public dialogue, including turns before each
-compaction, plus only the latest compaction summary.
+By default the output carries every user message, the latest readable
+compaction summary in place of the replies it restates, and the whole dialogue
+after it. ``--full`` also prints the earlier replies.
 """
 
 from __future__ import annotations
@@ -55,20 +56,22 @@ class ContinueCompactionTest(unittest.TestCase):
             return {"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
                     "message": {"role": role, "content": text}, **extra}
 
-        def boundary(uuid, logical):
+        def boundary(uuid, logical, preserved):
             return {"type": "system", "subtype": "compact_boundary", "uuid": uuid,
                     "parentUuid": None, "logicalParentUuid": logical, "sessionId": "s1",
-                    "compactMetadata": {"trigger": "auto"}}
+                    "compactMetadata": {"trigger": "auto", "preservedMessages": {
+                        "anchorUuid": "x", "uuids": preserved, "allUuids": preserved}}}
 
         rows = [
             msg("u1", None, "user", "FIRST-REQUEST keep the API stable"),
             msg("a1", "u1", "assistant", "FIRST-REPLY agreed"),
             msg("m1", "a1", "user", "Base directory for this skill: /x\nSKILL-BODY-SHOULD-NOT-APPEAR", isMeta=True),
-            boundary("b1", "m1"),
+            boundary("b1", "m1", ["a1"]),
             msg("s1", "b1", "user", "OLD-SUMMARY superseded", isCompactSummary=True),
             msg("u2", "s1", "user", "SECOND-REQUEST add tests"),
             msg("a2", "u2", "assistant", "SECOND-REPLY tests added"),
-            boundary("b2", "a2"),
+            msg("p2", "a2", "assistant", "PRESERVED-REPLY kept verbatim"),
+            boundary("b2", "p2", ["p2"]),
             msg("s2", "b2", "user", "LATEST-SUMMARY api stable, tests added", isCompactSummary=True),
             msg("u3", "s2", "user", "THIRD-REQUEST ship it"),
             msg("a3", "u3", "assistant", "THIRD-REPLY shipped"),
@@ -78,16 +81,26 @@ class ContinueCompactionTest(unittest.TestCase):
         return _write_jsonl(self.root / "claude" / "s1.jsonl", rows)
 
     def test_claude_reads_through_compact_boundaries(self) -> None:
-        text = self.continue_text("--from", "claude-code", "--file", str(self._claude_session()))
+        session = str(self._claude_session())
+        text = self.continue_text("--from", "claude-code", "--file", session)
         self.assertIn("compactions=2", text.splitlines()[0])
+        self.assertIn("2 earlier assistant replies omitted", text.splitlines()[1])
         self.assert_order(
-            text, "FIRST-REQUEST", "FIRST-REPLY", "SECOND-REQUEST", "SECOND-REPLY",
+            text, "FIRST-REQUEST", "SECOND-REQUEST", "PRESERVED-REPLY",
             "[compaction summary]\nLATEST-SUMMARY", "THIRD-REQUEST", "THIRD-REPLY",
         )
-        self.assertEqual(text.count("[compaction summary]"), 1)
-        self.assertNotIn("OLD-SUMMARY", text)
-        self.assertNotIn("SKILL-BODY-SHOULD-NOT-APPEAR", text)
-        self.assertNotIn("ABANDONED-BRANCH", text)
+        for absent in ("FIRST-REPLY", "SECOND-REPLY", "OLD-SUMMARY",
+                       "SKILL-BODY-SHOULD-NOT-APPEAR", "ABANDONED-BRANCH"):
+            self.assertNotIn(absent, text)
+
+        full = self.continue_text("--from", "claude-code", "--file", session, "--full")
+        self.assertNotIn("omitted", full)
+        self.assert_order(
+            full, "FIRST-REQUEST", "FIRST-REPLY", "SECOND-REQUEST", "SECOND-REPLY", "PRESERVED-REPLY",
+            "[compaction summary]\nLATEST-SUMMARY", "THIRD-REQUEST", "THIRD-REPLY",
+        )
+        self.assertEqual(full.count("[compaction summary]"), 1)
+        self.assertNotIn("OLD-SUMMARY", full)
 
     def test_distill_does_not_mine_the_compaction_summary(self) -> None:
         def msg(uuid, parent, role, text, **extra):
@@ -149,6 +162,8 @@ class ContinueCompactionTest(unittest.TestCase):
             "POST-REQUEST", "POST-REPLY",
         )
         self.assertEqual(text.count("PRE-REQUEST"), 1)
+        # Nothing readable replaces the earlier replies, so they stay.
+        self.assertNotIn("omitted", text)
         self.assertIn("encrypted", text)
         self.assertNotIn("gAAAA-ciphertext", text)
         self.assertNotIn("DEV-NOTE", text)
@@ -162,10 +177,12 @@ class ContinueCompactionTest(unittest.TestCase):
         self.assertIn("compactions=2", text.splitlines()[0])
         self.assertIn("[compaction summary]\nLATEST-LOCAL-SUMMARY", text)
         self.assertNotIn("OLD-LOCAL-SUMMARY", text)
+        self.assert_order(text, "PRE-REQUEST", "LATEST-LOCAL-SUMMARY", "POST-REQUEST", "POST-REPLY")
+        self.assertNotIn("PRE-REPLY", text)
 
     # Grok ------------------------------------------------------------------
 
-    def _grok_session(self, *, chunks: bool = True) -> Path:
+    def _grok_session(self, *, chunks: bool = True, summaries: bool = True) -> Path:
         session = self.root / "grok" / "sess-1"
 
         def update(kind, **fields):
@@ -191,6 +208,8 @@ class ContinueCompactionTest(unittest.TestCase):
                 chunk("agent_message_chunk", "POST-ANSWER released"),
             ]
         _write_jsonl(session / "updates.jsonl", rows)
+        if not summaries:
+            return session
         for name, summary in (("c1", "OLD-GROK-SUMMARY"), ("c2", "LATEST-GROK-SUMMARY")):
             checkpoint = {"compacted_history": [
                 {"type": "system", "content": "SYSTEM-PROMPT"},
@@ -213,14 +232,22 @@ class ContinueCompactionTest(unittest.TestCase):
         text = self.continue_text("--from", "grok", "--dir", str(session))
         self.assertIn("compactions=2", text.splitlines()[0])
         self.assert_order(
-            text, "PRE-ASK", "PRE-ANSWER", "MID-ASK", "MID-ANSWER",
-            "[compaction summary]\nLATEST-GROK-SUMMARY", "POST-ASK", "POST-ANSWER",
+            text, "PRE-ASK", "MID-ASK", "[compaction summary]\nLATEST-GROK-SUMMARY", "POST-ASK", "POST-ANSWER",
         )
         self.assertEqual(text.count("[compaction summary]"), 1)
-        for absent in ("OLD-GROK-SUMMARY", "PRIVATE-THOUGHT", "TOOL-NOISE", "SYSTEM-PROMPT"):
+        for absent in ("PRE-ANSWER", "MID-ANSWER", "OLD-GROK-SUMMARY", "PRIVATE-THOUGHT",
+                       "TOOL-NOISE", "SYSTEM-PROMPT"):
             self.assertNotIn(absent, text)
         by_file = self.continue_text("--from", "grok", "--file", str(session / "updates.jsonl"))
         self.assertEqual(by_file, text)
+        full = self.continue_text("--from", "grok", "--dir", str(session), "--full")
+        self.assert_order(full, "PRE-ASK", "PRE-ANSWER", "MID-ASK", "MID-ANSWER", "LATEST-GROK-SUMMARY")
+
+    def test_grok_unreadable_checkpoint_keeps_earlier_answers(self) -> None:
+        session = self._grok_session(summaries=False)
+        text = self.continue_text("--from", "grok", "--dir", str(session))
+        self.assert_order(text, "PRE-ASK", "PRE-ANSWER", "MID-ANSWER", "could not be read", "POST-ANSWER")
+        self.assertNotIn("omitted", text)
 
     def test_grok_without_message_chunks_falls_back_to_chat_history(self) -> None:
         session = self._grok_session(chunks=False)

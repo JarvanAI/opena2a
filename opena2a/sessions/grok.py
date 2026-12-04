@@ -162,9 +162,7 @@ class GrokAdapter(BaseSessionAdapter):
 
         if checkpoints:
             index, checkpoint_file, ts, lineno = checkpoints[-1]
-            summary = self._checkpoint_summary(session_dir, checkpoint_file) or (
-                "Grok compacted the conversation here; its checkpoint summary could not be read."
-            )
+            summary = self._checkpoint_summary(session_dir, checkpoint_file)
             turns.insert(
                 index,
                 UnifiedTurn(
@@ -172,8 +170,11 @@ class GrokAdapter(BaseSessionAdapter):
                     session_id=session_id,
                     timestamp=ts,
                     role=TurnRole.SYSTEM,
-                    content=summary,
-                    metadata={"compaction": True, "compactions": len(checkpoints)},
+                    content=summary or (
+                        "Grok compacted the conversation here; its checkpoint summary could not be read."
+                    ),
+                    metadata={"compaction": True, "compactions": len(checkpoints),
+                              "summary_unreadable": not summary},
                 ),
             )
         return turns

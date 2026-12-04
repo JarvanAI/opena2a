@@ -172,9 +172,11 @@ corresponding `session-*` scripts remain compatibility aliases.
 Use a supplied provider and exact session ID or path directly. Search for the
 source when it is unknown. For a Claude Code transcript,
 use `opena2a session inspect --transcript <path>` and pass its `sha256` and
-`selection_id` to `opena2a session read` with the same transcript, view, and
-leaf. Follow `next_cursor` until `done`. In layered view, `deferred_reports`
-gives the pinned full-view arguments and character range for each report.
+`selection_id` to `opena2a session read` with the same transcript, view,
+history, and leaf. Follow `next_cursor` until `done`. In layered view,
+`deferred_reports` gives the pinned full-view arguments and character range
+for each report. Both commands select compacted sessions the way `continue`
+does; `--history full` keeps the earlier replies.
 
 Use `continue --after <turn-id>` when an exact public turn anchor is available.
 For an unanchored takeover, the built-in reader reports `claude_branch_reader`
@@ -189,11 +191,14 @@ compaction summaries. Verify later instructions and completion against
 current evidence. Keep session IDs, transcripts, indexes and generated
 handoff artifacts outside the checkout.
 
-When the `continue` header reports `compactions=N`, read from the last
-`[compaction summary]` to the end first: it matches what the source agent
-resumes with. Then search the earlier dialogue for user constraints and
-requests the summary dropped. A Codex remote summary is encrypted and a note
-stands in its place, so the earlier dialogue is its only record.
+When the `continue` header reports `compactions=N`, the output holds every
+user message, the latest `[compaction summary]` in place of the assistant
+replies it restates, and the whole dialogue after it. Read from the summary to
+the end first: it matches what the source agent resumes with. Then check the
+earlier user messages for constraints and requests the summary dropped. Rerun
+with `--full` when an earlier user message only makes sense next to the reply
+it answered. A Codex remote summary is encrypted and a note stands in its
+place, so that output keeps every earlier reply.
 
 For worktree relocation, start with `opena2a playbook show P-session-relocate`
 and the read-only `opena2a session relocate --terminal <handle> --to

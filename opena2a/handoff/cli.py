@@ -177,6 +177,16 @@ def format_search_text(envelope) -> str:
     return "\n".join(lines)
 
 
+def _add_continue_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_source_arguments(parser)
+    parser.add_argument("--after", help="Start after this exact public turn ID.")
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Also print the assistant replies that the latest compaction summary restates.",
+    )
+
+
 def _source_target(args: argparse.Namespace) -> Optional[str]:
     return args.file or args.dir or args.session or getattr(args, "target", None)
 
@@ -198,7 +208,14 @@ def format_continue(result) -> str:
     compactions = (result.metrics or {}).get("compactions", 0)
     if compactions:
         header += f" compactions={compactions}"
-    lines = [header, ""]
+    lines = [header]
+    omitted = (result.metrics or {}).get("omitted_replies", 0)
+    if omitted:
+        lines.append(
+            f"[session-continue] {omitted} earlier assistant replies omitted; "
+            "the compaction summary below restates them. --full prints them."
+        )
+    lines.append("")
     for turn in result.cleaned_turns:
         if turn.metadata.get("compaction"):
             role = "compaction summary"
@@ -235,7 +252,9 @@ def handle_continue(args: argparse.Namespace) -> int:
         print("Error: Must specify one of --session, --file, or --dir", file=sys.stderr)
         return 1
     try:
-        result = DistillationEngine().read_dialogue(target, provider=args.provider, after=args.after)
+        result = DistillationEngine().read_dialogue(
+            target, provider=args.provider, after=args.after, full=args.full
+        )
     except Exception as exc:
         print(f"Error during continue: {exc}", file=sys.stderr)
         return 2
@@ -413,8 +432,7 @@ def session_main(argv: Optional[List[str]] = None, *, prog: str = "opena2a hando
     commands = parser.add_subparsers(dest="command", required=True)
     _add_handoff_arguments(commands.add_parser("handoff", help="Previous session writes a short handoff."))
     continuation = commands.add_parser("continue", help="Print the cropped dialogue for the calling agent.")
-    _add_source_arguments(continuation)
-    continuation.add_argument("--after", help="Start after this exact public turn ID.")
+    _add_continue_arguments(continuation)
     _add_distill_arguments(
         commands.add_parser("distill", help="Next session analyzes a known previous session."),
         with_inspect=True,
@@ -476,8 +494,7 @@ def continue_main(argv: Optional[List[str]] = None) -> int:
         description="Print a previous session's user messages and public replies.",
     )
     parser.add_argument("--version", action="version", version=f"session-continue {__version__}")
-    _add_source_arguments(parser)
-    parser.add_argument("--after", help="Start after this exact public turn ID.")
+    _add_continue_arguments(parser)
     return handle_continue(parser.parse_args(argv))
 
 

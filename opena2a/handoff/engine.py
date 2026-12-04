@@ -11,7 +11,24 @@ from opena2a.sessions import BaseSessionAdapter, detect_adapter, get_adapter
 from opena2a.handoff.core.anchor_engine import AnchorEngine
 from opena2a.handoff.core.noise_filter import NoiseFilter
 from opena2a.handoff.core.state_machine import DecisionStateMachine
-from opena2a.handoff.models import DistillationResult, UnifiedTurn
+from opena2a.handoff.models import DistillationResult, TurnRole, UnifiedTurn
+
+
+def _summary_replaces_replies(turns: List[UnifiedTurn]) -> tuple:
+    """Drop the earlier replies that the latest readable compaction summary restates.
+
+    User messages stay, and so do replies the provider kept verbatim at that
+    compaction. Returns the kept turns and how many replies were dropped.
+    """
+    marks = [index for index, turn in enumerate(turns) if turn.metadata.get("compaction")]
+    if not marks or turns[marks[-1]].metadata.get("summary_unreadable"):
+        return turns, 0
+    cut = marks[-1]
+    earlier = [
+        turn for turn in turns[:cut]
+        if turn.role != TurnRole.ASSISTANT or turn.metadata.get("preserved")
+    ]
+    return earlier + turns[cut:], cut - len(earlier)
 
 
 class DistillationEngine:
@@ -86,10 +103,13 @@ class DistillationEngine:
         provider: Optional[str] = None,
         *,
         after: Optional[str] = None,
+        full: bool = False,
     ) -> DistillationResult:
         """Crop a session to user messages and public replies.
 
         Does not extract decisions. session-continue prints this transcript.
+        Unless ``full`` is set, the latest readable compaction summary stands
+        in for the replies before it.
         """
         adapter, session_id, raw_turns, cleaned_turns, filter_stats, elapsed_ms = self._load_dialogue(
             path_or_id, provider
@@ -99,6 +119,9 @@ class DistillationEngine:
             if len(matches) != 1:
                 raise ValueError("handoff_anchor_unverified")
             cleaned_turns = cleaned_turns[matches[0] + 1:]
+        omitted = 0
+        if not full:
+            cleaned_turns, omitted = _summary_replaces_replies(cleaned_turns)
         return DistillationResult(
             session_id=session_id,
             provider=adapter.provider_name,
@@ -112,6 +135,7 @@ class DistillationEngine:
                     (int(turn.metadata.get("compactions") or 0) for turn in raw_turns),
                     default=0,
                 ),
+                "omitted_replies": omitted,
                 "filter_stats": filter_stats,
             },
         )

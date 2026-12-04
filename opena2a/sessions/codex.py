@@ -51,17 +51,18 @@ def _already_recorded(text: str, role: TurnRole, turns: List[UnifiedTurn]) -> bo
     return False
 
 
-def _compaction_text(payload: Dict[str, Any]) -> str:
+def _compaction_text(payload: Dict[str, Any]) -> Tuple[str, bool]:
+    """The summary text, and whether Codex left a readable summary."""
     message = payload.get("message")
     if isinstance(message, str) and message.strip():
-        return message
+        return message, True
     encrypted = any(
         isinstance(item, dict) and (item.get("type") == "compaction" or item.get("encrypted_content"))
         for item in payload.get("replacement_history") or []
     )
     if encrypted:
-        return _ENCRYPTED_SUMMARY_NOTE
-    return "Codex compacted the conversation here without a readable summary."
+        return _ENCRYPTED_SUMMARY_NOTE, False
+    return "Codex compacted the conversation here without a readable summary.", False
 
 
 class CodexAdapter(BaseSessionAdapter):
@@ -154,18 +155,20 @@ class CodexAdapter(BaseSessionAdapter):
                             timestamp=ts,
                             role=role,
                             content=content,
-                            metadata={"raw_role": raw_role, "origin": "replacement_history"},
+                            metadata={"raw_role": raw_role, "origin": "replacement_history",
+                                      "preserved": True},
                         )
                     )
                 turn_counter += 1
+                summary, readable = _compaction_text(payload)
                 unified_turns.append(
                     UnifiedTurn(
                         turn_id=f"codex_turn_{turn_counter}",
                         session_id=session_id,
                         timestamp=ts,
                         role=TurnRole.SYSTEM,
-                        content=_compaction_text(payload),
-                        metadata={"compaction": True},
+                        content=summary,
+                        metadata={"compaction": True, "summary_unreadable": not readable},
                     )
                 )
                 continue

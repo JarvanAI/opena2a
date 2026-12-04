@@ -10,11 +10,12 @@ import re
 import stat
 
 
-_READER_VERSION = 4
+_READER_VERSION = 5
 _MAX_SOURCE_BYTES = 128 * 1024 * 1024
 _MAX_PAGE_CHARS = 12000
 _REPORT_THRESHOLD = 1200
 _DEFAULT_PREVIEW_CHARS = 500
+_HISTORIES = ('latest', 'full')
 
 
 class ClaudeBranchReadError(Exception):
@@ -72,6 +73,20 @@ def _uuid_field(row, field, line):
     return value
 
 
+def _is_compact_boundary(row):
+    return row.get('type') == 'system' and row.get('subtype') == 'compact_boundary'
+
+
+def preserved_uuids(boundary):
+    """Messages a compaction kept verbatim after its summary."""
+    meta = boundary.get('compactMetadata')
+    kept = meta.get('preservedMessages') if isinstance(meta, dict) else None
+    if not isinstance(kept, dict):
+        return set()
+    return {uid for key in ('uuids', 'allUuids') if isinstance(kept.get(key), list)
+            for uid in kept[key] if isinstance(uid, str)}
+
+
 def _trace_branch(nodes, parents, leaf):
     chain, limitations = set(), set()
     uid = leaf
@@ -95,6 +110,12 @@ def _select_branch(rows, requested):
                 raise ClaudeBranchReadError('conflicting_uuid', uuid=uid)
             nodes[uid] = (line, row)
             parents[uid] = _uuid_field(row, 'parentUuid', line)
+    for uid, (line, row) in nodes.items():
+        if parents[uid] is None and _is_compact_boundary(row):
+            # A compaction restarts the parent chain; the dialogue continues from its logical parent.
+            logical = _uuid_field(row, 'logicalParentUuid', line)
+            if logical in nodes:
+                parents[uid] = logical
     conversations = {uid for uid, (_, row) in nodes.items()
                      if row.get('type') in ('user', 'assistant') and not row.get('isSidechain')}
     if not conversations:
@@ -138,6 +159,8 @@ def _select_branch(rows, requested):
 def _provenance(row, text):
     if row.get('type') == 'assistant':
         return 'assistant_public'
+    if row.get('isCompactSummary'):
+        return 'compaction_summary'
     origin = row.get('origin')
     kind = origin.get('kind') if isinstance(origin, dict) else None
     if kind != 'human' and (kind == 'task-notification'
@@ -145,8 +168,6 @@ def _provenance(row, text):
         return 'agent_report'
     if (kind != 'human' and text.startswith('Base directory for this skill:')) or row.get('isMeta') or row.get('isSynthetic'):
         return 'injected_reference'
-    if row.get('isCompactSummary'):
-        return 'compaction_summary'
     return 'user_text' if kind == 'human' else 'user_text_origin_unknown'
 
 
@@ -205,9 +226,13 @@ def _dialogue_text(row, line, excluded, limitations):
     return '\n'.join(text)
 
 
-def _public_messages(rows, chain, limitations):
+def _public_messages(rows, chain, limitations, history):
     off_branch, excluded, ignored = Counter(), Counter(), Counter()
     messages, linked_inputs = [], set()
+    summaries = [line for line, row in rows if row.get('isCompactSummary') and row.get('uuid') in chain]
+    latest_summary = summaries[-1] if summaries else None
+    boundaries = [row for _, row in rows if _is_compact_boundary(row) and row.get('uuid') in chain]
+    preserved = preserved_uuids(boundaries[-1]) if boundaries else set()
     for line, row in rows:
         role, uid = row.get('type'), row.get('uuid')
         attachment = row.get('attachment')
@@ -256,8 +281,12 @@ def _public_messages(rows, chain, limitations):
             kind = 'attachment:' + str(attachment.get('type')) if role == 'attachment' and isinstance(attachment, dict) else str(role)
             ignored[kind] += 1
             continue
-        if category in ('injected_reference', 'compaction_summary'):
+        if category == 'injected_reference' or (category == 'compaction_summary' and line != latest_summary):
             ignored[category] += 1
+            continue
+        if (history == 'latest' and category == 'assistant_public' and latest_summary is not None
+                and line < latest_summary and uid not in preserved):
+            ignored['replaced_by_summary'] += 1
             continue
         if text.strip():
             source = dict(source_line=line, uuid=uid, branch=branch, origin=origin, timestamp=row.get('timestamp'))
@@ -280,12 +309,12 @@ def _deduplicate_reports(messages):
     return unique, saved
 
 
-def _selection_id(digest, leaf, view, preview_chars):
-    render_options = [_READER_VERSION, digest, leaf, view, preview_chars if view == 'layered' else None]
+def _selection_id(digest, leaf, view, preview_chars, history):
+    render_options = [_READER_VERSION, digest, leaf, view, preview_chars if view == 'layered' else None, history]
     return _sha256(json.dumps(render_options).encode()).hexdigest()
 
 
-def _render(path, messages, digest, leaf, view, preview_chars, max_chars):
+def _render(path, messages, digest, leaf, view, preview_chars, max_chars, history):
     chunks, deferred, duplicates = [], [], []
     full_characters = selected_characters = 0
     for index, message in enumerate(messages, 1):
@@ -301,13 +330,14 @@ def _render(path, messages, digest, leaf, view, preview_chars, max_chars):
         full_start = full_characters
         full_characters += len(header) + len(text) + 1
         if view == 'layered' and message['category'] == 'agent_report' and len(text) > max(_REPORT_THRESHOLD, preview_chars):
-            full_selection_id = _selection_id(digest, leaf, 'full', preview_chars)
+            full_selection_id = _selection_id(digest, leaf, 'full', preview_chars, history)
             deferred.append(dict(
                 message=index, characters=len(text), sources=sources, full_selection_id=full_selection_id,
                 full_start=full_start, full_end=full_characters,
                 read_argv=['opena2a', 'session', 'read', '--transcript', str(path), '--sha256', digest,
-                           '--leaf', leaf, '--view', 'full', '--selection-id', full_selection_id,
-                           '--cursor', str(full_start), '--chars', str(min(full_characters - full_start, _MAX_PAGE_CHARS))],
+                           '--leaf', leaf, '--view', 'full', *(('--history', 'full') if history == 'full' else ()),
+                           '--selection-id', full_selection_id, '--cursor', str(full_start),
+                           '--chars', str(min(full_characters - full_start, _MAX_PAGE_CHARS))],
             ))
             text = text[:preview_chars] + f'\n[DEFERRED report {index}: preview only. See deferred_reports for the full text.]'
         selected_characters += len(header) + len(text) + 1
@@ -317,9 +347,11 @@ def _render(path, messages, digest, leaf, view, preview_chars, max_chars):
     return ''.join(chunks), full_characters, deferred, duplicates
 
 
-def _selection(path, *, view, leaf, preview_chars, expected_sha256=None, max_chars=None):
+def _selection(path, *, view, leaf, preview_chars, history='latest', expected_sha256=None, max_chars=None):
     if view not in ('full', 'layered'):
         raise ClaudeBranchReadError('invalid_view')
+    if history not in _HISTORIES:
+        raise ClaudeBranchReadError('invalid_history')
     if type(preview_chars) is not int or preview_chars < 0:
         raise ClaudeBranchReadError('invalid_preview_chars')
     path = Path(path).absolute()
@@ -329,16 +361,17 @@ def _selection(path, *, view, leaf, preview_chars, expected_sha256=None, max_cha
         raise ClaudeBranchReadError('source_changed', sha256=digest)
     rows = _parse_rows(raw)
     chain, chosen, limitations, off_branch_records = _select_branch(rows, leaf)
-    messages, off_branch, excluded, ignored = _public_messages(rows, chain, limitations)
+    messages, off_branch, excluded, ignored = _public_messages(rows, chain, limitations, history)
     raw_counts = Counter(message['category'] for message in messages)
     messages, saved = _deduplicate_reports(messages)
     text, full_characters, deferred, duplicates = _render(
-        path, messages, digest, chosen, view, preview_chars, max_chars,
+        path, messages, digest, chosen, view, preview_chars, max_chars, history,
     )
     info = {
         'result': 'SELECTED', 'reader_version': _READER_VERSION, 'provider': 'claude', 'transcript': str(path),
-        'sha256': digest, 'leaf_uuid': chosen, 'source_records': len(rows), 'view': view,
-        'selection_id': _selection_id(digest, chosen, view, preview_chars),
+        'sha256': digest, 'leaf_uuid': chosen, 'source_records': len(rows), 'view': view, 'history': history,
+        'compactions': sum(1 for _, row in rows if _is_compact_boundary(row) and row.get('uuid') in chain),
+        'selection_id': _selection_id(digest, chosen, view, preview_chars, history),
         'selected_messages': len(messages), 'selected_characters': len(text), 'full_characters': full_characters,
         'raw_counts': dict(raw_counts), 'duplicate_reports': sum(len(d['sources']) - 1 for d in duplicates),
         'duplicate_characters_saved': saved, 'report_duplicates': duplicates, 'deferred_reports': deferred,
@@ -357,22 +390,29 @@ def _selection(path, *, view, leaf, preview_chars, expected_sha256=None, max_cha
 
 def inspect_transcript(
     path: Path | str, *, view: str = 'full', leaf: str | None = None, preview_chars: int = _DEFAULT_PREVIEW_CHARS,
+    history: str = 'latest',
 ) -> dict:
-    """Describe a selection and provide the digest and identity required for paging."""
-    info, _ = _selection(path, view=view, leaf=leaf, preview_chars=preview_chars)
+    """Describe a selection and provide the digest and identity required for paging.
+
+    The ``latest`` history replaces assistant replies before the latest compaction summary
+    with that summary, as session continue does; ``full`` keeps them.
+    """
+    info, _ = _selection(path, view=view, leaf=leaf, preview_chars=preview_chars, history=history)
     return info
 
 
 def read_transcript_page(
     path: Path | str, *, view: str = 'full', leaf: str | None = None, sha256: str, selection_id: str,
     cursor: int = 0, chars: int = _MAX_PAGE_CHARS, preview_chars: int = _DEFAULT_PREVIEW_CHARS,
+    history: str = 'latest',
 ) -> dict:
     """Return a reproducible slice measured in Unicode characters."""
     if not isinstance(sha256, str):
         raise ClaudeBranchReadError('invalid_sha256')
     if type(cursor) is not int or cursor < 0 or type(chars) is not int or not 1 <= chars <= _MAX_PAGE_CHARS:
         raise ClaudeBranchReadError('invalid_cursor')
-    info, text = _selection(path, view=view, leaf=leaf, preview_chars=preview_chars, expected_sha256=sha256)
+    info, text = _selection(path, view=view, leaf=leaf, preview_chars=preview_chars, history=history,
+                            expected_sha256=sha256)
     if selection_id != info['selection_id']:
         raise ClaudeBranchReadError('selection_changed', selection_id=info['selection_id'])
     if cursor > len(text):
@@ -381,7 +421,7 @@ def read_transcript_page(
     done = end == len(text)
     return {
         'result': 'PAGE', 'reader_version': _READER_VERSION, 'sha256': info['sha256'], 'leaf_uuid': info['leaf_uuid'],
-        'view': view, 'selection_id': info['selection_id'], 'start': cursor, 'end': end, 'total': len(text),
+        'view': view, 'history': history, 'selection_id': info['selection_id'], 'start': cursor, 'end': end, 'total': len(text),
         'next_cursor': None if done else end, 'done': done, 'text': text[cursor:end], 'agent_read_verified': False,
         'coverage': {
             'page_delivery_only': True, 'selection_complete': info['selection_complete'],

@@ -9,8 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Quota exhaustion timelines, recent usage charts, and a pool summary in the Web UI, plus an exhaustion column in the compact quota CLI.
 
+### Changed
+- `session continue` prints compacted sessions the way the source agent resumes them. The output holds every user message, the latest compaction summary in place of the assistant replies it restates, and the whole dialogue after it. Replies the provider kept verbatim at that compaction stay. `--full` prints the earlier replies too. When the latest summary is unreadable (a Codex remote summary, a missing Grok checkpoint), every reply is kept. A 9-compaction Claude session drops from about 141k to 24k tokens.
+
 ### Fixed
-- `session continue` reads compacted sessions in full (JAR-75):
+- `session inspect` / `session read` and the unanchored rootorc takeover now read compacted Claude sessions. Before, they stopped at the latest `compact_boundary` and dropped its summary, and a session with several compactions failed with `ambiguous_branch`. They now select like `session continue`; `--history full` keeps the earlier replies. Reader version 5, so selection IDs from version 4 no longer match.
+- `session continue` reads compacted sessions across every compaction (JAR-75):
   - **Claude Code**: follows `compact_boundary` → `logicalParentUuid`, so turns before a compaction are kept.
   - **Codex**: reads `compacted` records, including messages that exist only in `replacement_history`.
   - **Grok**: rebuilds the dialogue from `updates.jsonl` rather than the post-compaction `chat_history.jsonl`.
