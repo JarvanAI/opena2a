@@ -26,6 +26,19 @@ if TYPE_CHECKING:
 
 FINISH_STATUSES = ('completed', 'failed', 'cancelled', 'rejected', 'rework')
 HUMAN_RATINGS = ('positive', 'neutral', 'negative')
+REASONING_VISIBILITY = ('separate', 'included_in_output', 'hidden', 'unknown')
+_USAGE_TEXT = (
+    'session_key', 'cli_version', 'requested_model', 'echoed_model', 'effort',
+    'started_at', 'finished_at', 'eval_tag',
+)
+_USAGE_INT = ('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')
+_USAGE_REAL = ('wall_seconds',)
+_USAGE_KEYS = frozenset((*_USAGE_TEXT, *_USAGE_INT, *_USAGE_REAL, 'reasoning_visibility'))
+_USAGE_COLUMNS = (
+    'dispatch_id', 'route_id', 'session_key', 'cli_version', 'requested_model', 'echoed_model', 'effort',
+    'started_at', 'finished_at', 'wall_seconds', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens',
+    'output_tokens', 'reasoning_tokens', 'reasoning_visibility', 'eval_tag',
+)
 
 
 class ReportError(ValueError):
@@ -73,6 +86,74 @@ class DispatchLink:
         if (not re.fullmatch(r'ctx_[A-Za-z0-9_-]{1,96}', self.dispatch_id)
                 or self.run_id is not None and not re.fullmatch(r'run_[A-Za-z0-9_-]{1,96}', self.run_id)):
             raise ReportError('dispatch_identity_invalid')
+
+
+def _usage_number(payload: dict, name: str, *, integer: bool):
+    if name not in payload or payload[name] is None:
+        return None
+    value = payload[name]
+    if isinstance(value, bool) or not isinstance(value, int if integer else (int, float)):
+        raise ReportError('usage_invalid')
+    return value
+
+
+def parse_usage(payload: dict) -> dict:
+    """Normalize a usage document. Missing numbers stay None so SQL stores NULL."""
+    if not isinstance(payload, dict) or not set(payload).issubset(_USAGE_KEYS):
+        raise ReportError('usage_invalid')
+    visibility = payload.get('reasoning_visibility', 'unknown')
+    if visibility is None:
+        visibility = 'unknown'
+    if visibility not in REASONING_VISIBILITY:
+        raise ReportError('reasoning_visibility_invalid')
+    parsed = {'reasoning_visibility': visibility}
+    for name in _USAGE_TEXT:
+        if name not in payload or payload[name] is None:
+            continue
+        if not isinstance(payload[name], str):
+            raise ReportError('usage_invalid')
+        parsed[name] = payload[name]
+    for name in _USAGE_INT:
+        parsed[name] = _usage_number(payload, name, integer=True)
+    for name in _USAGE_REAL:
+        parsed[name] = _usage_number(payload, name, integer=False)
+    return parsed
+
+
+def _usage_text(parsed: dict, name: str, fallback: str | None) -> str | None:
+    return parsed[name] if name in parsed else fallback
+
+
+def _upsert_dispatch_usage(conn, dispatch_id: str | None, usage: dict) -> None:
+    if not dispatch_id:
+        raise ReportError('dispatch_unknown')
+    link = conn.execute(
+        'SELECT route_id, target_role, model, effort FROM dispatch_links WHERE dispatch_id = ?',
+        (dispatch_id,),
+    ).fetchone()
+    if link is None:
+        raise ReportError('dispatch_unknown')
+    outcome = conn.execute(
+        'SELECT started_at, finished_at FROM outcomes WHERE route_id = ? AND target_role = ?',
+        (link['route_id'], link['target_role']),
+    ).fetchone()
+    requested = _usage_text(usage, 'requested_model', link['model'])
+    started = _usage_text(usage, 'started_at', outcome['started_at'] if outcome else None)
+    if not requested or not started:
+        raise ReportError('usage_invalid')
+    values = (
+        dispatch_id, link['route_id'], _usage_text(usage, 'session_key', None), _usage_text(usage, 'cli_version', None),
+        requested, _usage_text(usage, 'echoed_model', None), _usage_text(usage, 'effort', link['effort']), started,
+        _usage_text(usage, 'finished_at', outcome['finished_at'] if outcome else None), usage['wall_seconds'],
+        usage['input_tokens'], usage['cache_read_tokens'], usage['cache_write_tokens'], usage['output_tokens'],
+        usage['reasoning_tokens'], usage['reasoning_visibility'], _usage_text(usage, 'eval_tag', None),
+    )
+    assignments = ', '.join(f'{name}=excluded.{name}' for name in _USAGE_COLUMNS if name != 'dispatch_id')
+    conn.execute(
+        f'INSERT INTO dispatch_usage ({", ".join(_USAGE_COLUMNS)}) VALUES ({", ".join("?" * len(_USAGE_COLUMNS))}) '
+        f'ON CONFLICT(dispatch_id) DO UPDATE SET {assignments}',
+        values,
+    )
 
 
 def save_decision(conn, result: Recommendation, now: str, rules_version: int) -> None:
@@ -189,6 +270,7 @@ def _bind_dispatch(conn, key, candidate_id, data, link):
 def _report(
     conn, route_id: str, candidate_id: str, phase: str, now: str, windows: list[QuotaRow],
     status: str, human_rating: str | None, link: DispatchLink | None = None, reservation_id: str | None = None,
+    usage: dict | None = None, dispatch_id: str | None = None,
 ) -> ReportReceipt:
     now = format_utc(now)
     try:
@@ -234,22 +316,30 @@ def _report(
             ).fetchone()
             if dispatch is not None:
                 release_reservation(conn, route_id=route_id, dispatch_id=dispatch['dispatch_id'], now=now)
+        if usage is not None:
+            _upsert_dispatch_usage(conn, dispatch_id, usage)
     warnings = tuple(flag for flag in UNCERTAIN_FLAGS if any(flag in row['flags'] for row in readings))
     return ReportReceipt(route_id, candidate_id, phase, status, warnings if readings else ('quota_no_data',))
 
 
 def record_start(conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], *,
-                 link: DispatchLink | None = None, reservation_id: str | None = None) -> ReportReceipt:
-    return _report(conn, route_id, candidate_id, 'start', now, windows, 'started', None, link, reservation_id)
+                 link: DispatchLink | None = None, reservation_id: str | None = None,
+                 usage: dict | None = None) -> ReportReceipt:
+    dispatch_id = link.dispatch_id if link is not None else None
+    return _report(
+        conn, route_id, candidate_id, 'start', now, windows, 'started', None, link, reservation_id, usage, dispatch_id,
+    )
 
 
 def record_finish(
     conn, route_id: str, candidate_id: str, now: str, windows: list[QuotaRow], status: str,
-    human_rating: str | None = None,
+    human_rating: str | None = None, *, usage: dict | None = None, dispatch_id: str | None = None,
 ) -> ReportReceipt:
     if status not in FINISH_STATUSES or (human_rating is not None and human_rating not in HUMAN_RATINGS):
         raise ReportError('finish_invalid')
-    return _report(conn, route_id, candidate_id, 'finish', now, windows, status, human_rating)
+    return _report(
+        conn, route_id, candidate_id, 'finish', now, windows, status, human_rating, None, None, usage, dispatch_id,
+    )
 
 
 def _comparable_delta(start: dict, end: dict, row, rules: QuotaRules) -> TaskDelta | None:

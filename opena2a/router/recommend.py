@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
 from itertools import count
 import math
+import re
 from uuid import uuid4
 
 from ..catalog.build import Catalog
@@ -30,6 +31,8 @@ class RouteRequest:
     specialty: str | None = None
     difficulty: str | None = None
     domain: str | None = None
+    pin_model: str | None = None
+    exclude_vendors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,9 +167,11 @@ class Recommendation:
     task_description: str | None = None
     difficulty: str = 'standard'
     domain: str | None = None
+    pin_model: str | None = None
+    exclude_vendors: tuple[str, ...] = ()
 
     def to_payload(self) -> dict:
-        return {
+        payload = {
             'route_id': self.route_id, 'role': self.role, 'task_kind': self.task_kind,
             'difficulty': self.difficulty, 'domain': self.domain,
             'task_description': self.task_description,
@@ -176,10 +181,59 @@ class Recommendation:
             'excluded': [exclusion.to_payload() for exclusion in self.excluded],
             'warnings': list(self.warnings), 'facts_as_of': self.facts_as_of,
         }
+        if self.pin_model is not None:
+            payload['pin_model'] = self.pin_model
+        if self.exclude_vendors:
+            payload['exclude_vendors'] = list(self.exclude_vendors)
+        return payload
 
 
 def _matches(selectors: tuple[ModelSelector, ...], combo: tuple) -> bool:
     return any(selector.matches(combo) for selector in selectors)
+
+
+_FAMILY_MARKERS = (
+    ('openai', ('gpt-', 'o1', 'o3', 'o4', 'codex')),
+    ('anthropic', ('claude', 'opus', 'sonnet', 'haiku')),
+    ('google', ('gemini',)),
+    ('xai', ('grok',)),
+    ('deepseek', ('deepseek',)),
+)
+_PIN_AGENT = re.compile(r'[a-z][a-z0-9_-]{0,31}')
+_VENDOR_TOKEN = re.compile(r'[a-z][a-z0-9_-]{0,31}')
+
+
+def model_family(model: str) -> str | None:
+    """Infer the model vendor from a model id prefix or hyphen-bounded marker."""
+    folded = model.lower()
+    for family, markers in _FAMILY_MARKERS:
+        if any(folded.startswith(marker) or f'-{marker}' in folded for marker in markers):
+            return family
+    return None
+
+
+def _parsed_pin(pin: str) -> tuple[str, str, str | None]:
+    parts = pin.split('/')
+    if len(parts) not in (2, 3) or not all(parts):
+        raise RouteRulesError('pin_model_invalid')
+    agent, model, *rest = parts
+    effort = rest[0] if rest else None
+    if _PIN_AGENT.fullmatch(agent) is None or not valid_model_id(model):
+        raise RouteRulesError('pin_model_invalid')
+    if effort is not None and effort not in EFFORTS:
+        raise RouteRulesError('pin_model_invalid')
+    return agent, model, effort
+
+
+def _eval_fact(agent: str, model: str, effort: str | None, pin, vendors: frozenset[str]) -> str | None:
+    if pin is not None:
+        pinned_agent, pinned_model, pinned_effort = pin
+        if agent != pinned_agent or model != pinned_model or (pinned_effort is not None and effort != pinned_effort):
+            return 'pin_model_mismatch'
+    family = model_family(model)
+    if vendors and (agent.lower() in vendors or (family is not None and family in vendors)):
+        return 'vendor_excluded'
+    return None
 
 
 def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str, str, int, bool]:
@@ -425,9 +479,16 @@ def recommend(
         request.role, request.task_kind,
         specialty=request.specialty, difficulty=request.difficulty, domain=request.domain,
     )
-    request = RouteRequest(role, action, specialty=effective_specialty, difficulty=difficulty, domain=domain)
+    request = RouteRequest(
+        role, action, specialty=effective_specialty, difficulty=difficulty, domain=domain,
+        pin_model=request.pin_model, exclude_vendors=request.exclude_vendors,
+    )
     if any(not is_account_id(account.id) for account in accounts):
         raise RouteRulesError('account_id')
+    pin = _parsed_pin(request.pin_model) if request.pin_model else None
+    if any(_VENDOR_TOKEN.fullmatch(item.strip().lower()) is None for item in request.exclude_vendors):
+        raise RouteRulesError('exclude_vendor_invalid')
+    vendors = frozenset(item.strip().lower() for item in request.exclude_vendors)
 
     now = format_utc(now)
     rootorc_rows = {
@@ -549,6 +610,14 @@ def recommend(
                             fact = 'quota_exhausted' if quota.capacity.quality == 'exhausted' else 'stale_exhausted'
                             excluded.append(Exclusion(agent, account.id, model, effort, 'R-pool-capacity', fact))
                         continue
+                    # Pins apply to the requested role after account, quota, and launch checks.
+                    if role == request.role and (pin is not None or vendors):
+                        eval_fact = _eval_fact(agent, model, effort, pin, vendors)
+                        if eval_fact is not None:
+                            if excluded is not None:
+                                eval_rule = 'pin_model' if eval_fact == 'pin_model_mismatch' else 'exclude_vendor'
+                                excluded.append(Exclusion(agent, account.id, model, effort, eval_rule, eval_fact))
+                            continue
 
                     capacity_group, remaining_rank = _capacity_rank(quota.capacity, rules.save_below)
                     capacity_limited = capacity_group == 2
@@ -669,5 +738,5 @@ def recommend(
     return Recommendation(
         f'r-{uuid4().hex}', request.role, request.task_kind, primary, tuple(ranked[1:]), tuple(excluded),
         tuple(warnings), _facts_as_of(primary), rules.task_descriptions.get(request.task_kind),
-        difficulty=difficulty, domain=domain,
+        difficulty=difficulty, domain=domain, pin_model=request.pin_model, exclude_vendors=request.exclude_vendors,
     )

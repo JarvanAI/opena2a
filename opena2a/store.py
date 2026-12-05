@@ -426,6 +426,29 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """CREATE INDEX quota_res_active ON quota_reservations(account, pool, expires_at)
            WHERE released_at IS NULL""",
     ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS dispatch_usage (
+            dispatch_id          TEXT PRIMARY KEY,
+            route_id             TEXT NOT NULL,
+            session_key          TEXT,
+            cli_version          TEXT,
+            requested_model      TEXT NOT NULL,
+            echoed_model         TEXT,
+            effort               TEXT,
+            started_at           TEXT NOT NULL,
+            finished_at          TEXT,
+            wall_seconds         REAL,
+            input_tokens         INTEGER,
+            cache_read_tokens    INTEGER,
+            cache_write_tokens   INTEGER,
+            output_tokens        INTEGER,
+            reasoning_tokens     INTEGER,
+            reasoning_visibility TEXT NOT NULL DEFAULT 'unknown',
+            eval_tag             TEXT
+        )
+        """,
+    ),
 )
 
 

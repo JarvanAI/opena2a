@@ -23,7 +23,7 @@ from .quota.forecast import load_quota_rules
 from .quota.refresh import request_refresh
 from .router.recommend import RouteRequest, recommend
 from .router.records import (
-    FINISH_STATUSES, HUMAN_RATINGS, Deviation, DispatchLink, ReportError, record_finish, record_start,
+    FINISH_STATUSES, HUMAN_RATINGS, Deviation, DispatchLink, ReportError, parse_usage, record_finish, record_start,
     report_needs_windows, save_decision,
 )
 from .router.rules import (
@@ -123,6 +123,10 @@ def _print_recommendation(payload: dict, as_json: bool) -> None:
         header.append(f"difficulty={payload['difficulty']}")
     if payload.get('domain'):
         header.append(f"domain={payload['domain']}")
+    if payload.get('pin_model'):
+        header.append(f"pin={payload['pin_model']}")
+    if payload.get('exclude_vendors'):
+        header.append('exclude=' + ','.join(payload['exclude_vendors']))
     print(' '.join(header))
     if payload['primary'] is None:
         print('No eligible candidate')
@@ -155,13 +159,14 @@ def brief_lines(choice, version):
 
 
 def _read_choice(conn, request, rules, accounts, quota_rules, now, today, *, brief):
+    eval_override = request.pin_model is not None or bool(request.exclude_vendors)
     with conn:
-        conn.execute('BEGIN IMMEDIATE' if brief else 'BEGIN')
+        conn.execute('BEGIN IMMEDIATE' if brief and not eval_override else 'BEGIN')
         catalog = build_routing_catalog(conn, today)
         choice = recommend(conn, request, accounts=accounts, rules=rules, quota_rules=quota_rules,
                            catalog=catalog, now=now, today=today, include_reservations=True)
         version = None
-        if brief:
+        if brief and not eval_override:
             from .strategy_version import effective_version
 
             version = effective_version(conn, rules=rules, accounts=accounts, quota_rules=quota_rules,
@@ -210,6 +215,9 @@ def recommend_main(argv: list[str] | None = None) -> int:
         parser.add_argument('--domain', choices=DOMAINS, default=None, help='Optional domain overlay: security or 3d.')
         parser.add_argument('--specialty', help='Legacy alias for --domain (e.g. security).')
         parser.add_argument('--strategy', default=None, help='Optional saved local strategy profile name.')
+        parser.add_argument('--pin-model', default=None, help='Require agent/model or agent/model/effort.')
+        parser.add_argument('--exclude-vendor', action='append', default=None,
+                            help='Drop a harness or model family. Repeatable.')
         parser.add_argument('--worktree', default='current', help='Target workspace path for warm lookup.')
         parser.add_argument('--reuse-warm', action='store_true', help='Look for an idle terminal in full output.')
         output = parser.add_mutually_exclusive_group()
@@ -226,7 +234,10 @@ def recommend_main(argv: list[str] | None = None) -> int:
         now, today = _clock()
         with closing(open_db()) as conn:
             choice, version = choose(
-                conn, RouteRequest(args.role, args.task, args.specialty, difficulty=args.difficulty, domain=args.domain),
+                conn, RouteRequest(
+                    args.role, args.task, args.specialty, difficulty=args.difficulty, domain=args.domain,
+                    pin_model=args.pin_model, exclude_vendors=tuple(args.exclude_vendor or ()),
+                ),
                 rules, accounts, quota_rules, now, today, brief=not (args.json or args.explain),
             )
         if version is None:
@@ -274,6 +285,14 @@ def _report_windows(conn, accounts, rules, now, *, cached):
     return now, windows, warnings
 
 
+def _load_usage(path) -> dict:
+    try:
+        payload = json.loads(Path(path).read_text(encoding='utf-8'))
+    except json.JSONDecodeError:
+        raise ReportError('usage_invalid') from None
+    return parse_usage(payload)
+
+
 def report_main(argv: list[str] | None = None) -> int:
     parser = FixedErrorParser(prog='opena2a report', description='Record quota readings around a confirmed dispatch.')
     parser.add_argument('--route-id')
@@ -288,6 +307,7 @@ def report_main(argv: list[str] | None = None) -> int:
     parser.add_argument('--status', choices=FINISH_STATUSES)
     parser.add_argument('--human-rating', choices=HUMAN_RATINGS)
     parser.add_argument('--cached', action='store_true', help='Use existing quota readings without collecting.')
+    parser.add_argument('--usage-json', help='Upsert dispatch usage from a JSON file.')
     parser.add_argument('--json', action='store_true')
     try:
         args = parser.parse_args(argv)
@@ -305,6 +325,9 @@ def report_main(argv: list[str] | None = None) -> int:
         if args.run is not None and (not args.dispatch_id or args.phase != 'start'):
             parser.error('run requires a dispatch ID at start')
         link = DispatchLink(args.dispatch_id, args.run, deviation) if args.dispatch_id else None
+        usage = _load_usage(args.usage_json) if args.usage_json is not None else None
+        if usage is not None and not args.dispatch_id:
+            parser.error('usage requires a dispatch ID')
         now, _ = _clock()
         with closing(open_db()) as conn:
             if args.phase == 'finish' and link is not None:
@@ -325,10 +348,11 @@ def report_main(argv: list[str] | None = None) -> int:
                     conn, load_accounts(), load_quota_rules(), now, cached=args.cached,
                 )
             if args.phase == 'start':
-                receipt = record_start(conn, args.route_id, args.candidate_id, now, windows, link=link)
+                receipt = record_start(conn, args.route_id, args.candidate_id, now, windows, link=link, usage=usage)
             else:
                 receipt = record_finish(
                     conn, args.route_id, args.candidate_id, now, windows, args.status, args.human_rating,
+                    usage=usage, dispatch_id=args.dispatch_id if usage is not None else None,
                 )
         output = asdict(receipt)
         output['warnings'] = list(dict.fromkeys((*receipt.warnings, *warnings)))
