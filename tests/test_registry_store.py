@@ -82,13 +82,61 @@ class RegistryStoreTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.db.stat().st_mode), 0o600)
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
-            self.assertEqual(len(conn.execute('PRAGMA table_info(agent_registry_records)').fetchall()), 22)
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertEqual(len(conn.execute('PRAGMA table_info(agent_registry_records)').fetchall()), 23)
         self.assertTrue(store.doctor(self.scope)['healthy'])
         self.assertTrue(registry.AgentRegistry(self.db, read_only=True).doctor(self.scope)['healthy'])
         self.assertEqual(list(self.db.parent.iterdir()), [self.db])
         self.assertEqual(registry.default_database_path(registry.AuthorityScope('a/b', 'p#1')).name,
                          'scope-p%231.sqlite3')
+
+    def test_v2_database_is_readable_read_only_and_migrates_to_v3_on_write(self):
+        v2_db = self.root / 'registry' / 'legacy-v2.sqlite3'
+        v2_db.parent.mkdir(mode=0o700, exist_ok=True)
+        v2_cols = [c for c in registry.schema.COLUMNS if c != 'session_id']
+        with closing(sqlite3.connect(v2_db)) as conn:
+            conn.execute('PRAGMA journal_mode = delete')
+            conn.executescript(f"""
+                CREATE TABLE agent_registry_records (
+                    authority_id TEXT NOT NULL, profile_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL COLLATE NOCASE, brand TEXT NOT NULL,
+                    description TEXT, role TEXT, aliases_json TEXT NOT NULL,
+                    binding_ref TEXT NOT NULL, binding_generation INTEGER NOT NULL,
+                    binding_diagnostics_json TEXT NOT NULL,
+                    first_observed_at TEXT NOT NULL, last_observed_at TEXT NOT NULL,
+                    project TEXT, workspace TEXT, worktree_id TEXT, worktree_path TEXT,
+                    branch TEXT, tab_title TEXT, orca_session_id TEXT,
+                    execution_host_id TEXT, model TEXT, effort TEXT,
+                    PRIMARY KEY (authority_id, profile_id, agent_name)
+                );
+                PRAGMA user_version = 2;
+            """)
+            diag = {k: v for k, v in DIAGNOSTICS.items() if k not in ('worktreeId', 'worktreePath', 'executionHostId')}
+            diag.setdefault('surface', 'terminal')
+            conn.execute(
+                f"INSERT INTO agent_registry_records ({', '.join(v2_cols)}) VALUES ({', '.join('?' for _ in v2_cols)})",
+                (SCOPE[0], SCOPE[1], 'legacy-agent', 'codex', 'v2 row', 'worker',
+                 json.dumps([{'alias': 'legacy-agent', 'source': 'canonical-agent-name'}]),
+                 'orca:runtime-test:term_old:inc-old', 1, json.dumps(diag), FIRST, FIRST,
+                 'proj', 'ws', DIAGNOSTICS['worktreeId'], DIAGNOSTICS['worktreePath'], 'main', 'title',
+                 'orca-sid-1', DIAGNOSTICS['executionHostId'], 'gpt-6.2-sol', 'high'),
+            )
+            conn.commit()
+        v2_db.chmod(0o600)
+        ro = registry.AgentRegistry(v2_db, read_only=True)
+        rec = ro.get_agent(self.scope, 'legacy-agent')
+        self.assertIsNotNone(rec)
+        self.assertIsNone(rec.session_id)
+        self.assertEqual(rec.orca_session_id, 'orca-sid-1')
+        self.assertEqual(ro.doctor(self.scope)['schemaVersion'], 2)
+        self.assertTrue(ro.doctor(self.scope)['healthy'])
+
+        rw = registry.AgentRegistry(v2_db)
+        self.assertEqual(rw.doctor(self.scope)['schemaVersion'], 3)
+        self.assertTrue(rw.doctor(self.scope)['healthy'])
+        updated = rw.observe(self.observation('legacy-agent', observed_at=NEXT, session_id='cli-sid-1'))
+        self.assertEqual(updated.session_id, 'cli-sid-1')
+        self.assertEqual(updated.orca_session_id, 'orca-sid-1')
 
     def test_strict_diagnostics_and_lifted_projection(self):
         store = registry.AgentRegistry(self.db)

@@ -67,6 +67,7 @@ function createGraphView(container, details, onSelection) {
       const agent = node.agent;
       field('完整身份', agent.key); field('名称', agent.name); field('品牌', agent.brand);
       field('模型', agent.model ?? '未提供'); field('Effort', agent.effort ?? '未提供');
+      field('Session ID', agent.session_id ?? '未提供'); field('Orca Session ID', agent.orca_session_id ?? '未提供');
       field('Orca 项目', agent.project ?? '未提供'); field('分支', agent.branch ?? '未提供');
       field('绑定状态', agent.binding_state ?? '未提供');
       field('角色', agent.role); field('描述', agent.description);

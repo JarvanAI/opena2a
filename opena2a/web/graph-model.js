@@ -36,7 +36,8 @@ function buildGraphModel(snapshot, filters = {}, options = {}) {
   const pins = options.pinnedGroups?.[mode] || {};
   let nodes = filterAgents(agents, filters).filter(agent => !search ||
     [agent.name, agent.brand, agent.role, agent.model, agent.project, agent.branch,
-      agent.workspace, agent.effort, agent.binding_state, agent.worktree_path, agent.description,
+      agent.workspace, agent.effort, agent.session_id, agent.orca_session_id, agent.binding_state,
+      agent.worktree_path, agent.description,
       JSON.stringify(agent.key.slice(0, 2)), `${agent.key[0]} / ${agent.key[1]}`]
       .some(value => String(value ?? '').toLowerCase().includes(search))
   ).map(agent => {

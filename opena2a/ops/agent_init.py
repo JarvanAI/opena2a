@@ -37,7 +37,7 @@ def init_agent(database, scope, name, *, terminal=None, role=None, description=N
     if collected['brand'] is None:
         raise RegistryError('brand_required_use_explicit')
     # Omit unknown values. The store carries them forward only on the same endpoint.
-    for key in ('model', 'effort', 'orca_session_id'):
+    for key in ('model', 'effort', 'session_id', 'orca_session_id'):
         if collected[key] is None:
             del collected[key]
 

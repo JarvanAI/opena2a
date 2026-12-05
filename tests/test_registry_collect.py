@@ -7,7 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from opena2a.registry import RegistryError
-from opena2a.registry.collect import OrcaCollector, _caller_pane_pid, parse_agent_argv, read_pane_metadata
+from opena2a.registry.collect import (
+    OrcaCollector, _caller_pane_pid, parse_agent_argv, parse_agent_session_id, read_pane_metadata, read_pane_session_id,
+)
 
 
 RUNTIME = 'runtime-test'
@@ -343,6 +345,77 @@ class CollectorTest(unittest.TestCase):
         with patch('opena2a.registry.collect.read_pane_metadata', side_effect=race):
             with self.assertRaisesRegex(RegistryError, 'orca_terminal_changed'):
                 self.collector(topology).collect_terminal(row['handle'])
+
+    def test_parse_agent_session_id_covers_all_brands(self):
+        cases = (
+            (('agy', '--dangerously-skip-permissions', '--conversation', '00000000-0000-4000-8000-000000000001'),
+             'antigravity', '00000000-0000-4000-8000-000000000001'),
+            (('agy', '--conversation=00000000-0000-4000-8000-000000000002'),
+             'antigravity', '00000000-0000-4000-8000-000000000002'),
+            (('claude', '--resume', '00000000-0000-4000-8000-000000000003', '--model', 'opus'),
+             'claude', '00000000-0000-4000-8000-000000000003'),
+            (('claude', '--session-id=00000000-0000-4000-8000-000000000004'),
+             'claude', '00000000-0000-4000-8000-000000000004'),
+            (('grok', '--permission-mode', 'bypassPermissions', '--resume', '00000000-0000-4000-8000-000000000005'),
+             'grok', '00000000-0000-4000-8000-000000000005'),
+            (('codex', '-m', 'gpt-6.2-sol', 'resume', '00000000-0000-4000-8000-000000000006'),
+             'codex', '00000000-0000-4000-8000-000000000006'),
+            (('codex', 'exec', 'prompt'), 'codex', None),
+        )
+        for argv, brand, expected in cases:
+            with self.subTest(brand=brand, argv=argv):
+                self.assertEqual(parse_agent_session_id(argv, brand), expected)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux host process evidence')
+    def test_read_pane_session_id_prefers_live_fd_and_claude_session_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc = root / 'proc'
+            proc.mkdir()
+            proc_process(proc, 100, 1, 100, 101, ['shell'])
+
+            # Antigravity: presence/<uuid>.lock overrides stale --conversation in argv.
+            agy = proc_process(proc, 101, 100, 101, 101,
+                               ['agy', '--conversation', '00000000-0000-4000-8000-000000000000'], start=11)
+            (agy / 'fd').mkdir()
+            live_lock = root / 'presence' / '00000000-0000-4000-8000-0000000000aa.lock'
+            live_lock.parent.mkdir()
+            live_lock.write_text('', encoding='utf-8')
+            (agy / 'fd' / '3').symlink_to(live_lock)
+            self.assertEqual(read_pane_session_id(100, 'antigravity', proc=proc),
+                             '00000000-0000-4000-8000-0000000000aa')
+
+            # Claude: reads CLAUDE_CONFIG_DIR/sessions/<pid>.json.
+            claude_dir = root / 'claude-cfg'
+            (claude_dir / 'sessions').mkdir(parents=True)
+            (claude_dir / 'sessions' / '101.json').write_text(
+                json.dumps({'pid': 101, 'sessionId': '00000000-0000-4000-8000-0000000000bb'}), encoding='utf-8')
+            claude = proc_process(proc, 101, 100, 101, 101, ['claude', '--model', 'opus'], start=12)
+            (claude / 'environ').write_bytes(f'CLAUDE_CONFIG_DIR={claude_dir}\0'.encode())
+            self.assertEqual(read_pane_session_id(100, 'claude', proc=proc),
+                             '00000000-0000-4000-8000-0000000000bb')
+
+            # Grok: reads /sessions/<cwd>/<uuid>/events.jsonl fd.
+            grok = proc_process(proc, 101, 100, 101, 101, ['grok', '-m', 'grok-4.7-build-fast'], start=13)
+            for existing in (grok / 'fd').iterdir():
+                existing.unlink()
+            events = root / 'sessions' / 'repo' / '00000000-0000-4000-8000-0000000000cc' / 'events.jsonl'
+            events.parent.mkdir(parents=True)
+            events.write_text('', encoding='utf-8')
+            (grok / 'fd' / '4').symlink_to(events)
+            self.assertEqual(read_pane_session_id(100, 'grok', proc=proc),
+                             '00000000-0000-4000-8000-0000000000cc')
+
+            # Codex: reads /thread-writer-locks/<uuid>.lock fd.
+            codex = proc_process(proc, 101, 100, 101, 101, ['codex', '-m', 'gpt-6.2-sol'], start=14)
+            for existing in (codex / 'fd').iterdir():
+                existing.unlink()
+            codex_lock = root / 'thread-writer-locks' / '00000000-0000-4000-8000-0000000000dd.lock'
+            codex_lock.parent.mkdir()
+            codex_lock.write_text('', encoding='utf-8')
+            (codex / 'fd' / '5').symlink_to(codex_lock)
+            self.assertEqual(read_pane_session_id(100, 'codex', proc=proc),
+                             '00000000-0000-4000-8000-0000000000dd')
 
 
 if __name__ == '__main__':

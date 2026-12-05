@@ -19,10 +19,10 @@ class ConflictError(RegistryError):
         self.agent_name = agent_name
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TABLE = 'agent_registry_records'
 METADATA = ('project', 'workspace', 'worktree_id', 'worktree_path', 'branch', 'tab_title',
-            'orca_session_id', 'execution_host_id', 'model', 'effort')
+            'session_id', 'orca_session_id', 'execution_host_id', 'model', 'effort')
 LIFTED = {'worktreeId': 'worktree_id', 'worktreePath': 'worktree_path', 'executionHostId': 'execution_host_id'}
 TEXT_DIAGNOSTICS = ('runtimeId', 'terminalHandle', 'incarnationId', 'tabId', 'leafId', 'ptyId', 'staleReason')
 BOOL_DIAGNOSTICS = ('connected', 'writable', 'orphaned')
@@ -118,6 +118,7 @@ class AgentObservation:
     worktree_path: str | None = UNSET
     branch: str | None = UNSET
     tab_title: str | None = UNSET
+    session_id: str | None = UNSET
     orca_session_id: str | None = UNSET
     execution_host_id: str | None = UNSET
     model: str | None = UNSET
@@ -146,6 +147,7 @@ class AgentRecord:
     worktree_path: str | None
     branch: str | None
     tab_title: str | None
+    session_id: str | None
     orca_session_id: str | None
     execution_host_id: str | None
     model: str | None
@@ -280,6 +282,7 @@ def encode_json(value):
 
 def decode_row(row):
     values = dict(row)
+    values.setdefault('session_id', None)
     values['aliases'] = read_aliases(json.loads(values.pop('aliases_json')))
     values['binding_diagnostics'] = json.loads(values.pop('binding_diagnostics_json'))
     return AgentRecord(**values)

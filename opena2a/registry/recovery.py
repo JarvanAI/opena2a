@@ -11,7 +11,7 @@ from .schema import (
 from .store import AgentRegistry
 
 
-_REFRESH = ('project', 'workspace', 'branch', 'tab_title', 'orca_session_id', 'model', 'effort')
+_REFRESH = ('project', 'workspace', 'branch', 'tab_title', 'session_id', 'orca_session_id', 'model', 'effort')
 
 
 def _record_key(record):

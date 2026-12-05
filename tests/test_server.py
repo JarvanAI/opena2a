@@ -134,9 +134,9 @@ class ServerTests(unittest.TestCase):
                     agent = payload['agents'][0]
                     self.assertEqual(set(agent), PUBLIC_AGENT_KEYS)
                     self.assertEqual({key: agent[key] for key in PUBLIC_METADATA}, PUBLIC_METADATA)
-                    for private in ('orca_binding', 'tab_title', 'orca_session_id', 'terminalHandle',
+                    for private in ('orca_binding', 'tab_title', 'terminalHandle',
                                     'tabId', 'leafId', 'runtimeId', 'aliases', 'binding_diagnostics',
-                                    'source_task', 'PRIVATE', 'fixture-session'):
+                                    'source_task', 'PRIVATE'):
                         self.assertNotIn(private.encode(), body)
                     if state == 'ok':
                         db.unlink()

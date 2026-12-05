@@ -66,9 +66,15 @@ document.addEventListener('DOMContentLoaded', () => {
     return values.size ? [...values.values()].join('；') : fallback;
   }
 
-  function addField(parent, name, value) {
+  function addField(parent, name, value, { code = false } = {}) {
     const row = node('div', 'detail-field');
-    row.append(node('dt', '', name), node('dd', '', show(value)));
+    const dd = node('dd', '');
+    if (code && value !== null && value !== undefined && value !== '') {
+      dd.append(node('code', 'session-id', String(value)));
+    } else {
+      dd.textContent = show(value);
+    }
+    row.append(node('dt', '', name), dd);
     parent.append(row);
   }
 
@@ -109,6 +115,8 @@ document.addEventListener('DOMContentLoaded', () => {
     addField(identity, '品牌', agent.brand);
     addField(identity, '模型', agent.model);
     addField(identity, 'Effort', agent.effort);
+    addField(identity, 'Session ID', agent.session_id, { code: true });
+    addField(identity, 'Orca Session ID', agent.orca_session_id, { code: true });
     addField(identity, 'Orca 项目', agent.project);
     addField(identity, 'Workspace', agent.workspace);
     addField(identity, '分支', agent.branch);

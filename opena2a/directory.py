@@ -13,7 +13,7 @@ from .platform_compat import is_posix
 
 SOURCE_TIMEOUT = 10
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
-_PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort')
+_PUBLIC_METADATA = ('project', 'workspace', 'branch', 'model', 'effort', 'session_id', 'orca_session_id')
 _PUBLIC_AGENT_FIELDS = ('key', 'name', 'brand', 'role', 'description', 'observed_at',
                         'worktree_path', 'host_status', 'binding_state', *_PUBLIC_METADATA)
 _PRIVATE_BINDING_FIELDS = ('runtimeId', 'terminalHandle', 'incarnationId', 'worktreeId',

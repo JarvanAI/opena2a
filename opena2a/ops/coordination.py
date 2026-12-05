@@ -136,9 +136,10 @@ def registry_binding(reader, row, endpoint, *, previous_host=None):
     return binding
 
 
-def terminal_metadata(row, *, model=None, effort=None):
+def terminal_metadata(row, *, model=None, effort=None, session_id=None):
     return dict(project=row.get('project'), workspace=row.get('workspace'), branch=row.get('branch'),
-                tab_title=row.get('title'), orca_session_id=row.get('orcaSessionId'),
+                tab_title=row.get('title'), session_id=row.get('session_id') or session_id,
+                orca_session_id=row.get('orcaSessionId'),
                 model=row.get('model') or model, effort=row.get('effort') or effort)
 
 
@@ -150,7 +151,7 @@ def _bind_native_registry(directory, identity, current, original, replacement, b
     expected = {key: evidence.get(key) for key in TERMINAL_ID}
     expected.update(original)
     optional = {}
-    for field in ('project', 'workspace', 'branch', 'tab_title', 'orca_session_id', 'model', 'effort'):
+    for field in ('project', 'workspace', 'branch', 'tab_title', 'session_id', 'orca_session_id', 'model', 'effort'):
         value = metadata.get(field)
         if not isinstance(value, str) or not value.strip() or not value.isprintable():
             continue

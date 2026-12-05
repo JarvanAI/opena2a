@@ -124,9 +124,12 @@ test('list and selected graph node render metadata as text and handle missing va
   Object.assign(snapshot.agents[0], {
     model: 'test-model', effort: 'high', project: '<img src=x>', workspace: 'Fixture workspace',
     branch: 'feature/branch', binding_state: 'live',
+    session_id: '00000000-0000-4000-8000-0000000000a1',
+    orca_session_id: '00000000-0000-4000-9000-0000000000b1',
   });
   Object.assign(snapshot.agents[3], {
     model: null, effort: null, project: 'Collected project', branch: null, binding_state: null,
+    session_id: null, orca_session_id: null,
   });
   const remote = snapshot.agents.find(agent => agent.host_status === 'remote');
   Object.assign(remote, {project: 'Remote fixture', brand: 'remote-brand', role: 'remote-role', binding_state: 'unknown'});
@@ -161,18 +164,24 @@ test('list and selected graph node render metadata as text and handle missing va
   assert.match(summary(id(0)).textContent, /绑定状态.*live/);
   assert.match(summary(id(3)).textContent, /Collected project/);
   assert.equal(summary(id(3)).children[1].children[1].textContent, snapshot.agents[3].brand);
+  assert.match(list.textContent, /Session ID00000000-0000-4000-8000-0000000000a1/);
+  assert.match(list.textContent, /Orca Session ID00000000-0000-4000-9000-0000000000b1/);
   assert.match(list.textContent, /Orca 项目<img src=x>WorkspaceFixture workspace/);
   assert.doesNotMatch(list.textContent, /AO 来源任务/);
 
   const details = new Element('aside');
   const graph = browser.createGraphView(new Element('div'), details, () => {});
   graph.update(build(snapshot, {}, {focusedAgentId: id(0)}));
-  for (const text of ['模型：test-model', 'Effort：high', 'Orca 项目：<img src=x>',
-                      '分支：feature/branch', '绑定状态：live']) {
+  for (const text of ['模型：test-model', 'Effort：high',
+                      'Session ID：00000000-0000-4000-8000-0000000000a1',
+                      'Orca Session ID：00000000-0000-4000-9000-0000000000b1',
+                      'Orca 项目：<img src=x>', '分支：feature/branch', '绑定状态：live']) {
     assert.ok(details.textContent.includes(text), text);
   }
   graph.update(build(snapshot, {}, {focusedAgentId: id(3)}));
   assert.match(details.textContent, /模型：未提供/);
+  assert.match(details.textContent, /Session ID：未提供/);
+  assert.match(details.textContent, /Orca Session ID：未提供/);
   assert.match(details.textContent, /Orca 项目：Collected project/);
 
   const selections = {
@@ -197,6 +206,10 @@ test('list and selected graph node render metadata as text and handle missing va
     }[key]), key);
     select.change(value);
   }
+  elements.get('agent-search').change('0000000000a1', 'input');
+  assert.deepEqual(list.children.map(row => row.dataset.agentKey), [id(0)]);
+  elements.get('agent-search').change('0000000000b1', 'input');
+  assert.deepEqual(list.children.map(row => row.dataset.agentKey), [id(0)]);
   elements.get('agent-search').change('WORKSPACE', 'input');
   assert.deepEqual(list.children.map(row => row.dataset.agentKey), [id(0)]);
   elements.get('reset-filters').listeners.click();

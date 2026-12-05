@@ -42,6 +42,17 @@ _PROC = Path('/proc')
 _ENV_LIMIT = 64 * 1024
 _PANE_MARKERS = (b'ORCA_TERMINAL_HANDLE', b'ORCA_PANE_KEY', b'ORCA_AGENT_PANE')
 _MODEL_HEADER = re.compile(r'^\[([^\[\]()\r\n]+) \(([A-Za-z]+)\)\]')
+_SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}')
+_UUID = r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+_AGY_FD_PRESENCE = re.compile(rf'/presence/{_UUID}\.lock$', re.IGNORECASE)
+_AGY_FD_CONV = re.compile(rf'/conversations/{_UUID}\.db$', re.IGNORECASE)
+_GROK_FD_SESSION = re.compile(rf'/sessions/[^/]+/{_UUID}/events\.jsonl$', re.IGNORECASE)
+_CODEX_FD_LOCK = re.compile(rf'/thread-writer-locks/{_UUID}\.lock$', re.IGNORECASE)
+_CODEX_FD_ROLLOUT = re.compile(rf'/rollout-[^/]*-{_UUID}\.jsonl$', re.IGNORECASE)
+
+
+def _valid_session_id(value):
+    return value if isinstance(value, str) and _SESSION_ID.fullmatch(value) else None
 
 
 def _text(value):
@@ -242,6 +253,144 @@ def _foreground_agent(root_pid, brand, *, proc, expected_start):
     return None
 
 
+def parse_agent_session_id(argv, brand=None):
+    """Extract a CLI session/conversation ID from a verified agent argv, if explicitly passed."""
+    if not argv:
+        return None
+    command = Path(argv[0]).name
+    start = 1
+    if command in ('node', 'nodejs') and len(argv) > 1 and Path(argv[1]).name in ('codex', 'codex.js'):
+        command, start = 'codex', 2
+    detected = _PROVIDERS.get(command)
+    brand = brand or detected
+    if brand is None or (detected is not None and detected != brand):
+        return None
+    flags = {
+        'antigravity': ('--conversation',),
+        'claude': ('--resume', '--session-id'),
+        'grok': ('--resume',),
+    }.get(brand, ())
+    tokens = list(argv[start:])
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == '--':
+            break
+        if token.startswith('-'):
+            flag, equals, value = token.partition('=')
+            flag = _SHORT_FLAGS.get(flag, flag)
+            if flag in flags:
+                if not equals:
+                    if index + 1 >= len(tokens):
+                        return None
+                    value = tokens[index + 1]
+                return _valid_session_id(value)
+            if not equals and flag in _VALUE_FLAGS:
+                index += 2
+                continue
+            index += 1
+            continue
+        if brand == 'codex' and token == 'resume' and index + 1 < len(tokens):
+            candidate = tokens[index + 1]
+            if not candidate.startswith('-'):
+                return _valid_session_id(candidate)
+        break
+    return None
+
+
+def _fd_targets(path):
+    targets = []
+    try:
+        for entry in (path / 'fd').iterdir():
+            try:
+                targets.append(os.readlink(entry))
+            except OSError:
+                continue
+    except OSError:
+        return ()
+    return targets
+
+
+def _proc_env_value(path, *names):
+    try:
+        with (path / 'environ').open('rb') as handle:
+            data = handle.read(_ENV_LIMIT + 1)
+    except OSError:
+        return {}
+    if len(data) > _ENV_LIMIT or not data.endswith(b'\0'):
+        return {}
+    values = {}
+    for entry in data[:-1].split(b'\0'):
+        key, sep, raw = entry.partition(b'=')
+        if not sep:
+            continue
+        decoded = key.decode('ascii', 'ignore')
+        if decoded in names and decoded not in values:
+            values[decoded] = os.fsdecode(raw)
+    return values
+
+
+def _claude_session_id(path, pid):
+    env = _proc_env_value(path, 'CLAUDE_CONFIG_DIR', 'HOME')
+    if env.get('CLAUDE_CONFIG_DIR') and Path(env['CLAUDE_CONFIG_DIR']).is_absolute():
+        config = Path(env['CLAUDE_CONFIG_DIR'])
+    elif env.get('HOME') and Path(env['HOME']).is_absolute():
+        config = Path(env['HOME']) / '.claude'
+    else:
+        config = default_home() / '.claude'
+    session_file = config / 'sessions' / f'{pid}.json'
+    try:
+        if session_file.parent.is_symlink() or session_file.is_symlink() or not session_file.is_file():
+            return None
+        with session_file.open(encoding='utf-8') as handle:
+            payload = json.loads(handle.read(65536))
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict) or payload.get('pid') not in (None, pid):
+        return None
+    return _valid_session_id(payload.get('sessionId'))
+
+
+def read_pane_session_id(root_pid, brand, *, proc=_PROC, expected_start=None):
+    """Read the provider CLI session/conversation ID from a verified local foreground agent."""
+    agent = _foreground_agent(root_pid, brand, proc=proc, expected_start=expected_start)
+    if agent is None:
+        return None
+    process, identity = agent
+    detected_brand = identity[0]
+    path = proc / str(process.pid)
+    session_id = None
+    try:
+        if detected_brand == 'claude':
+            session_id = _claude_session_id(path, process.pid)
+        elif detected_brand == 'antigravity':
+            targets = _fd_targets(path)
+            for pattern in (_AGY_FD_PRESENCE, _AGY_FD_CONV):
+                found = sorted({match[1] for target in targets if (match := pattern.search(target))})
+                if len(found) == 1:
+                    session_id = _valid_session_id(found[0])
+                    break
+        elif detected_brand == 'grok':
+            targets = _fd_targets(path)
+            found = sorted({match[1] for target in targets if (match := _GROK_FD_SESSION.search(target))})
+            if len(found) == 1:
+                session_id = _valid_session_id(found[0])
+        elif detected_brand == 'codex':
+            targets = _fd_targets(path)
+            for pattern in (_CODEX_FD_LOCK, _CODEX_FD_ROLLOUT):
+                found = sorted({match[1] for target in targets if (match := pattern.search(target))})
+                if len(found) == 1:
+                    session_id = _valid_session_id(found[0])
+                    break
+        if session_id is None:
+            session_id = parse_agent_session_id(_read_argv(path), detected_brand)
+        if _owned_process(path) != process:
+            return None
+    except (OSError, ValueError, IndexError):
+        return None
+    return session_id
+
+
 def read_pane_metadata(root_pid, brand, *, proc=_PROC, expected_start=None):
     agent = _foreground_agent(root_pid, brand, proc=proc, expected_start=expected_start)
     return agent[1] if agent else _EMPTY_PROCESS
@@ -437,7 +586,7 @@ class OrcaCollector:
         brand_source = 'orca' if brand else 'none'
         title = _tab_titles(layouts).get(diag['tabId'])
         session = _text(agent.get('orcaSessionId'))
-        model = effort = None
+        model = effort = session_id = None
         local = self.environment == 'local' and meta['execution_host_id'] == 'local'
         if local and sys.platform.startswith('linux'):
             pid = shown.get('ptyPid')
@@ -450,6 +599,8 @@ class OrcaCollector:
             if pid:
                 process_brand, model, effort = read_pane_metadata(
                     pid, brand, proc=_PROC, expected_start=leader.start if leader else None)
+                session_id = read_pane_session_id(
+                    pid, process_brand or brand, proc=_PROC, expected_start=leader.start if leader else None)
                 after = self._show('terminal', terminal_handle)
                 self._check_terminal(diag, meta, after)
                 if shown.get('ptyPid') != after.get('ptyPid'):
@@ -458,6 +609,7 @@ class OrcaCollector:
                     brand, brand_source = process_brand, 'cmdline'
         model_source = 'cmdline' if model is not None else 'none'
         effort_source = 'cmdline' if effort is not None else 'none'
+        session_id_source = 'process' if session_id is not None else 'none'
         if brand == 'antigravity' and model is None:
             model, title_effort = _title_metadata(agent.get('title'), shown.get('title'))
             if model is not None:
@@ -481,11 +633,12 @@ class OrcaCollector:
             workspace=_text(agent.get('workspace')) or _text(workspace.get('displayName')),
             branch=_text(shown.get('branch')) or _text(workspace.get('branch')),
             tab_title=title if title is not None else _text(shown.get('title')),
+            session_id=session_id,
             orca_session_id=session,
         )
         if include_sources:
             diag['staleReason'] = None
             sources = {key: 'orca' if value is not None else 'none' for key, value in data.items()}
-            sources.update(brand=brand_source, model=model_source, effort=effort_source)
+            sources.update(brand=brand_source, model=model_source, effort=effort_source, session_id=session_id_source)
             data.update(communication_ready=bool(agents), collected_sources=sources)
         return data

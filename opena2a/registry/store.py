@@ -29,6 +29,7 @@ _INSERT = f'INSERT INTO {TABLE} ({", ".join(COLUMNS)}) VALUES ({", ".join("?" fo
 _MERGE = _INSERT + ' ON CONFLICT (authority_id, profile_id, agent_name) DO NOTHING'
 _REMOVED = ('task_ref', 'task_title', 'context_refs_json', 'knowledge_refs_json')
 _V1_COLUMNS = (set(COLUMNS) - set(METADATA)) | set(_REMOVED)
+_V2_COLUMNS = tuple(column for column in COLUMNS if column != 'session_id')
 
 
 @dataclass(frozen=True)
@@ -80,10 +81,14 @@ def _connect(path, *, read_only):
         raise RegistryError('registry_database_error') from None
 
 
-def _verify_schema(conn, version, columns):
+def _verify_schema(conn, version, columns, *, allow_v2=False):
     actual = {row['name'] for row in conn.execute(f'PRAGMA table_info({TABLE})')}
-    if conn.execute('PRAGMA user_version').fetchone()[0] != version or actual != set(columns):
-        raise RegistryError('registry_schema_invalid')
+    found = conn.execute('PRAGMA user_version').fetchone()[0]
+    if found == version and actual == set(columns):
+        return found
+    if allow_v2 and found == 2 and actual == set(_V2_COLUMNS):
+        return 2
+    raise RegistryError('registry_schema_invalid')
 
 
 def _record(row):
@@ -141,7 +146,7 @@ class AgentRegistry:
         self.read_only = read_only
         if read_only:
             with self._connection() as conn:
-                _verify_schema(conn, SCHEMA_VERSION, COLUMNS)
+                _verify_schema(conn, SCHEMA_VERSION, COLUMNS, allow_v2=True)
             return
 
         _private_parent(self.database.parent)
@@ -155,11 +160,19 @@ class AgentRegistry:
         with self._connection() as conn:
             if conn.execute('PRAGMA journal_mode').fetchone()[0] != 'delete':
                 raise RegistryError('registry_journal_mode_invalid')
-            if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
+            user_version = conn.execute('PRAGMA user_version').fetchone()[0]
+            if user_version == 0:
                 with conn:
                     conn.execute('BEGIN IMMEDIATE')
                     if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
                         conn.execute(SCHEMA)
+                        conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+            elif user_version == 2:
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    if conn.execute('PRAGMA user_version').fetchone()[0] == 2:
+                        _verify_schema(conn, 2, _V2_COLUMNS)
+                        conn.execute(f'ALTER TABLE {TABLE} ADD COLUMN session_id TEXT')
                         conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
             _verify_schema(conn, SCHEMA_VERSION, COLUMNS)
 
@@ -355,7 +368,7 @@ class AgentRegistry:
         aliases = {}
         invalid = 0
         with self._connection() as conn:
-            _verify_schema(conn, SCHEMA_VERSION, COLUMNS)
+            version = _verify_schema(conn, SCHEMA_VERSION, COLUMNS, allow_v2=self.read_only)
             integrity = [row[0] for row in conn.execute('PRAGMA integrity_check')]
             rows = conn.execute(f'SELECT * FROM {TABLE} WHERE {_SCOPE}', scope.key()).fetchall()
         for row in rows:
@@ -368,7 +381,7 @@ class AgentRegistry:
             for alias in record.aliases:
                 aliases.setdefault(alias.alias, set()).add(record.agent_name)
         return {
-            'healthy': integrity == ['ok'] and invalid == 0, 'schemaVersion': SCHEMA_VERSION,
+            'healthy': integrity == ['ok'] and invalid == 0, 'schemaVersion': version,
             'integrity': integrity, 'invalidRecordCount': invalid, 'agentCount': len(rows),
             'ambiguousAliasCount': sum(len(names) > 1 for names in aliases.values()),
         }

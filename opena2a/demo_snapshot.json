@@ -41,6 +41,8 @@
       "model": "gpt-6.2-sol",
       "effort": "high",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000001",
+      "orca_session_id": "00000000-0000-4000-9000-000000000001",
       "memberships": [
         {
           "project": {
@@ -88,6 +90,8 @@
       "model": "sonnet",
       "effort": "medium",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000002",
+      "orca_session_id": "00000000-0000-4000-9000-000000000002",
       "memberships": [
         {
           "project": {
@@ -135,6 +139,8 @@
       "model": "gemini-3-pro",
       "effort": "low",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000003",
+      "orca_session_id": "00000000-0000-4000-9000-000000000003",
       "memberships": [
         {
           "project": {
@@ -182,6 +188,8 @@
       "model": "composer-2",
       "effort": "high",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000004",
+      "orca_session_id": "00000000-0000-4000-9000-000000000004",
       "memberships": [
         {
           "project": {
@@ -229,6 +237,8 @@
       "model": "gpt-6.2-sol",
       "effort": "medium",
       "binding_state": "stale",
+      "session_id": "00000000-0000-4000-8000-000000000005",
+      "orca_session_id": "00000000-0000-4000-9000-000000000005",
       "memberships": [
         {
           "project": {
@@ -276,6 +286,8 @@
       "model": "sonnet",
       "effort": "low",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000006",
+      "orca_session_id": "00000000-0000-4000-9000-000000000006",
       "memberships": [
         {
           "project": {
@@ -323,6 +335,8 @@
       "model": "gemini-3-pro",
       "effort": "high",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000007",
+      "orca_session_id": "00000000-0000-4000-9000-000000000007",
       "memberships": [
         {
           "project": {
@@ -370,6 +384,8 @@
       "model": "composer-2",
       "effort": "medium",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000008",
+      "orca_session_id": "00000000-0000-4000-9000-000000000008",
       "memberships": [
         {
           "project": {
@@ -417,6 +433,8 @@
       "model": "gpt-6.2-sol",
       "effort": "low",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000009",
+      "orca_session_id": "00000000-0000-4000-9000-000000000009",
       "memberships": [
         {
           "project": {
@@ -464,6 +482,8 @@
       "model": "sonnet",
       "effort": "high",
       "binding_state": "stale",
+      "session_id": "00000000-0000-4000-8000-000000000010",
+      "orca_session_id": "00000000-0000-4000-9000-000000000010",
       "memberships": [
         {
           "project": {
@@ -511,6 +531,8 @@
       "model": "gemini-3-pro",
       "effort": "medium",
       "binding_state": "live",
+      "session_id": "00000000-0000-4000-8000-000000000011",
+      "orca_session_id": "00000000-0000-4000-9000-000000000011",
       "memberships": [
         {
           "project": {
@@ -558,6 +580,8 @@
       "model": "composer-2",
       "effort": "low",
       "binding_state": "unavailable",
+      "session_id": "00000000-0000-4000-8000-000000000012",
+      "orca_session_id": "00000000-0000-4000-9000-000000000012",
       "memberships": [
         {
           "project": {

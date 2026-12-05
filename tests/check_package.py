@@ -276,7 +276,8 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
     if not isinstance(packaged_snapshot, dict) or packaged_snapshot.get('demo') is not True:
         raise CheckFailure('Packaged demo snapshot does not set demo true.')
     public_fields = {'key', 'name', 'brand', 'role', 'description', 'observed_at', 'worktree_path',
-                     'host_status', 'memberships', 'project', 'workspace', 'branch', 'model', 'effort', 'binding_state'}
+                     'host_status', 'memberships', 'project', 'workspace', 'branch', 'model', 'effort',
+                     'session_id', 'orca_session_id', 'binding_state'}
     agents = packaged_snapshot.get('agents')
     if not agents or any(set(agent) != public_fields for agent in agents):
         raise CheckFailure('Packaged demo agents do not match the public directory fields.')

@@ -14,7 +14,8 @@ from opena2a.registry import AgentObservation, AgentRegistry, AliasObservation, 
 
 CLI = Path(__file__).resolve().parent / 'fixtures' / 'fake_ao.py'
 PUBLIC_METADATA = dict(project='Fixture Project', workspace='Fixture Workspace', branch='feature/sample',
-                       model='gpt-6.2-sol', effort='high', binding_state='live')
+                       model='gpt-6.2-sol', effort='high', session_id='fixture-cli-session',
+                       orca_session_id='fixture-session', binding_state='live')
 PUBLIC_AGENT_KEYS = {'key', 'name', 'brand', 'role', 'description', 'observed_at', 'worktree_path',
                      'host_status', 'memberships', *PUBLIC_METADATA}
 PRIVATE_BINDING = dict(runtimeId='fixture-runtime', terminalHandle='fixture-terminal',
@@ -37,7 +38,7 @@ def seed_native(db):
     AgentRegistry(db).observe(AgentObservation(
         'auth', 'profile', 'a', 'codex', datetime.now(UTC), worktree_id=PRIVATE_BINDING['worktreeId'],
         worktree_path=r'C:\work\a', execution_host_id='here', tab_title='PRIVATE TITLE',
-        orca_session_id=PRIVATE_BINDING['orcaSessionId'], aliases=(AliasObservation('PRIVATE', 'fixture'),),
+        aliases=(AliasObservation('PRIVATE', 'fixture'),),
         binding_diagnostics=dict(diagnostics, bindingState='live'), **metadata))
 
 
