@@ -364,6 +364,40 @@ class ClaudeBranchReaderTests(unittest.TestCase):
         self.assertEqual(selection['counts'], {'compaction_summary': 1, 'user_text_origin_unknown': 1,
                                                'assistant_public': 1})
 
+    def test_tail_dialogue_after_last_prompt_advances_to_newest_descendant(self):
+        self.write(
+            turn('u1', None, 'First request'),
+            turn('dead', 'u1', 'Discarded reply', role='assistant'),
+            turn('a1', 'u1', 'First reply', role='assistant'),
+            turn('u2', 'a1', 'Follow-up request'),
+            {'type': 'attachment', 'uuid': 'att1', 'parentUuid': 'u2'},
+            {'type': 'last-prompt', 'leafUuid': 'att1'},
+            turn('a2-first', 'att1', 'Earlier retry', role='assistant'),
+            turn('a2-final', 'att1', 'Final conclusion', role='assistant'),
+            turn('u3-interrupt', 'a2-final', '[Request interrupted by user]'),
+            {'type': 'system', 'uuid': 'tail-sys', 'parentUuid': 'u3-interrupt'},
+            turn('side', 'u3-interrupt', 'Sidechain note', isSidechain=True),
+        )
+        selection = self.inspect()
+        self.assertEqual(selection['reader_version'], 6)
+        self.assertEqual(selection['leaf_uuid'], 'u3-interrupt')
+        text = self.page(selection)['text']
+        self.assertIn('Final conclusion', text)
+        self.assertIn('[Request interrupted by user]', text)
+        self.assertNotIn('Discarded reply', text)
+        self.assertNotIn('Earlier retry', text)
+        self.assertNotIn('Sidechain note', text)
+
+    def test_rewound_last_prompt_does_not_resurrect_earlier_descendants(self):
+        self.write(
+            turn('u1', None, 'Initial request'),
+            turn('a1-rewound', 'u1', 'Rewound reply', role='assistant'),
+            {'type': 'last-prompt', 'leafUuid': 'u1'},
+        )
+        selection = self.inspect()
+        self.assertEqual(selection['leaf_uuid'], 'u1')
+        self.assertNotIn('Rewound reply', self.page(selection)['text'])
+
 
 class SessionReaderCliTests(unittest.TestCase):
     def setUp(self):

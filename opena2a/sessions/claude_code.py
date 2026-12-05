@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from opena2a.sessions.base import BaseSessionAdapter
-from opena2a.sessions.claude_branch_reader import preserved_uuids
+from opena2a.sessions.claude_branch_reader import preserved_uuids, resolve_hint_leaf
 from opena2a.sessions.relocation import claude_relocation
 from opena2a.sessions.models import (
     ToolCallRecord,
@@ -121,31 +121,35 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
         if file_path.name == "history.jsonl":
             return self._parse_history_jsonl(records, session_id)
 
-        # Detect active leafUuid if present
-        leaf_uuid: Optional[str] = None
-        for r in reversed(records):
-            if r.get("type") == "last-prompt" and r.get("leafUuid"):
-                leaf_uuid = r["leafUuid"]
-                break
-
-        # Index nodes by uuid for branch pruning if leaf_uuid exists
-        nodes_by_uuid: Dict[str, Dict[str, Any]] = {}
-        for r in records:
+        # Index nodes and parent links across compactions, then resolve the active leaf.
+        rows = list(enumerate(records, 1))
+        nodes: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+        parents: Dict[str, Optional[str]] = {}
+        for line, r in rows:
             uid = r.get("uuid")
-            if uid:
-                nodes_by_uuid[uid] = r
+            if isinstance(uid, str) and uid:
+                nodes[uid] = (line, r)
+                parent = r.get("parentUuid")
+                parents[uid] = parent if isinstance(parent, str) else None
+        for uid, (_, r) in nodes.items():
+            if parents[uid] is None and _is_compact_boundary(r):
+                # Native resume stops here; continue also reads the earlier segment.
+                logical = r.get("logicalParentUuid")
+                if isinstance(logical, str) and logical in nodes:
+                    parents[uid] = logical
+        conversations = {
+            uid for uid, (_, r) in nodes.items()
+            if r.get("type") in ("user", "assistant") and not r.get("isSidechain")
+        }
+        leaf_uuid = resolve_hint_leaf(rows, nodes, parents, conversations)
 
         active_uuids: Optional[Set[str]] = None
-        if leaf_uuid and leaf_uuid in nodes_by_uuid:
+        if leaf_uuid and leaf_uuid in nodes:
             active_uuids = set()
             curr: Optional[str] = leaf_uuid
-            while curr and curr in nodes_by_uuid and curr not in active_uuids:
+            while curr and curr in nodes and curr not in active_uuids:
                 active_uuids.add(curr)
-                node = nodes_by_uuid[curr]
-                curr = node.get("parentUuid")
-                if curr is None and _is_compact_boundary(node):
-                    # Native resume stops here; continue also reads the earlier segment.
-                    curr = node.get("logicalParentUuid")
+                curr = parents[curr]
 
         def on_branch(rec: Dict[str, Any]) -> bool:
             uid = rec.get("uuid")

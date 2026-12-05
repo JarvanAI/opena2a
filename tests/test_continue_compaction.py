@@ -102,6 +102,29 @@ class ContinueCompactionTest(unittest.TestCase):
         self.assertEqual(full.count("[compaction summary]"), 1)
         self.assertNotIn("OLD-SUMMARY", full)
 
+    def test_claude_includes_tail_dialogue_after_last_prompt(self) -> None:
+        def msg(uuid, parent, role, text, **extra):
+            return {"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": "s-tail",
+                    "message": {"role": role, "content": text}, **extra}
+
+        path = _write_jsonl(self.root / "claude" / "s-tail.jsonl", [
+            msg("u1", None, "user", "FIRST-REQUEST"),
+            msg("dead", "u1", "assistant", "ABANDONED-BRANCH"),
+            msg("a1", "u1", "assistant", "FIRST-REPLY"),
+            msg("u2", "a1", "user", "SECOND-REQUEST"),
+            {"type": "attachment", "uuid": "att1", "parentUuid": "u2", "sessionId": "s-tail"},
+            {"type": "last-prompt", "leafUuid": "att1"},
+            msg("a2-retry", "att1", "assistant", "EARLIER-DESCENDANT"),
+            msg("a2-final", "att1", "assistant", "TAIL-CONCLUSION"),
+            msg("u3", "a2-final", "user", "[Request interrupted by user]"),
+            msg("side", "u3", "assistant", "SIDECHAIN-NOISE", isSidechain=True),
+        ])
+        text = self.continue_text("--from", "claude-code", "--file", str(path))
+        self.assert_order(text, "FIRST-REQUEST", "FIRST-REPLY", "SECOND-REQUEST",
+                          "TAIL-CONCLUSION", "[Request interrupted by user]")
+        for absent in ("ABANDONED-BRANCH", "EARLIER-DESCENDANT", "SIDECHAIN-NOISE"):
+            self.assertNotIn(absent, text)
+
     def test_distill_does_not_mine_the_compaction_summary(self) -> None:
         def msg(uuid, parent, role, text, **extra):
             return {"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": "s2",

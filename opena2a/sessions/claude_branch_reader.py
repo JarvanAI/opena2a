@@ -10,7 +10,7 @@ import re
 import stat
 
 
-_READER_VERSION = 5
+_READER_VERSION = 6
 _MAX_SOURCE_BYTES = 128 * 1024 * 1024
 _MAX_PAGE_CHARS = 12000
 _REPORT_THRESHOLD = 1200
@@ -101,6 +101,43 @@ def _trace_branch(nodes, parents, leaf):
     return chain, limitations
 
 
+def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
+    """Resolve the active leaf from the latest usable last-prompt hint.
+
+    When conversation lines follow the hint, advance through non-sidechain
+    descendants to the newest written conversation node so in-flight or
+    interrupted tail dialogue is included.
+    """
+    if not conversations:
+        return None
+    newest = max(nodes[uid][0] for uid in conversations)
+    hint = hint_line = None
+    for line, row in reversed(rows):
+        if row.get('type') == 'last-prompt':
+            candidate = _uuid_field(row, 'leafUuid', line) if strict else row.get('leafUuid')
+            if isinstance(candidate, str) and candidate in nodes:
+                hint, hint_line = candidate, line
+                break
+    if hint is None:
+        return None
+    cutoff = max(hint_line, nodes[hint][0])
+    if cutoff >= newest:
+        return hint
+    children = {}
+    for uid, (_, row) in nodes.items():
+        if not row.get('isSidechain'):
+            children.setdefault(parents[uid], []).append(uid)
+    descendants, stack = set(), [hint]
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child not in descendants:
+                descendants.add(child)
+                stack.append(child)
+    after_hint = [uid for uid in descendants if uid in conversations and nodes[uid][0] > cutoff]
+    return max(after_hint, key=lambda uid: nodes[uid][0]) if after_hint else hint
+
+
 def _select_branch(rows, requested):
     nodes, parents = {}, {}
     for line, row in rows:
@@ -120,17 +157,9 @@ def _select_branch(rows, requested):
                      if row.get('type') in ('user', 'assistant') and not row.get('isSidechain')}
     if not conversations:
         raise ClaudeBranchReadError('unsupported_format', supported='Claude Code JSONL with uuid/parentUuid')
-    newest = max(nodes[uid][0] for uid in conversations)
     leaf = requested
     if leaf is None:
-        for line, row in reversed(rows):
-            if line < newest:
-                break
-            if row.get('type') == 'last-prompt':
-                hint = _uuid_field(row, 'leafUuid', line)
-                if hint in nodes:
-                    leaf = hint
-                    break
+        leaf = resolve_hint_leaf(rows, nodes, parents, conversations, strict=True)
     if leaf is None:
         non_sidechain_parents = {parents[uid] for uid, (_, row) in nodes.items() if not row.get('isSidechain')}
         tips = set()
