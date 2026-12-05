@@ -144,7 +144,7 @@ confirm_with_human = true
 
 [rules.R-daily-medium]
 basis = "Reference policy"
-premise = "Standard suborc pool (difficulty=standard): design prefers Neon high with Codex Astra high and Ultra Antigravity Opus 5.5 high; review prefers Codex Astra high first; investigation uses Neon medium and Codex Sol."
+premise = "Standard suborc pool (difficulty=standard): design prefers Neon high with Codex Astra high and Ultra Antigravity Opus 5.5 high; closed-book review defaults to a single strong reviewer (Codex Astra high first) or clean cross-family review via --exclude-vendor rather than a default 3-family triad (ADR 0011); investigation uses Neon medium and Codex Sol."
 confirm_with_human = true
 
 [rules.R-a2aops-route]

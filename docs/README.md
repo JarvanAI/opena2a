@@ -21,6 +21,7 @@
 - [RFC 0001：OpenA2A 远端通信与邮箱协议储备](decisions/0001-opena2a.md)
 - [0004：Agent OS 产品范围决策](decisions/0004-agent-os-product-scope.md)
 - [0010：Agent OS 运行时架构设计](decisions/0010-agent-os-runtime-design.md)
+- [0011：基于实证的路由、评审与多 Agent 协作准则](decisions/0011-empirical-routing-and-collaboration-rules.md)
 
 ## 使用与运维指南（`guides/`）
 
