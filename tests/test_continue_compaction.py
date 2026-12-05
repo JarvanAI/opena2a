@@ -662,6 +662,22 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("truncated_input", json.loads(apins)["limitations"])
 
+        # Positional fallback in penetrator must not overwrite a step with a different step_index.
+        ag_mis = self.root / "brain" / "ag-mismatch" / ".system_generated" / "logs"
+        _write_jsonl(ag_mis / "transcript.jsonl", [
+            {"step_index": 7, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "STEP7-PREVIEW",
+             "truncated_fields": ["content"]},
+        ])
+        _write_jsonl(ag_mis / "transcript_full.jsonl", [
+            {"step_index": 8, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "STEP8-WRONG"},
+        ])
+        code, amout, _ = self.run_continue("--from", "antigravity", "--file", str(ag_mis / "transcript.jsonl"))
+        self.assertEqual(code, 0)
+        self.assertIn("STEP7-PREVIEW", amout)
+        self.assertNotIn("STEP8-WRONG", amout)
+        code, amins, _ = self.run_continue("--from", "antigravity", "--file", str(ag_mis / "transcript.jsonl"), "--inspect")
+        self.assertIn("truncated_input", json.loads(amins)["limitations"])
+
 
 if __name__ == "__main__":
     unittest.main()

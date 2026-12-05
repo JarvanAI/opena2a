@@ -95,6 +95,9 @@ class LogPenetrator:
             full_record = json.loads(self._full_lines_cache[target_line_no])
         except Exception:
             return record
+        if (step_index is not None and full_record.get("step_index") is not None
+                and int(full_record["step_index"]) != int(step_index)):
+            return record
 
         # Merge restored fields and keep any unresolved field names.
         enriched = dict(record)
