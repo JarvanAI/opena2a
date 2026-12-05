@@ -183,9 +183,10 @@ command:
   `limitations`, `deferred_reports`, `sha256`, and `selection_id`. Then read
   pinned pages with `--sha256 <sha> --selection-id <id> --cursor <offset> --chars 12000 --json`
   following `next_cursor` until `done`, or start from the end with `--tail --json`
-  and walk backward via `prev_cursor`.
+  and walk backward via `--cursor <prev_cursor> --chars <prev_chars>`.
 - In `--view layered`, long agent reports (>1200 chars) render as previews;
-  expand one with `--view full --sha256 <full_sha256> --cursor <full_start> --chars <len>`.
+  expand one with `--view full --sha256 <sha256> --cursor <full_start> --chars <min(len, 12000)>`
+  (paging with `next_cursor` through `full_end`, preserving `--full`/`--after`).
 - For Claude Code transcripts, `opena2a session inspect` and `opena2a session read`
   remain compatibility aliases.
 

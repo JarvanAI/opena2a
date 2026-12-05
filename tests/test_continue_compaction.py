@@ -297,8 +297,10 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
     def _make_antigravity(self) -> Path:
         path = self.root / "brain" / "ag-1" / ".system_generated" / "logs" / "transcript.jsonl"
         return _write_jsonl(path, [
-            {"role": "user", "text": "AGY-REQUEST check unicode 测🙂", "timestamp": "2026-12-06T00:00:00Z"},
-            {"role": "assistant", "text": "AGY-REPLY looks good", "timestamp": "2026-12-06T00:01:00Z"},
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "AGY-REQUEST check unicode 测🙂",
+             "created_at": "2026-12-06T00:00:00Z"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "AGY-REPLY looks good",
+             "created_at": "2026-12-06T00:01:00Z"},
         ])
 
     def _make_cursor(self) -> Path:
@@ -361,16 +363,18 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
 
     def test_cross_brand_inspect_forward_paging_and_tail_backward_paging(self) -> None:
         sources = [
-            ("claude-code", ["--file", str(self._make_claude())]),
-            ("codex", ["--file", str(self._make_codex())]),
-            ("grok", ["--dir", str(self._make_grok())]),
-            ("antigravity", ["--file", str(self._make_antigravity())]),
-            ("cursor", ["--file", str(self._make_cursor())]),
+            ("claude-code", ["--file", str(self._make_claude())], ("CLAUDE-ASK", "CLAUDE-REPLY")),
+            ("codex", ["--file", str(self._make_codex())], ("CODEX-REQUEST", "CODEX-REPLY")),
+            ("grok", ["--dir", str(self._make_grok())], ("GROK-ASK", "GROK-ANSWER")),
+            ("antigravity", ["--file", str(self._make_antigravity())], ("AGY-REQUEST", "AGY-REPLY")),
+            ("cursor", ["--file", str(self._make_cursor())], ("CURSOR-REQUEST", "CURSOR-REPLY")),
         ]
-        for provider, src_args in sources:
+        for provider, src_args, expected_parts in sources:
             with self.subTest(provider=provider):
                 code, plain, err = self.run_continue("--from", provider, *src_args)
                 self.assertEqual(code, 0, err)
+                for part in expected_parts:
+                    self.assertIn(part, plain)
 
                 code, out, err = self.run_continue("--from", provider, *src_args, "--inspect")
                 self.assertEqual(code, 0, err)
@@ -394,23 +398,29 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
                     cursor = page["next_cursor"]
                 self.assertEqual("".join(assembled), plain)
 
-                # Tail + backward paging reaches start cleanly.
+                # Full backward paging via --tail + prev_cursor/prev_chars reconstructs plain with ZERO overlap.
+                rev_chunks = []
                 code, tout, terr = self.run_continue(
                     "--from", provider, *src_args,
-                    "--sha256", info["sha256"], "--tail", "--chars", "30", "--json",
+                    "--sha256", info["sha256"], "--tail", "--chars", "29", "--json",
                 )
                 self.assertEqual(code, 0, terr)
-                tail_page = json.loads(tout)
-                self.assertTrue(tail_page["done"])
-                self.assertEqual(tail_page["text"], plain[-30:])
-                if tail_page["prev_cursor"] is not None:
-                    code, prev_out, _ = self.run_continue(
+                page = json.loads(tout)
+                self.assertTrue(page["done"])
+                rev_chunks.append(page["text"])
+                while page["prev_cursor"] is not None:
+                    code, prev_out, prev_err = self.run_continue(
                         "--from", provider, *src_args,
-                        "--cursor", str(tail_page["prev_cursor"]), "--chars", "30", "--json",
+                        "--sha256", info["sha256"],
+                        "--cursor", str(page["prev_cursor"]), "--chars", str(page["prev_chars"]), "--json",
                     )
-                    self.assertEqual(code, 0)
+                    self.assertEqual(code, 0, prev_err)
                     prev_page = json.loads(prev_out)
-                    self.assertEqual(prev_page["end"], tail_page["start"])
+                    self.assertEqual(prev_page["end"], page["start"])
+                    rev_chunks.append(prev_page["text"])
+                    page = prev_page
+                self.assertTrue(page["at_start"])
+                self.assertEqual("".join(reversed(rev_chunks)), plain)
 
     def test_cross_brand_report_deduplication_and_layered_expansion(self) -> None:
         long_report = (
@@ -440,16 +450,33 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         self.assertIn("[DEFERRED report", layered_text)
         self.assertNotIn(long_report, layered_text)
 
-        # Expand the deferred report from full view using pinned full_sha256 + coordinates.
+        # Expand the deferred report from full view using the same sha256 + coordinates.
         length = deferred["full_end"] - deferred["full_start"]
         code, exp_out, exp_err = self.run_continue(
             "--from", "codex", "--file", str(codex_path), "--view", "full",
-            "--sha256", info["full_sha256"],
+            "--sha256", info["sha256"],
             "--cursor", str(deferred["full_start"]), "--chars", str(length), "--json",
         )
         self.assertEqual(code, 0, exp_err)
         expanded = json.loads(exp_out)
         self.assertIn(long_report, expanded["text"])
+
+        # Same-length edit inside the hidden/deferred portion must fail layered pin checks.
+        mutated_report = long_report[:-50] + ("X" * 10) + long_report[-40:]
+        self.assertEqual(len(mutated_report), len(long_report))
+        codex_path.write_text(codex_path.read_text(encoding="utf-8").replace(long_report, mutated_report), encoding="utf-8")
+        code, pin_err, _ = self.run_continue(
+            "--from", "codex", "--file", str(codex_path), "--view", "layered", "--preview-chars", "80",
+            "--sha256", info["sha256"], "--cursor", "0", "--chars", "50", "--json",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(pin_err)["code"], "source_changed")
+        code, sel_err, _ = self.run_continue(
+            "--from", "codex", "--file", str(codex_path), "--view", "layered", "--preview-chars", "80",
+            "--selection-id", info["selection_id"], "--inspect",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(sel_err)["code"], "selection_changed")
 
     def test_snapshot_pinning_limitations_leaf_and_symlink_guards(self) -> None:
         claude_path = self._make_claude()
@@ -491,12 +518,112 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(drift_err)["code"], "source_changed")
 
-        # Symlink transcripts are rejected.
+        # Symlink transcripts (including Grok JSON exports) are rejected.
         link = self.root / "link.jsonl"
         link.symlink_to(codex_path)
         code, sym_err, _ = self.run_continue("--from", "codex", "--file", str(link), "--inspect")
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(sym_err)["code"], "invalid_transcript")
+
+        grok_json = self.root / "grok-export.json"
+        grok_json.write_text(json.dumps([{"role": "user", "text": "HI"}]), encoding="utf-8")
+        grok_link = self.root / "grok-link.json"
+        grok_link.symlink_to(grok_json)
+        code, gsym_err, _ = self.run_continue("--from", "grok", "--file", str(grok_link), "--inspect")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(gsym_err)["code"], "invalid_transcript")
+
+    def test_unicode_line_separators_queue_records_branch_errors_and_fallbacks(self) -> None:
+        # 1. Literal U+2028 inside JSON string must not split JSONL records.
+        u2028_path = self.root / "claude" / "u2028.jsonl"
+        u2028_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_lines = [
+            '{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"u2028","message":{"content":"LINE1\u2028LINE2"}}',
+            '{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"u2028","message":{"content":"OK-REPLY"}}',
+        ]
+        u2028_path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+        code, out, err = self.run_continue("--from", "claude-code", "--file", str(u2028_path))
+        self.assertEqual(code, 0, err)
+        self.assertIn("LINE1\u2028LINE2", out)
+        self.assertIn("OK-REPLY", out)
+
+        # 2. Ambiguous fork and cycles without a hint fail closed instead of mixing branches.
+        fork_path = _write_jsonl(self.root / "claude" / "fork.jsonl", [
+            {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "fork", "message": {"content": "ASK"}},
+            {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": "fork", "message": {"content": "ONE"}},
+            {"type": "assistant", "uuid": "a2", "parentUuid": "u1", "sessionId": "fork", "message": {"content": "TWO"}},
+        ])
+        code, ferr, _ = self.run_continue("--from", "claude-code", "--file", str(fork_path), "--inspect")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(ferr)["code"], "ambiguous_branch")
+
+        cyc_path = _write_jsonl(self.root / "claude" / "cyc.jsonl", [
+            {"type": "user", "uuid": "u1", "parentUuid": "a1", "sessionId": "cyc", "message": {"content": "ASK"}},
+            {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": "cyc", "message": {"content": "ANS"}},
+        ])
+        code, cerr, _ = self.run_continue("--from", "claude-code", "--file", str(cyc_path), "--inspect")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(cerr)["code"], "parent_cycle")
+
+        # 3. Claude queue records are preserved and mark unlinked_queue_records.
+        q_path = _write_jsonl(self.root / "claude" / "queue.jsonl", [
+            {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "q", "message": {"content": "FIRST"}},
+            {"type": "queue-operation", "operation": "enqueue", "content": "QUEUED-NOTE"},
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "DUP", "source_uuid": "u1"}},
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "NEXT-CMD"}},
+            {"type": "last-prompt", "leafUuid": "u1"},
+        ])
+        code, qins, _ = self.run_continue("--from", "claude-code", "--file", str(q_path), "--inspect")
+        self.assertEqual(code, 0)
+        qinfo = json.loads(qins)
+        self.assertIn("unlinked_queue_records", qinfo["limitations"])
+        code, qout, _ = self.run_continue("--from", "claude-code", "--file", str(q_path))
+        self.assertIn("QUEUED-NOTE", qout)
+        self.assertIn("NEXT-CMD", qout)
+        self.assertNotIn("DUP", qout)
+
+        # 4. Empty file and history.jsonl reject --leaf; bad CLI integer in --json emits JSON error.
+        empty_path = self.root / "claude" / "empty.jsonl"
+        empty_path.write_text("", encoding="utf-8")
+        code, eout, _ = self.run_continue("--from", "claude-code", "--file", str(empty_path), "--leaf", "x", "--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(eout)["code"], "unknown_leaf")
+
+        hist_path = _write_jsonl(self.root / "claude" / "history.jsonl", [{"display": "hi", "sessionId": "h1"}])
+        code, hout, _ = self.run_continue("--from", "claude-code", "--file", str(hist_path), "--leaf", "x", "--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(hout)["code"], "leaf_unsupported_for_provider")
+
+        code, argerr, _ = self.run_continue("--from", "claude-code", "--file", str(u2028_path), "--cursor", "abc", "--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(argerr)["code"], "invalid_arguments")
+
+        # 5. Codex ending right at its 2nd compaction does not raise IndexError.
+        codex_end = _write_jsonl(self.root / "codex" / "end-compacted.jsonl", [
+            {"type": "session_meta", "payload": {"id": "c-end"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "HI"}]}},
+            {"type": "compacted", "payload": {"message": "S1", "replacement_history": []}},
+            {"type": "compacted", "payload": {"message": "S2", "replacement_history": []}},
+        ])
+        code, cend_out, cend_err = self.run_continue("--from", "codex", "--file", str(codex_end), "--inspect")
+        self.assertEqual(code, 0, cend_err)
+        self.assertEqual(json.loads(cend_out)["compactions"], 2)
+
+        # 6. Standalone Grok chat_history.jsonl and unrestored Antigravity truncation report limitations.
+        standalone_grok = _write_jsonl(self.root / "grok" / "only-ch" / "chat_history.jsonl", [
+            {"type": "user", "content": "ASK"},
+            {"type": "assistant", "content": "ANS"},
+        ])
+        code, gins, _ = self.run_continue("--from", "grok", "--file", str(standalone_grok), "--inspect")
+        self.assertEqual(code, 0)
+        self.assertIn("chat_history_fallback", json.loads(gins)["limitations"])
+
+        trunc_agy = _write_jsonl(self.root / "brain" / "ag-trunc" / "transcript.jsonl", [
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "PARTIAL...", "truncated_fields": ["content"]},
+        ])
+        code, ains, _ = self.run_continue("--from", "antigravity", "--file", str(trunc_agy), "--inspect")
+        self.assertEqual(code, 0)
+        self.assertIn("truncated_input", json.loads(ains)["limitations"])
 
 
 if __name__ == "__main__":

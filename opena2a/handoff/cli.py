@@ -259,15 +259,22 @@ def _one_line(text: str, limit: int = 180) -> str:
     return compact[: limit - 3] + "..."
 
 
-def render_continue(
+class _ContinueArgError(Exception):
+    pass
+
+
+class _JsonArgParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise _ContinueArgError(message)
+
+
+def _render_continue_parts(
     result,
     *,
     view: str = "full",
     preview_chars: int = _DEFAULT_PREVIEW_CHARS,
-    full: bool = False,
-    after: Optional[str] = None,
-) -> Tuple[str, Dict[str, Any]]:
-    """Render the cropped dialogue and structured selection metadata for any provider."""
+) -> Tuple[str, str, List[Dict[str, Any]]]:
+    """Render full text, selected text (layered or full), and deferred report coordinates."""
     from opena2a.handoff.engine import is_agent_report
 
     if view not in ("full", "layered"):
@@ -294,29 +301,30 @@ def render_continue(
     header_block = "\n".join(header_lines)
     if not result.cleaned_turns:
         text = header_block.rstrip() + "\n"
-        full_text = text
-        deferred: List[Dict[str, Any]] = []
-    else:
-        prefix = header_block + "\n\n"
-        full_parts = [prefix]
-        selected_parts = [prefix]
-        full_pos = len(prefix)
-        deferred = []
-        last_index = len(result.cleaned_turns) - 1
-        for idx, turn in enumerate(result.cleaned_turns):
-            if turn.metadata.get("compaction"):
-                role = "compaction summary"
-            else:
-                role = "user" if turn.role.value == "user" else "assistant"
-            body = turn.content or ""
-            sep = "\n\n" if idx < last_index else "\n"
-            full_block = f"[{role}]\n{body}{sep}"
-            full_start = full_pos
-            full_end = full_pos + len(full_block)
-            full_parts.append(full_block)
-            full_pos = full_end
+        return text, text, []
 
-            if view == "layered" and is_agent_report(turn) and len(body) > max(_REPORT_THRESHOLD, preview_chars):
+    prefix = header_block + "\n\n"
+    full_parts = [prefix]
+    layered = view == "layered"
+    selected_parts = [prefix] if layered else None
+    full_pos = len(prefix)
+    deferred: List[Dict[str, Any]] = []
+    last_index = len(result.cleaned_turns) - 1
+    for idx, turn in enumerate(result.cleaned_turns):
+        if turn.metadata.get("compaction"):
+            role = "compaction summary"
+        else:
+            role = "user" if turn.role.value == "user" else "assistant"
+        body = (turn.content or "").strip()
+        sep = "\n\n" if idx < last_index else "\n"
+        full_block = f"[{role}]\n{body}{sep}"
+        full_start = full_pos
+        full_end = full_pos + len(full_block)
+        full_parts.append(full_block)
+        full_pos = full_end
+
+        if layered and selected_parts is not None:
+            if is_agent_report(turn) and len(body) > max(_REPORT_THRESHOLD, preview_chars):
                 deferred.append({
                     "message": idx + 1,
                     "turn_id": turn.turn_id,
@@ -324,21 +332,41 @@ def render_continue(
                     "full_start": full_start,
                     "full_end": full_end,
                 })
-                preview_len = min(full_end - full_start, _MAX_PAGE_CHARS)
-                shown_body = (
-                    body[:preview_chars]
-                    + f"\n[DEFERRED report {idx + 1}: preview only. "
-                    f"Use --view full --cursor {full_start} --chars {preview_len} to read the full text.]"
-                )
+                span = full_end - full_start
+                preview_len = min(span, _MAX_PAGE_CHARS)
+                if span > _MAX_PAGE_CHARS:
+                    hint = (
+                        f"Use --view full --cursor {full_start} --chars {preview_len} "
+                        f"(and follow next_cursor through {full_end}) to read the full text."
+                    )
+                else:
+                    hint = f"Use --view full --cursor {full_start} --chars {preview_len} to read the full text."
+                shown_body = body[:preview_chars] + f"\n[DEFERRED report {idx + 1}: preview only. {hint}]"
                 selected_parts.append(f"[{role}]\n{shown_body}{sep}")
             else:
                 selected_parts.append(full_block)
 
-        full_text = "".join(full_parts).rstrip() + "\n"
-        text = "".join(selected_parts).rstrip() + "\n"
+    full_text = "".join(full_parts)
+    text = "".join(selected_parts) if selected_parts is not None else full_text
+    return text, full_text, deferred
 
-    selected_sha256 = _sha256(text.encode("utf-8")).hexdigest()
+
+def render_continue(
+    result,
+    *,
+    view: str = "full",
+    preview_chars: int = _DEFAULT_PREVIEW_CHARS,
+    full: bool = False,
+    after: Optional[str] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Render the cropped dialogue and structured selection metadata for any provider."""
+    text, full_text, deferred = _render_continue_parts(result, view=view, preview_chars=preview_chars)
+    metrics = result.metrics or {}
+    compactions = metrics.get("compactions", 0)
+    omitted = metrics.get("omitted_replies", 0)
+
     full_sha256 = _sha256(full_text.encode("utf-8")).hexdigest()
+    selected_sha256 = full_sha256 if text is full_text else _sha256(text.encode("utf-8")).hexdigest()
     history = "full" if full else "latest"
     selection_id = _sha256(
         json.dumps([
@@ -346,6 +374,7 @@ def render_continue(
             result.provider,
             result.session_id,
             metrics.get("leaf_uuid"),
+            full_sha256,
             selected_sha256,
             view,
             preview_chars if view == "layered" else None,
@@ -363,7 +392,7 @@ def render_continue(
         "leaf_uuid": metrics.get("leaf_uuid"),
         "view": view,
         "history": history,
-        "sha256": selected_sha256,
+        "sha256": full_sha256,
         "full_sha256": full_sha256,
         "selection_id": selection_id,
         "raw_turns": result.raw_turns_count,
@@ -390,7 +419,7 @@ def render_continue(
 
 def format_continue(result) -> str:
     """Render the cropped dialogue. This is the whole session-continue payload."""
-    text, _ = render_continue(result)
+    text, _, _ = _render_continue_parts(result)
     return text
 
 
@@ -421,6 +450,7 @@ def _continue_error(args: argparse.Namespace, code: str, message: Optional[str] 
 
 def handle_continue(args: argparse.Namespace) -> int:
     from opena2a.handoff.engine import DistillationEngine
+    from opena2a.sessions.claude_branch_reader import ClaudeBranchReadError
 
     target = _source_target(args)
     if not target:
@@ -454,6 +484,8 @@ def handle_continue(args: argparse.Namespace) -> int:
         text, info = render_continue(
             result, view=view, preview_chars=preview_chars, full=args.full, after=args.after
         )
+    except ClaudeBranchReadError as exc:
+        return _continue_error(args, exc.reason, exc.reason, **exc.details)
     except ValueError as exc:
         raw = str(exc)
         if raw.startswith("unknown_leaf:"):
@@ -467,14 +499,14 @@ def handle_continue(args: argparse.Namespace) -> int:
     except Exception as exc:
         return _continue_error(args, "continue_failed", str(exc))
 
-    if inspect_only:
-        print(json.dumps(info, ensure_ascii=False))
-        return 0
-
     if expected_sha256 is not None and expected_sha256 != info["sha256"]:
         return _continue_error(args, "source_changed", "source_changed", sha256=info["sha256"])
     if expected_selection_id is not None and expected_selection_id != info["selection_id"]:
         return _continue_error(args, "selection_changed", "selection_changed", selection_id=info["selection_id"])
+
+    if inspect_only:
+        print(json.dumps(info, ensure_ascii=False))
+        return 0
 
     paging = tail or cursor is not None or chars is not None or as_json
     if not paging:
@@ -492,6 +524,7 @@ def handle_continue(args: argparse.Namespace) -> int:
     page_text = text[start:end]
     next_cursor = None if end == total else end
     prev_cursor = max(0, start - page_chars) if start > 0 else None
+    prev_chars = min(start, page_chars) if start > 0 else None
 
     if as_json:
         print(json.dumps({
@@ -510,6 +543,7 @@ def handle_continue(args: argparse.Namespace) -> int:
             "total": total,
             "next_cursor": next_cursor,
             "prev_cursor": prev_cursor,
+            "prev_chars": prev_chars,
             "done": end == total,
             "at_start": start == 0,
             "text": page_text,
@@ -685,7 +719,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 def session_main(argv: Optional[List[str]] = None, *, prog: str = "opena2a handoff") -> int:
     """Entry point for ``session handoff|distill|search``."""
 
-    parser = argparse.ArgumentParser(
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_continue = (
+        bool(raw_argv)
+        and raw_argv[0] == "continue"
+        and any(flag in raw_argv[1:] for flag in ("--json", "--inspect"))
+    )
+    parser_cls = _JsonArgParser if json_continue else argparse.ArgumentParser
+    parser = parser_cls(
         prog=prog,
         description="Find a session, analyze it, or hand it to the next session.",
     )
@@ -699,7 +740,11 @@ def session_main(argv: Optional[List[str]] = None, *, prog: str = "opena2a hando
         with_inspect=True,
     )
     _add_search_arguments(commands.add_parser("search", help="Find sessions that match a query."))
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(raw_argv)
+    except _ContinueArgError:
+        print(json.dumps({"result": "ERROR", "code": "invalid_arguments"}, ensure_ascii=False))
+        return 2
     if args.command == "handoff":
         return handle_send(args)
     if args.command == "continue":
@@ -750,13 +795,21 @@ def continue_main(argv: Optional[List[str]] = None) -> int:
     stdout. Decision pruning stays in ``session-distill``.
     """
 
-    parser = argparse.ArgumentParser(
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_mode = any(flag in raw_argv for flag in ("--json", "--inspect"))
+    parser_cls = _JsonArgParser if json_mode else argparse.ArgumentParser
+    parser = parser_cls(
         prog="session-continue",
         description="Print a previous session's user messages and public replies.",
     )
     parser.add_argument("--version", action="version", version=f"session-continue {__version__}")
     _add_continue_arguments(parser)
-    return handle_continue(parser.parse_args(argv))
+    try:
+        args = parser.parse_args(raw_argv)
+    except _ContinueArgError:
+        print(json.dumps({"result": "ERROR", "code": "invalid_arguments"}, ensure_ascii=False))
+        return 2
+    return handle_continue(args)
 
 
 def search_main(argv: Optional[List[str]] = None) -> int:

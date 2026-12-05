@@ -95,6 +95,11 @@ class BaseSessionAdapter(ABC):
         return raw.decode("utf-8", errors="replace")
 
     @staticmethod
+    def split_physical_lines(text: str) -> List[str]:
+        """Split only on ASCII physical line endings, preserving U+0085/U+2028/U+2029 inside JSON strings."""
+        return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+    @staticmethod
     def load_jsonl(file_path: Union[str, Path], *, max_bytes: int = _MAX_SOURCE_BYTES) -> List[Dict[str, Any]]:
         """Safely load a regular non-symlink JSONL file, ignoring empty lines."""
         path = Path(file_path)
@@ -104,7 +109,7 @@ class BaseSessionAdapter(ABC):
         text = BaseSessionAdapter.open_regular_text(path, max_bytes=max_bytes)
         rows: List[Dict[str, Any]] = []
         has_input = False
-        for line in text.splitlines():
+        for line in BaseSessionAdapter.split_physical_lines(text):
             line = line.strip()
             if not line:
                 continue

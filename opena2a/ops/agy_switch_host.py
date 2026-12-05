@@ -607,10 +607,16 @@ class LocalHost:
 
         # A claim outside this pane's process tree is allowed only for the Orca
         # shell of a wrapper-launched agent running in a separate process tree.
-        # Sibling nested tool PTYs descended from the same root belong to this pane.
-        peers = [process for process, env in session_leaders(processes, environment)
-                 if process not in chain and root not in _parent_chain(process, processes)
-                 and _claims_pane(env, row)]
+        # Filter ancestry before reading /proc/<pid>/environ so excluded sibling
+        # PTYs do not trigger unnecessary or failing environ reads.
+        external = {process.pid: process for process in processes.values()
+                    if process not in chain and root not in _parent_chain(process, processes)}
+        peers = [process for process, env in session_leaders(external, environment)
+                 if _claims_pane(env, row)]
+        if len(peers) > 1:
+            peers = [process for process in peers
+                     if not any(other != process and other in _parent_chain(process, processes)
+                                for other in peers)]
         if len(peers) > 1:
             return None
         shell = peers[0] if peers else root

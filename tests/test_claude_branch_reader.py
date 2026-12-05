@@ -393,10 +393,27 @@ class ClaudeBranchReaderTests(unittest.TestCase):
             turn('u1', None, 'Initial request'),
             turn('a1-rewound', 'u1', 'Rewound reply', role='assistant'),
             {'type': 'last-prompt', 'leafUuid': 'u1'},
+            # Even if a post-hint node attaches under the pre-hint discarded reply,
+            # the post-hint walk must not traverse pre-hint edges to resurrect it.
+            turn('late-under-rewound', 'a1-rewound', 'Late child on abandoned branch', role='assistant'),
         )
         selection = self.inspect()
         self.assertEqual(selection['leaf_uuid'], 'u1')
         self.assertNotIn('Rewound reply', self.page(selection)['text'])
+        self.assertNotIn('Late child on abandoned branch', self.page(selection)['text'])
+
+    def test_sidechain_last_prompt_hint_is_ignored(self):
+        self.write(
+            turn('u1', None, 'Main request'),
+            turn('a1', 'u1', 'Main reply', role='assistant'),
+            turn('side1', 'u1', 'Sidechain reply', role='assistant', isSidechain=True),
+            {'type': 'last-prompt', 'leafUuid': 'side1'},
+        )
+        selection = self.inspect()
+        self.assertEqual(selection['leaf_uuid'], 'a1')
+        text = self.page(selection)['text']
+        self.assertIn('Main reply', text)
+        self.assertNotIn('Sidechain reply', text)
 
 
 class SessionReaderCliTests(unittest.TestCase):

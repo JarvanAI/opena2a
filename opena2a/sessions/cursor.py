@@ -77,20 +77,28 @@ class CursorAdapter(BaseSessionAdapter):
         return ""
 
     def parse_trajectory(self, path_or_id: Union[str, Path]) -> List[UnifiedTurn]:
+        self.last_parse_meta: Dict[str, Any] = {}
         target_path, meta_path, history_path, session_id = self._resolve_target(path_or_id)
 
-        if not target_path or not target_path.exists():
+        if not target_path or (not target_path.exists() and not target_path.is_symlink()):
             raise FileNotFoundError(f"Cursor session not found: {path_or_id}")
 
         meta: Dict[str, Any] = {}
         if meta_path and meta_path.is_file():
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta = json.loads(self.open_regular_text(meta_path))
             except Exception:
                 pass
 
         # 1. Parse store.db (SQLite)
         if target_path.name == "store.db" or target_path.suffix == ".db":
+            import stat as _stat
+            try:
+                st = target_path.lstat()
+            except OSError as exc:
+                raise ValueError("invalid_transcript") from exc
+            if not _stat.S_ISREG(st.st_mode):
+                raise ValueError("invalid_transcript")
             return self._parse_sqlite_store(target_path, meta, history_path, session_id)
 
         # 2. Parse JSON/JSONL export
@@ -162,7 +170,7 @@ class CursorAdapter(BaseSessionAdapter):
         # If no blobs extracted but prompt_history.json exists, load prompts
         if not turns and history_path and history_path.is_file():
             try:
-                prompts = json.loads(history_path.read_text(encoding="utf-8"))
+                prompts = json.loads(self.open_regular_text(history_path))
                 if isinstance(prompts, list):
                     for idx, prompt in enumerate(prompts):
                         if isinstance(prompt, dict):
@@ -179,6 +187,8 @@ class CursorAdapter(BaseSessionAdapter):
                             metadata={"source": "prompt_history"},
                         )
                         turns.append(turn)
+                    if turns:
+                        self.last_parse_meta = {"limitations": ["prompt_only_fallback"]}
             except (OSError, ValueError, RecursionError):
                 pass
 
@@ -193,10 +203,10 @@ class CursorAdapter(BaseSessionAdapter):
         session_id: str,
     ) -> List[UnifiedTurn]:
         turns: List[UnifiedTurn] = []
+        raw_text = self.open_regular_text(json_path)
         try:
-            content = json_path.read_text(encoding="utf-8")
-            data = json.loads(content)
-        except Exception:
+            data = json.loads(raw_text)
+        except ValueError:
             # Try JSONL
             records = self.load_jsonl(json_path)
             data = records

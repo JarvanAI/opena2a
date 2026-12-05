@@ -186,6 +186,23 @@ class CallerIdentityTests(unittest.TestCase):
         self.process(105, 104, 'python3', 104, 17)
         self.assert_caller(103, 100)
         self.assert_caller(105, 100)
+        # Excluded sibling PTY should not even have its environ read.
+        real_env = self.host.environment
+
+        def deny_sibling(process):
+            if process.pid == 104:
+                raise PermissionError(13, 'Permission denied', '/proc/104/environ')
+            return real_env(process)
+
+        with patch.object(self.host, 'environment', side_effect=deny_sibling):
+            self.assert_caller(103, 100)
+
+    def test_wrapped_caller_ignores_nested_pty_under_its_orca_shell(self):
+        self.row['rootProcessId'] = 100
+        self.process(102, 100, 'bash', 102, 17)
+        self.process(200, 1, 'claude', 200, 16, pane_var='ORCA_AGENT_PANE')
+        self.process(201, 200, 'opena2a', 201, 0)
+        self.assert_caller(201, 200)
 
     def test_detached_agent_root_must_be_at_least_as_new_as_orca_shell(self):
         self.process(200, 1, 'claude', 200, 16, start=75)

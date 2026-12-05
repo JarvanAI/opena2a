@@ -35,11 +35,12 @@ class LogPenetrator:
             return
 
         assert self.full_log_path is not None
-        # For typical log sizes (< 50MB), reading lines into memory is fast (< 100ms)
+        from opena2a.sessions.base import BaseSessionAdapter
+
         try:
-            with open(self.full_log_path, "r", encoding="utf-8", errors="replace") as f:
-                self._full_lines_cache = f.readlines()
-        except OSError:
+            text = BaseSessionAdapter.open_regular_text(self.full_log_path)
+            self._full_lines_cache = BaseSessionAdapter.split_physical_lines(text)
+        except (OSError, ValueError):
             self._full_lines_cache = []
 
         self._index = {}

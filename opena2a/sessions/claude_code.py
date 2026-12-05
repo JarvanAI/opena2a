@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from opena2a.sessions.base import BaseSessionAdapter
-from opena2a.sessions.claude_branch_reader import preserved_uuids, resolve_hint_leaf
+from opena2a.sessions.claude_branch_reader import (
+    ClaudeBranchReadError,
+    preserved_uuids,
+    resolve_hint_leaf,
+    resolve_unique_tip,
+)
 from opena2a.sessions.relocation import claude_relocation
 from opena2a.sessions.models import (
     ToolCallRecord,
@@ -127,20 +132,28 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             raise FileNotFoundError(f"Claude Code session file not found: {file_path}")
 
         records = self.load_jsonl(file_path)
-        if not records:
-            return []
-
-        # Check if this is history.jsonl
         if file_path.name == "history.jsonl":
-            return self._parse_history_jsonl(records, session_id)
+            if leaf is not None:
+                raise ValueError("leaf_unsupported_for_provider")
+            return self._parse_history_jsonl(records, session_id) if records else []
+        if not records:
+            if leaf is not None:
+                raise ValueError(f"unknown_leaf:{leaf}")
+            return []
 
         # Index nodes and parent links across compactions, then resolve the active leaf.
         rows = list(enumerate(records, 1))
         nodes: Dict[str, Tuple[int, Dict[str, Any]]] = {}
         parents: Dict[str, Optional[str]] = {}
+        conflicting_uid: Optional[str] = None
+        has_hint = False
         for line, r in rows:
+            if r.get("type") == "last-prompt":
+                has_hint = True
             uid = r.get("uuid")
             if isinstance(uid, str) and uid:
+                if uid in nodes and nodes[uid][1] != r and conflicting_uid is None:
+                    conflicting_uid = uid
                 nodes[uid] = (line, r)
                 parent = r.get("parentUuid")
                 parents[uid] = parent if isinstance(parent, str) else None
@@ -154,12 +167,19 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             uid for uid, (_, r) in nodes.items()
             if r.get("type") in ("user", "assistant") and not r.get("isSidechain")
         }
+        has_links = any(parent is not None for parent in parents.values())
+        if conflicting_uid is not None and (has_links or has_hint or leaf is not None):
+            raise ClaudeBranchReadError("conflicting_uuid", uuid=conflicting_uid)
         if leaf is not None:
             if leaf not in nodes:
                 raise ValueError(f"unknown_leaf:{leaf}")
             leaf_uuid: Optional[str] = leaf
-        else:
+        elif conversations:
             leaf_uuid = resolve_hint_leaf(rows, nodes, parents, conversations)
+            if leaf_uuid is None and has_links:
+                leaf_uuid = resolve_unique_tip(nodes, parents, conversations)
+        else:
+            leaf_uuid = None
 
         limitations: Set[str] = set()
         excluded_blocks: Counter = Counter()
@@ -171,7 +191,7 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             curr: Optional[str] = leaf_uuid
             while curr:
                 if curr in active_uuids:
-                    break
+                    raise ClaudeBranchReadError("parent_cycle", uuid=curr)
                 if curr not in nodes:
                     limitations.add(f"missing_parent:{curr}")
                     break
@@ -193,12 +213,58 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
         latest_summary = summaries[-1] if summaries else None
 
         unified_turns: List[UnifiedTurn] = []
+        linked_inputs: Set[str] = set()
 
         for idx, r in enumerate(records):
             uid = r.get("uuid")
             rec_type = r.get("type")
+            attachment = r.get("attachment") if isinstance(r.get("attachment"), dict) else None
+            queued_command = rec_type == "attachment" and attachment is not None and attachment.get("type") == "queued_command"
+            queued_operation = rec_type == "queue-operation" and r.get("operation") == "enqueue"
+            ts = self.normalize_timestamp(r.get("timestamp"))
+
+            if queued_operation or queued_command:
+                if queued_operation or not on_branch(r):
+                    limitations.add("unlinked_queue_records")
+                text = r.get("content") if queued_operation else attachment.get("prompt")
+                if not isinstance(text, str):
+                    limitations.add("unsupported_queue_content")
+                    continue
+                origin = None if queued_operation else attachment.get("origin")
+                origin_kind = origin.get("kind") if isinstance(origin, dict) else None
+                is_report = origin_kind != "human" and (
+                    origin_kind == "task-notification"
+                    or text.lstrip().startswith(("<task-notification>", "<teammate-message", "[AO-A2A:"))
+                )
+                if queued_command:
+                    source = attachment.get("source_uuid")
+                    if (isinstance(source, str) and source
+                            and ((active_uuids is not None and source in active_uuids) or source in linked_inputs)
+                            and not is_report):
+                        continue
+                    if isinstance(source, str) and source:
+                        linked_inputs.add(source)
+                if text.strip():
+                    qmeta: Dict[str, Any] = {"type": "queued_input", "queued": True}
+                    if isinstance(origin, dict):
+                        qmeta["origin"] = origin
+                    unified_turns.append(
+                        UnifiedTurn(
+                            turn_id=uid or f"queue_{idx}",
+                            session_id=r.get("sessionId", session_id),
+                            timestamp=ts,
+                            role=TurnRole.USER,
+                            content=text,
+                            metadata=qmeta,
+                        )
+                    )
+                continue
+
+            if r.get("isSidechain"):
+                continue
+
             if not on_branch(r):
-                if rec_type in ("user", "assistant") and not r.get("isSidechain"):
+                if rec_type in ("user", "assistant"):
                     off_branch_counts[rec_type] += 1
                     if rec_type == "user" and not r.get("isCompactSummary"):
                         msg = r.get("message", {})
@@ -208,8 +274,6 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                             limitations.add("off_branch_user_inputs")
                 continue
 
-            ts = self.normalize_timestamp(r.get("timestamp"))
-
             if r.get("isCompactSummary"):
                 # Earlier summaries are superseded by the latest one, and the
                 # dialogue they summarized is printed in full.
@@ -218,14 +282,21 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                 msg = r.get("message", {})
                 raw_content = msg.get("content") if isinstance(msg, dict) else r.get("content")
                 text, _, _ = self._extract_blocks(raw_content)
+                unreadable = not text.strip()
                 unified_turns.append(
                     UnifiedTurn(
                         turn_id=uid or f"turn_{idx}",
                         session_id=r.get("sessionId", session_id),
                         timestamp=ts,
                         role=TurnRole.SYSTEM,
-                        content=text,
-                        metadata={"compaction": True, "compactions": max(compactions, 1)},
+                        content=text if not unreadable else (
+                            "Claude compacted the conversation here; its summary was empty."
+                        ),
+                        metadata={
+                            "compaction": True,
+                            "compactions": max(compactions, 1),
+                            "summary_unreadable": unreadable,
+                        },
                     )
                 )
                 continue

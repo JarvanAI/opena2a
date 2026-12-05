@@ -105,7 +105,7 @@ class GrokAdapter(BaseSessionAdapter):
             candidate = (session_dir / checkpoint_file).resolve()
             if candidate.is_file() and session_dir.resolve() in candidate.parents:
                 try:
-                    data = json.loads(candidate.read_text(encoding="utf-8", errors="replace"))
+                    data = json.loads(self.open_regular_text(candidate))
                     items = (data.get("compacted_history") or []) if isinstance(data, dict) else []
                 except (ValueError, OSError):
                     items = []
@@ -127,7 +127,7 @@ class GrokAdapter(BaseSessionAdapter):
         session_id = session_dir.name
         turns: List[UnifiedTurn] = []
         checkpoints: List[tuple] = []
-        for lineno, line in enumerate(self.open_regular_text(path).splitlines(), 1):
+        for lineno, line in enumerate(self.split_physical_lines(self.open_regular_text(path)), 1):
             if not any(marker in line for marker in _UPDATE_MARKERS):
                 continue
             try:
@@ -183,11 +183,12 @@ class GrokAdapter(BaseSessionAdapter):
         p = self._resolve_file(path_or_id)
         if p.name == _UPDATES_FILE:
             return self._parse_updates(p)
-        if p.name == "chat_history.jsonl" and (p.parent / _UPDATES_FILE).is_file():
-            turns = self._parse_updates(p.parent / _UPDATES_FILE)
-            # An updates log without message chunks falls back to the model view.
-            if any(turn.role in (TurnRole.USER, TurnRole.ASSISTANT) for turn in turns):
-                return turns
+        if p.name == "chat_history.jsonl":
+            if (p.parent / _UPDATES_FILE).is_file():
+                turns = self._parse_updates(p.parent / _UPDATES_FILE)
+                # An updates log without message chunks falls back to the model view.
+                if any(turn.role in (TurnRole.USER, TurnRole.ASSISTANT) for turn in turns):
+                    return turns
             self.last_parse_meta = {"limitations": ["chat_history_fallback"]}
         session_id = p.parent.name if p.name == "chat_history.jsonl" else p.stem
 
@@ -195,9 +196,10 @@ class GrokAdapter(BaseSessionAdapter):
         if p.suffix == ".jsonl":
             data = self.load_jsonl(p)
         else:
+            raw_text = self.open_regular_text(p)
             try:
-                data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
+                data = json.loads(raw_text)
+            except ValueError:
                 data = self.load_jsonl(p)
 
         messages: List[Dict[str, Any]] = []

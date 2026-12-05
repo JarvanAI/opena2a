@@ -64,8 +64,9 @@ class AntigravityAdapter(BaseSessionAdapter):
         return p, None, raw
 
     def parse_trajectory(self, path_or_id: Union[str, Path]) -> List[UnifiedTurn]:
+        self.last_parse_meta: Dict[str, Any] = {}
         transcript_path, full_path, session_id = self._resolve_paths(path_or_id)
-        if not transcript_path.is_file():
+        if not transcript_path.is_file() and not transcript_path.is_symlink():
             raise FileNotFoundError(f"Antigravity transcript not found: {transcript_path}")
 
         penetrator = LogPenetrator(full_path) if full_path else None
@@ -73,12 +74,16 @@ class AntigravityAdapter(BaseSessionAdapter):
 
         unified_turns: List[UnifiedTurn] = []
         last_assistant_turn: Optional[UnifiedTurn] = None
+        unrestored_truncations = False
 
         for idx, rec in enumerate(records):
             was_truncated = bool(rec.get("truncated_fields"))
             # Restore truncated fields if penetrator is active
-            if penetrator and was_truncated:
-                rec = penetrator.penetrate_record(rec, line_no=idx)
+            if was_truncated:
+                if penetrator and penetrator.is_available():
+                    rec = penetrator.penetrate_record(rec, line_no=idx)
+                else:
+                    unrestored_truncations = True
 
             step_idx = rec.get("step_index", idx)
             source = rec.get("source", "MODEL")
@@ -198,4 +203,6 @@ class AntigravityAdapter(BaseSessionAdapter):
                 )
                 unified_turns.append(turn)
 
+        if unrestored_truncations:
+            self.last_parse_meta = {"limitations": ["truncated_input"]}
         return unified_turns

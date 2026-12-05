@@ -268,9 +268,10 @@ class CodexAdapter(BaseSessionAdapter):
         if compactions:
             # Keep only the latest compaction point, as native resume does.
             marks = [i for i, turn in enumerate(unified_turns) if turn.metadata.get("compaction")]
-            for i in reversed(marks[:-1]):
-                del unified_turns[i]
-            unified_turns[marks[-1]].metadata["compactions"] = compactions
+            if marks:
+                unified_turns[marks[-1]].metadata["compactions"] = compactions
+                for i in reversed(marks[:-1]):
+                    del unified_turns[i]
 
         return unified_turns
 

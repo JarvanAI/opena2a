@@ -102,11 +102,12 @@ def _trace_branch(nodes, parents, leaf):
 
 
 def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
-    """Resolve the active leaf from the latest usable last-prompt hint.
+    """Resolve the active leaf from the latest usable non-sidechain last-prompt hint.
 
-    When conversation lines follow the hint, advance through non-sidechain
-    descendants to the newest written conversation node so in-flight or
-    interrupted tail dialogue is included.
+    When conversation lines follow the hint, advance only along post-hint
+    non-sidechain descendants to the newest written conversation node so
+    in-flight or interrupted tail dialogue is included without resurrecting
+    pre-hint abandoned branches.
     """
     if not conversations:
         return None
@@ -115,7 +116,7 @@ def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
     for line, row in reversed(rows):
         if row.get('type') == 'last-prompt':
             candidate = _uuid_field(row, 'leafUuid', line) if strict else row.get('leafUuid')
-            if isinstance(candidate, str) and candidate in nodes:
+            if isinstance(candidate, str) and candidate in nodes and not nodes[candidate][1].get('isSidechain'):
                 hint, hint_line = candidate, line
                 break
     if hint is None:
@@ -124,8 +125,8 @@ def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
     if cutoff >= newest:
         return hint
     children = {}
-    for uid, (_, row) in nodes.items():
-        if not row.get('isSidechain'):
+    for uid, (line, row) in nodes.items():
+        if not row.get('isSidechain') and line > cutoff:
             children.setdefault(parents[uid], []).append(uid)
     descendants, stack = set(), [hint]
     while stack:
@@ -134,8 +135,31 @@ def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
             if child not in descendants:
                 descendants.add(child)
                 stack.append(child)
-    after_hint = [uid for uid in descendants if uid in conversations and nodes[uid][0] > cutoff]
+    after_hint = [uid for uid in descendants if uid in conversations]
     return max(after_hint, key=lambda uid: nodes[uid][0]) if after_hint else hint
+
+
+def resolve_unique_tip(nodes, parents, conversations):
+    """Resolve the unique non-sidechain conversation tip when no last-prompt hint exists."""
+    non_sidechain_parents = {parents[uid] for uid, (_, row) in nodes.items() if not row.get('isSidechain')}
+    tips = set()
+    for uid, (_, row) in nodes.items():
+        if uid in non_sidechain_parents or row.get('isSidechain'):
+            continue
+        walked = set()
+        while uid in nodes and uid not in walked:
+            if uid in conversations:
+                tips.add(uid)
+                break
+            walked.add(uid)
+            uid = parents[uid]
+    if len(tips) != 1:
+        if not tips:
+            # A cycle can consume every tip, even without an explicit leaf.
+            _trace_branch(nodes, parents, min(conversations))
+        raise ClaudeBranchReadError('ambiguous_branch', candidate_leaves=sorted(tips))
+    tip, = tips
+    return tip
 
 
 def _select_branch(rows, requested):
@@ -161,24 +185,7 @@ def _select_branch(rows, requested):
     if leaf is None:
         leaf = resolve_hint_leaf(rows, nodes, parents, conversations, strict=True)
     if leaf is None:
-        non_sidechain_parents = {parents[uid] for uid, (_, row) in nodes.items() if not row.get('isSidechain')}
-        tips = set()
-        for uid, (_, row) in nodes.items():
-            if uid in non_sidechain_parents or row.get('isSidechain'):
-                continue
-            walked = set()
-            while uid in nodes and uid not in walked:
-                if uid in conversations:
-                    tips.add(uid)
-                    break
-                walked.add(uid)
-                uid = parents[uid]
-        if len(tips) != 1:
-            if not tips:
-                # A cycle can consume every tip, even without an explicit leaf.
-                _trace_branch(nodes, parents, min(conversations))
-            raise ClaudeBranchReadError('ambiguous_branch', candidate_leaves=sorted(tips))
-        leaf, = tips
+        leaf = resolve_unique_tip(nodes, parents, conversations)
     if not isinstance(leaf, str) or leaf not in nodes:
         raise ClaudeBranchReadError('unknown_leaf', leaf_uuid=leaf)
     chain, limitations = _trace_branch(nodes, parents, leaf)
