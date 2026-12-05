@@ -172,12 +172,20 @@ class CallerIdentityTests(unittest.TestCase):
         self.process(201, 200, 'opena2a', 201, 0)
         self.assert_denied(201)
 
-    def test_matching_session_leader_outside_caller_lineage_is_rejected(self):
+    def test_matching_session_leader_outside_pane_tree_is_rejected(self):
         self.process(101, 100, 'opena2a', 100, 15)
-        for parent in (1, 100):
-            with self.subTest(parent=parent):
-                self.process(200, parent, 'zsh', 200, 16)
-                self.assert_denied(101)
+        self.process(200, 1, 'zsh', 200, 16)
+        self.assert_denied(101)
+
+    def test_parallel_nested_tool_pty_under_same_root_is_allowed(self):
+        self.row['rootProcessId'] = 100
+        self.process(101, 100, 'agy', 100, 15)
+        self.process(102, 101, 'bash', 102, 16)
+        self.process(103, 102, 'opena2a', 102, 16)
+        self.process(104, 101, 'bash', 104, 17)
+        self.process(105, 104, 'python3', 104, 17)
+        self.assert_caller(103, 100)
+        self.assert_caller(105, 100)
 
     def test_detached_agent_root_must_be_at_least_as_new_as_orca_shell(self):
         self.process(200, 1, 'claude', 200, 16, start=75)

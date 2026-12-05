@@ -605,10 +605,12 @@ class LocalHost:
                        for process in chain[index + 1:])):
             return None
 
-        # A claim outside the lineage is allowed only for the Orca shell of a
-        # wrapper-launched agent running in a separate process tree.
+        # A claim outside this pane's process tree is allowed only for the Orca
+        # shell of a wrapper-launched agent running in a separate process tree.
+        # Sibling nested tool PTYs descended from the same root belong to this pane.
         peers = [process for process, env in session_leaders(processes, environment)
-                 if process not in chain and _claims_pane(env, row)]
+                 if process not in chain and root not in _parent_chain(process, processes)
+                 and _claims_pane(env, row)]
         if len(peers) > 1:
             return None
         shell = peers[0] if peers else root
