@@ -97,8 +97,12 @@ class DistillationEngine:
         )
         raw_count = len(raw_turns)
         # A compaction summary restates dialogue that is already in the
-        # transcript; decisions and evidence come from the original turns.
-        source_turns = [t for t in cleaned_turns if not t.metadata.get("compaction")]
+        # transcript, and unverified queue records may never have executed;
+        # decisions and evidence come only from executed original turns.
+        source_turns = [
+            t for t in cleaned_turns
+            if not t.metadata.get("compaction") and not t.metadata.get("queued")
+        ]
 
         # 4. FSM Decision extraction & Latest-Wins arbitration
         fsm = DecisionStateMachine()

@@ -96,15 +96,23 @@ class LogPenetrator:
         except Exception:
             return record
 
-        # Merge restored fields
+        # Merge restored fields and keep any unresolved field names.
         enriched = dict(record)
+        remaining = []
+        restored_any = False
         for field in truncated_fields:
             if field in full_record:
                 enriched[field] = full_record[field]
+                restored_any = True
+            else:
+                remaining.append(field)
 
-        # Remove or mark truncated_fields as restored
-        enriched["_penetrated"] = True
-        enriched.pop("truncated_fields", None)
+        if restored_any:
+            enriched["_penetrated"] = True
+        if remaining:
+            enriched["truncated_fields"] = remaining
+        else:
+            enriched.pop("truncated_fields", None)
         return enriched
 
     @staticmethod

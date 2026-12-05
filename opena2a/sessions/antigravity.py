@@ -79,11 +79,13 @@ class AntigravityAdapter(BaseSessionAdapter):
         for idx, rec in enumerate(records):
             was_truncated = bool(rec.get("truncated_fields"))
             # Restore truncated fields if penetrator is active
-            if was_truncated:
-                if penetrator and penetrator.is_available():
-                    rec = penetrator.penetrate_record(rec, line_no=idx)
-                else:
-                    unrestored_truncations = True
+            if was_truncated and penetrator and penetrator.is_available():
+                rec = penetrator.penetrate_record(rec, line_no=idx)
+            remaining_truncated = rec.get("truncated_fields") or []
+            if remaining_truncated and (
+                not isinstance(remaining_truncated, list) or "content" in remaining_truncated
+            ):
+                unrestored_truncations = True
 
             step_idx = rec.get("step_index", idx)
             source = rec.get("source", "MODEL")

@@ -224,7 +224,7 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             ts = self.normalize_timestamp(r.get("timestamp"))
 
             if queued_operation or queued_command:
-                if queued_operation or not on_branch(r):
+                if queued_operation or not uid or (active_uuids is not None and uid not in active_uuids):
                     limitations.add("unlinked_queue_records")
                 text = r.get("content") if queued_operation else attachment.get("prompt")
                 if not isinstance(text, str):

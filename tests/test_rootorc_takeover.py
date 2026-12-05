@@ -707,6 +707,17 @@ class TakeoverTests(unittest.TestCase):
         self.assertLess(body.index('Synthetic initial request'), body.index('Synthetic public reply'))
         self.assertEqual(take_over(self.store, self.plan, self.host, pid=202), 'taken_over')
 
+    def test_ambiguous_unhinted_fork_falls_back_to_history_unavailable_instead_of_aborting(self):
+        records = [
+            dict(type='user', uuid='root', parentUuid=None, message={'content': 'Synthetic initial request'}),
+            dict(type='assistant', uuid='reply-a', parentUuid='root', message={'content': 'Reply A'}),
+            dict(type='assistant', uuid='reply-b', parentUuid='root', message={'content': 'Reply B'}),
+        ]
+        self.source.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+        receipt = prepare_takeover(self.store, self.plan, self.host, pid=202)
+        self.assertEqual(receipt['coverage'], 'history_unavailable')
+        self.assertTrue(receipt['handoff_missing'])
+
     def test_nested_agy_caller_requires_the_approved_isolated_home(self):
         self.rows['term_backup']['agentIdentity'] = 'antigravity'
         process = self.proc / '201'

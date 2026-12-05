@@ -565,10 +565,12 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(cerr)["code"], "parent_cycle")
 
-        # 3. Claude queue records are preserved and mark unlinked_queue_records.
+        # 3. Claude queue records are preserved, mark unlinked_queue_records (even UUID-less),
+        #    and are excluded from distill decision mining.
         q_path = _write_jsonl(self.root / "claude" / "queue.jsonl", [
             {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "q", "message": {"content": "FIRST"}},
-            {"type": "queue-operation", "operation": "enqueue", "content": "QUEUED-NOTE"},
+            {"type": "queue-operation", "operation": "enqueue", "content": "We will use PostgreSQL"},
+            {"type": "queue-operation", "operation": "remove", "content": "We will use PostgreSQL"},
             {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "DUP", "source_uuid": "u1"}},
             {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "NEXT-CMD"}},
             {"type": "last-prompt", "leafUuid": "u1"},
@@ -578,9 +580,31 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         qinfo = json.loads(qins)
         self.assertIn("unlinked_queue_records", qinfo["limitations"])
         code, qout, _ = self.run_continue("--from", "claude-code", "--file", str(q_path))
-        self.assertIn("QUEUED-NOTE", qout)
+        self.assertIn("We will use PostgreSQL", qout)
         self.assertIn("NEXT-CMD", qout)
         self.assertNotIn("DUP", qout)
+        self.assertEqual(DistillationEngine().distill(q_path, "claude-code").decisions, [])
+
+        # Standalone UUID-less queued_command attachment still marks unlinked_queue_records.
+        q_att_only = _write_jsonl(self.root / "claude" / "q-att.jsonl", [
+            {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "qa", "message": {"content": "FIRST"}},
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "UNLINKED-PROMPT"}},
+            {"type": "last-prompt", "leafUuid": "u1"},
+        ])
+        code, qains, _ = self.run_continue("--from", "claude-code", "--file", str(q_att_only), "--inspect")
+        self.assertEqual(code, 0)
+        self.assertIn("unlinked_queue_records", json.loads(qains)["limitations"])
+
+        # Pre-hint attachment bridge still includes post-hint reply in continue.
+        att_bridge = _write_jsonl(self.root / "claude" / "att-bridge.jsonl", [
+            {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "ab", "message": {"content": "REQ"}},
+            {"type": "attachment", "uuid": "att1", "parentUuid": "u1", "sessionId": "ab"},
+            {"type": "last-prompt", "leafUuid": "u1"},
+            {"type": "assistant", "uuid": "a1", "parentUuid": "att1", "sessionId": "ab", "message": {"content": "BRIDGE-REPLY"}},
+        ])
+        code, about, _ = self.run_continue("--from", "claude-code", "--file", str(att_bridge))
+        self.assertEqual(code, 0)
+        self.assertIn("BRIDGE-REPLY", about)
 
         # 4. Empty file and history.jsonl reject --leaf; bad CLI integer in --json emits JSON error.
         empty_path = self.root / "claude" / "empty.jsonl"
@@ -624,6 +648,19 @@ class UnifiedContinueCrossBrandTest(unittest.TestCase):
         code, ains, _ = self.run_continue("--from", "antigravity", "--file", str(trunc_agy), "--inspect")
         self.assertEqual(code, 0)
         self.assertIn("truncated_input", json.loads(ains)["limitations"])
+
+        # Antigravity full log present but missing the truncated field still flags truncated_input.
+        ag_dir = self.root / "brain" / "ag-partial" / ".system_generated" / "logs"
+        _write_jsonl(ag_dir / "transcript.jsonl", [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "PREVIEW...",
+             "truncated_fields": ["content", "extra"]},
+        ])
+        _write_jsonl(ag_dir / "transcript_full.jsonl", [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "extra": "restored-only-extra"},
+        ])
+        code, apins, _ = self.run_continue("--from", "antigravity", "--file", str(ag_dir / "transcript.jsonl"), "--inspect")
+        self.assertEqual(code, 0)
+        self.assertIn("truncated_input", json.loads(apins)["limitations"])
 
 
 if __name__ == "__main__":

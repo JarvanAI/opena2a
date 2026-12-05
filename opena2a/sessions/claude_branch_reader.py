@@ -126,7 +126,7 @@ def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
         return hint
     children = {}
     for uid, (line, row) in nodes.items():
-        if not row.get('isSidechain') and line > cutoff:
+        if not row.get('isSidechain') and (line > cutoff or uid not in conversations):
             children.setdefault(parents[uid], []).append(uid)
     descendants, stack = set(), [hint]
     while stack:
@@ -135,7 +135,7 @@ def resolve_hint_leaf(rows, nodes, parents, conversations, *, strict=False):
             if child not in descendants:
                 descendants.add(child)
                 stack.append(child)
-    after_hint = [uid for uid in descendants if uid in conversations]
+    after_hint = [uid for uid in descendants if uid in conversations and nodes[uid][0] > cutoff]
     return max(after_hint, key=lambda uid: nodes[uid][0]) if after_hint else hint
 
 

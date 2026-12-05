@@ -415,6 +415,17 @@ class ClaudeBranchReaderTests(unittest.TestCase):
         self.assertIn('Main reply', text)
         self.assertNotIn('Sidechain reply', text)
 
+    def test_tail_reply_through_pre_hint_attachment_is_included(self):
+        self.write(
+            turn('u1', None, 'Request with file'),
+            {'type': 'attachment', 'uuid': 'att-file', 'parentUuid': 'u1'},
+            {'type': 'last-prompt', 'leafUuid': 'u1'},
+            turn('a1', 'att-file', 'Reply after pre-hint attachment', role='assistant'),
+        )
+        selection = self.inspect()
+        self.assertEqual(selection['leaf_uuid'], 'a1')
+        self.assertIn('Reply after pre-hint attachment', self.page(selection)['text'])
+
 
 class SessionReaderCliTests(unittest.TestCase):
     def setUp(self):

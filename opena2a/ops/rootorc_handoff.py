@@ -539,6 +539,8 @@ class RootorcHost(RelocationHost):
                 pass
         try:
             result = DistillationEngine().read_dialogue(transcript, provider='claude', after=after)
+        except ClaudeBranchReadError:
+            raise PlanError('predecessor_history_unavailable') from None
         except ValueError as error:
             if str(error) == 'handoff_anchor_unverified':
                 raise PlanError('handoff_anchor_unverified') from None
