@@ -10,12 +10,19 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256 as _sha256
 import json
+import math
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from opena2a.handoff.version import __version__
+
+_CONTINUE_READER_VERSION = 1
+_MAX_PAGE_CHARS = 12000
+_REPORT_THRESHOLD = 1200
+_DEFAULT_PREVIEW_CHARS = 500
 
 
 _LEGACY_COMMANDS = {"run", "distill", "send", "inspect", "search"}
@@ -185,6 +192,60 @@ def _add_continue_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Also print the assistant replies that the latest compaction summary restates.",
     )
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="Return JSON metadata (size, digest, compactions, limitations, deferred reports) without printing dialogue.",
+    )
+    parser.add_argument(
+        "--view",
+        choices=["full", "layered"],
+        default="full",
+        help="Layered view previews agent reports longer than 1200 characters.",
+    )
+    parser.add_argument(
+        "--preview-chars",
+        type=int,
+        default=_DEFAULT_PREVIEW_CHARS,
+        help="Preview length in characters for deferred reports in layered view.",
+    )
+    parser.add_argument(
+        "--cursor",
+        type=int,
+        default=None,
+        help="Unicode character offset to start reading a page from.",
+    )
+    parser.add_argument(
+        "--chars",
+        type=int,
+        default=None,
+        help=f"Page size in Unicode characters (1-{_MAX_PAGE_CHARS}; default {_MAX_PAGE_CHARS} when paging).",
+    )
+    parser.add_argument(
+        "--tail",
+        action="store_true",
+        help="Read the last page of the selection (useful for focused mode).",
+    )
+    parser.add_argument(
+        "--sha256",
+        default=None,
+        help="Require the selection digest from --inspect; fail with source_changed if it drifted.",
+    )
+    parser.add_argument(
+        "--selection-id",
+        default=None,
+        help="Require the selection ID from --inspect; fail with selection_changed on option or content drift.",
+    )
+    parser.add_argument(
+        "--leaf",
+        default=None,
+        help="Explicit leaf UUID for branched transcripts (Claude Code).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit a structured JSON page envelope with cursors and coverage metadata.",
+    )
 
 
 def _source_target(args: argparse.Namespace) -> Optional[str]:
@@ -198,33 +259,139 @@ def _one_line(text: str, limit: int = 180) -> str:
     return compact[: limit - 3] + "..."
 
 
-def format_continue(result) -> str:
-    """Render the cropped dialogue. This is the whole session-continue payload."""
+def render_continue(
+    result,
+    *,
+    view: str = "full",
+    preview_chars: int = _DEFAULT_PREVIEW_CHARS,
+    full: bool = False,
+    after: Optional[str] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Render the cropped dialogue and structured selection metadata for any provider."""
+    from opena2a.handoff.engine import is_agent_report
 
+    if view not in ("full", "layered"):
+        raise ValueError("invalid_view")
+    if type(preview_chars) is not int or preview_chars < 0:
+        raise ValueError("invalid_preview_chars")
+
+    metrics = result.metrics or {}
     header = (
         f"[session-continue] session={result.session_id} provider={result.provider} "
         f"raw={result.raw_turns_count} kept={len(result.cleaned_turns)}"
     )
-    compactions = (result.metrics or {}).get("compactions", 0)
+    compactions = metrics.get("compactions", 0)
     if compactions:
         header += f" compactions={compactions}"
-    lines = [header]
-    omitted = (result.metrics or {}).get("omitted_replies", 0)
+    header_lines = [header]
+    omitted = metrics.get("omitted_replies", 0)
     if omitted:
-        lines.append(
+        header_lines.append(
             f"[session-continue] {omitted} earlier assistant replies omitted; "
             "the compaction summary below restates them. --full prints them."
         )
-    lines.append("")
-    for turn in result.cleaned_turns:
-        if turn.metadata.get("compaction"):
-            role = "compaction summary"
-        else:
-            role = "user" if turn.role.value == "user" else "assistant"
-        lines.append(f"[{role}]")
-        lines.append(turn.content)
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+
+    header_block = "\n".join(header_lines)
+    if not result.cleaned_turns:
+        text = header_block.rstrip() + "\n"
+        full_text = text
+        deferred: List[Dict[str, Any]] = []
+    else:
+        prefix = header_block + "\n\n"
+        full_parts = [prefix]
+        selected_parts = [prefix]
+        full_pos = len(prefix)
+        deferred = []
+        last_index = len(result.cleaned_turns) - 1
+        for idx, turn in enumerate(result.cleaned_turns):
+            if turn.metadata.get("compaction"):
+                role = "compaction summary"
+            else:
+                role = "user" if turn.role.value == "user" else "assistant"
+            body = turn.content or ""
+            sep = "\n\n" if idx < last_index else "\n"
+            full_block = f"[{role}]\n{body}{sep}"
+            full_start = full_pos
+            full_end = full_pos + len(full_block)
+            full_parts.append(full_block)
+            full_pos = full_end
+
+            if view == "layered" and is_agent_report(turn) and len(body) > max(_REPORT_THRESHOLD, preview_chars):
+                deferred.append({
+                    "message": idx + 1,
+                    "turn_id": turn.turn_id,
+                    "characters": len(body),
+                    "full_start": full_start,
+                    "full_end": full_end,
+                })
+                preview_len = min(full_end - full_start, _MAX_PAGE_CHARS)
+                shown_body = (
+                    body[:preview_chars]
+                    + f"\n[DEFERRED report {idx + 1}: preview only. "
+                    f"Use --view full --cursor {full_start} --chars {preview_len} to read the full text.]"
+                )
+                selected_parts.append(f"[{role}]\n{shown_body}{sep}")
+            else:
+                selected_parts.append(full_block)
+
+        full_text = "".join(full_parts).rstrip() + "\n"
+        text = "".join(selected_parts).rstrip() + "\n"
+
+    selected_sha256 = _sha256(text.encode("utf-8")).hexdigest()
+    full_sha256 = _sha256(full_text.encode("utf-8")).hexdigest()
+    history = "full" if full else "latest"
+    selection_id = _sha256(
+        json.dumps([
+            _CONTINUE_READER_VERSION,
+            result.provider,
+            result.session_id,
+            metrics.get("leaf_uuid"),
+            selected_sha256,
+            view,
+            preview_chars if view == "layered" else None,
+            history,
+            after,
+        ]).encode("utf-8")
+    ).hexdigest()
+    limitations = list(metrics.get("limitations") or [])
+    timestamps = [t.timestamp for t in result.cleaned_turns if t.timestamp]
+    info: Dict[str, Any] = {
+        "result": "SELECTED",
+        "reader_version": _CONTINUE_READER_VERSION,
+        "provider": result.provider,
+        "session_id": result.session_id,
+        "leaf_uuid": metrics.get("leaf_uuid"),
+        "view": view,
+        "history": history,
+        "sha256": selected_sha256,
+        "full_sha256": full_sha256,
+        "selection_id": selection_id,
+        "raw_turns": result.raw_turns_count,
+        "selected_messages": len(result.cleaned_turns),
+        "compactions": compactions,
+        "omitted_replies": omitted,
+        "selected_characters": len(text),
+        "full_characters": len(full_text),
+        "estimated_tokens_range": [math.ceil(len(text) / 4), len(text)],
+        "duplicate_reports": metrics.get("duplicate_reports", 0),
+        "duplicate_characters_saved": metrics.get("duplicate_characters_saved", 0),
+        "deferred_reports": deferred,
+        "deferred_characters": sum(item["characters"] for item in deferred),
+        "limitations": limitations,
+        "selection_complete": not limitations,
+        "filter_stats": metrics.get("filter_stats", {}),
+        "time_range": [timestamps[0], timestamps[-1]] if timestamps else [],
+    }
+    for key in ("off_branch_counts", "excluded_blocks"):
+        if key in metrics:
+            info[key] = metrics[key]
+    return text, info
+
+
+def format_continue(result) -> str:
+    """Render the cropped dialogue. This is the whole session-continue payload."""
+    text, _ = render_continue(result)
+    return text
 
 
 def _print_distill_brief(result) -> None:
@@ -244,21 +411,115 @@ def _print_distill_brief(result) -> None:
         print(f"  # Anchor [{anchor.anchor_type.value}]: {_one_line(anchor.description)} ({anchor.turn_id})")
 
 
+def _continue_error(args: argparse.Namespace, code: str, message: Optional[str] = None, **details) -> int:
+    if getattr(args, "json", False) or getattr(args, "inspect", False):
+        print(json.dumps({"result": "ERROR", "code": code, **details}, ensure_ascii=False))
+    else:
+        print(f"Error during continue: {message or code}", file=sys.stderr)
+    return 2
+
+
 def handle_continue(args: argparse.Namespace) -> int:
     from opena2a.handoff.engine import DistillationEngine
 
     target = _source_target(args)
     if not target:
+        if getattr(args, "json", False) or getattr(args, "inspect", False):
+            return _continue_error(args, "invalid_arguments", "Must specify one of --session, --file, or --dir")
         print("Error: Must specify one of --session, --file, or --dir", file=sys.stderr)
         return 1
+
+    tail = getattr(args, "tail", False)
+    cursor = getattr(args, "cursor", None)
+    chars = getattr(args, "chars", None)
+    view = getattr(args, "view", "full")
+    preview_chars = getattr(args, "preview_chars", _DEFAULT_PREVIEW_CHARS)
+    inspect_only = getattr(args, "inspect", False)
+    as_json = getattr(args, "json", False)
+    expected_sha256 = getattr(args, "sha256", None)
+    expected_selection_id = getattr(args, "selection_id", None)
+    leaf = getattr(args, "leaf", None)
+
+    if tail and cursor is not None:
+        return _continue_error(args, "invalid_arguments", "Cannot combine --tail and --cursor")
+    if inspect_only and (tail or cursor is not None or chars is not None):
+        return _continue_error(args, "invalid_arguments", "Cannot combine --inspect with paging options")
+    if type(preview_chars) is not int or preview_chars < 0:
+        return _continue_error(args, "invalid_preview_chars")
+
     try:
         result = DistillationEngine().read_dialogue(
-            target, provider=args.provider, after=args.after, full=args.full
+            target, provider=args.provider, after=args.after, full=args.full, leaf=leaf
         )
+        text, info = render_continue(
+            result, view=view, preview_chars=preview_chars, full=args.full, after=args.after
+        )
+    except ValueError as exc:
+        raw = str(exc)
+        if raw.startswith("unknown_leaf:"):
+            return _continue_error(args, "unknown_leaf", raw, leaf_uuid=raw.split(":", 1)[1])
+        known = {
+            "invalid_transcript", "transcript_too_large", "corrupted_jsonl",
+            "handoff_anchor_unverified", "leaf_unsupported_for_provider",
+            "invalid_view", "invalid_preview_chars",
+        }
+        return _continue_error(args, raw if raw in known else "continue_failed", raw)
     except Exception as exc:
-        print(f"Error during continue: {exc}", file=sys.stderr)
-        return 2
-    sys.stdout.write(format_continue(result))
+        return _continue_error(args, "continue_failed", str(exc))
+
+    if inspect_only:
+        print(json.dumps(info, ensure_ascii=False))
+        return 0
+
+    if expected_sha256 is not None and expected_sha256 != info["sha256"]:
+        return _continue_error(args, "source_changed", "source_changed", sha256=info["sha256"])
+    if expected_selection_id is not None and expected_selection_id != info["selection_id"]:
+        return _continue_error(args, "selection_changed", "selection_changed", selection_id=info["selection_id"])
+
+    paging = tail or cursor is not None or chars is not None or as_json
+    if not paging:
+        sys.stdout.write(text)
+        return 0
+
+    page_chars = _MAX_PAGE_CHARS if chars is None else chars
+    if type(page_chars) is not int or not 1 <= page_chars <= _MAX_PAGE_CHARS:
+        return _continue_error(args, "invalid_cursor", f"--chars must be between 1 and {_MAX_PAGE_CHARS}")
+    total = len(text)
+    start = max(0, total - page_chars) if tail else (0 if cursor is None else cursor)
+    if type(start) is not int or start < 0 or start > total:
+        return _continue_error(args, "invalid_cursor", f"--cursor must be between 0 and {total}")
+    end = min(total, start + page_chars)
+    page_text = text[start:end]
+    next_cursor = None if end == total else end
+    prev_cursor = max(0, start - page_chars) if start > 0 else None
+
+    if as_json:
+        print(json.dumps({
+            "result": "PAGE",
+            "reader_version": info["reader_version"],
+            "provider": info["provider"],
+            "session_id": info["session_id"],
+            "leaf_uuid": info["leaf_uuid"],
+            "view": info["view"],
+            "history": info["history"],
+            "sha256": info["sha256"],
+            "full_sha256": info["full_sha256"],
+            "selection_id": info["selection_id"],
+            "start": start,
+            "end": end,
+            "total": total,
+            "next_cursor": next_cursor,
+            "prev_cursor": prev_cursor,
+            "done": end == total,
+            "at_start": start == 0,
+            "text": page_text,
+            "limitations": info["limitations"],
+            "selection_complete": info["selection_complete"],
+            "deferred_reports": info["deferred_reports"],
+        }, ensure_ascii=False))
+        return 0
+
+    sys.stdout.write(page_text)
     return 0
 
 

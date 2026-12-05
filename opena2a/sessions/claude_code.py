@@ -7,6 +7,7 @@ supporting ToolUse, ToolResult, BashOutput, and branch selection.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -64,7 +65,9 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
 
         return p, session_id
 
-    def _extract_blocks(self, raw_content: Any) -> Tuple[str, List[ToolCallRecord], List[ToolResultRecord]]:
+    def _extract_blocks(
+        self, raw_content: Any, *, excluded: Optional[Counter] = None, limitations: Optional[Set[str]] = None
+    ) -> Tuple[str, List[ToolCallRecord], List[ToolResultRecord]]:
         """Extract text, tool_use, and tool_result from Claude content blocks."""
         texts: List[str] = []
         tool_calls: List[ToolCallRecord] = []
@@ -83,6 +86,8 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                     if t:
                         texts.append(t)
                 elif btype == "tool_use":
+                    if excluded is not None:
+                        excluded["tool_use"] += 1
                     tool_calls.append(
                         ToolCallRecord(
                             tool_name=block.get("name", "unknown_tool"),
@@ -91,6 +96,8 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                         )
                     )
                 elif btype == "tool_result":
+                    if excluded is not None:
+                        excluded["tool_result"] += 1
                     content_val = block.get("content", "")
                     if isinstance(content_val, list):
                         content_val = "\n".join(
@@ -105,12 +112,18 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                             call_id=block.get("tool_use_id"),
                         )
                     )
+                elif isinstance(btype, str):
+                    if excluded is not None:
+                        excluded[btype] += 1
+                    if limitations is not None and btype not in ("thinking", "redacted_thinking"):
+                        limitations.add(f"nontext_content:{btype}")
 
         return "\n".join(texts), tool_calls, tool_results
 
-    def parse_trajectory(self, path_or_id: Union[str, Path]) -> List[UnifiedTurn]:
+    def parse_trajectory(self, path_or_id: Union[str, Path], *, leaf: Optional[str] = None) -> List[UnifiedTurn]:
+        self.last_parse_meta: Dict[str, Any] = {}
         file_path, session_id = self._find_session_file(path_or_id)
-        if not file_path.is_file():
+        if not file_path.is_file() and not file_path.is_symlink():
             raise FileNotFoundError(f"Claude Code session file not found: {file_path}")
 
         records = self.load_jsonl(file_path)
@@ -141,13 +154,27 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
             uid for uid, (_, r) in nodes.items()
             if r.get("type") in ("user", "assistant") and not r.get("isSidechain")
         }
-        leaf_uuid = resolve_hint_leaf(rows, nodes, parents, conversations)
+        if leaf is not None:
+            if leaf not in nodes:
+                raise ValueError(f"unknown_leaf:{leaf}")
+            leaf_uuid: Optional[str] = leaf
+        else:
+            leaf_uuid = resolve_hint_leaf(rows, nodes, parents, conversations)
+
+        limitations: Set[str] = set()
+        excluded_blocks: Counter = Counter()
+        off_branch_counts: Counter = Counter()
 
         active_uuids: Optional[Set[str]] = None
         if leaf_uuid and leaf_uuid in nodes:
             active_uuids = set()
             curr: Optional[str] = leaf_uuid
-            while curr and curr in nodes and curr not in active_uuids:
+            while curr:
+                if curr in active_uuids:
+                    break
+                if curr not in nodes:
+                    limitations.add(f"missing_parent:{curr}")
+                    break
                 active_uuids.add(curr)
                 curr = parents[curr]
 
@@ -169,10 +196,18 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
 
         for idx, r in enumerate(records):
             uid = r.get("uuid")
+            rec_type = r.get("type")
             if not on_branch(r):
+                if rec_type in ("user", "assistant") and not r.get("isSidechain"):
+                    off_branch_counts[rec_type] += 1
+                    if rec_type == "user" and not r.get("isCompactSummary"):
+                        msg = r.get("message", {})
+                        raw_content = msg.get("content") if isinstance(msg, dict) else r.get("content")
+                        off_text, _, _ = self._extract_blocks(raw_content)
+                        if off_text.strip() and not _is_injected(r, off_text):
+                            limitations.add("off_branch_user_inputs")
                 continue
 
-            rec_type = r.get("type")
             ts = self.normalize_timestamp(r.get("timestamp"))
 
             if r.get("isCompactSummary"):
@@ -201,9 +236,13 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                 msg = r.get("message", {})
                 raw_content = msg.get("content") if isinstance(msg, dict) else r.get("content")
 
-                text, tool_calls, tool_results = self._extract_blocks(raw_content)
+                text, tool_calls, tool_results = self._extract_blocks(
+                    raw_content, excluded=excluded_blocks, limitations=limitations
+                )
 
-                metadata = {"uuid": uid, "parentUuid": r.get("parentUuid"), "type": rec_type}
+                metadata: Dict[str, Any] = {"uuid": uid, "parentUuid": r.get("parentUuid"), "type": rec_type}
+                if isinstance(r.get("origin"), dict):
+                    metadata["origin"] = r["origin"]
                 if uid in preserved:
                     metadata["preserved"] = True
                 if rec_type == "user" and _is_injected(r, text):
@@ -236,6 +275,12 @@ class ClaudeCodeAdapter(BaseSessionAdapter):
                     )
                     unified_turns.append(turn)
 
+        self.last_parse_meta = {
+            "leaf_uuid": leaf_uuid,
+            "limitations": sorted(limitations),
+            "off_branch_counts": dict(off_branch_counts),
+            "excluded_blocks": dict(excluded_blocks),
+        }
         return unified_turns
 
     def _parse_history_jsonl(self, records: List[Dict[str, Any]], session_id: str) -> List[UnifiedTurn]:

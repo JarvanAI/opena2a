@@ -278,5 +278,226 @@ class ContinueCompactionTest(unittest.TestCase):
         self.assertIn("VIEW-ONLY-ANSWER", text)
 
 
+class UnifiedContinueCrossBrandTest(unittest.TestCase):
+    """Verify inspect/paging/pinning/layered/limitations absorbed into continue across all brands."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_continue(self, *argv: str):
+        stdout, stderr = StringIO(), StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = continue_main(list(argv))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def _make_antigravity(self) -> Path:
+        path = self.root / "brain" / "ag-1" / ".system_generated" / "logs" / "transcript.jsonl"
+        return _write_jsonl(path, [
+            {"role": "user", "text": "AGY-REQUEST check unicode 测🙂", "timestamp": "2026-12-06T00:00:00Z"},
+            {"role": "assistant", "text": "AGY-REPLY looks good", "timestamp": "2026-12-06T00:01:00Z"},
+        ])
+
+    def _make_cursor(self) -> Path:
+        import sqlite3
+
+        db = self.root / "cursor" / "cur-1" / "store.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)")
+        conn.execute(
+            "INSERT INTO blobs VALUES (?, ?)",
+            ("b1", json.dumps({"role": "user", "content": "CURSOR-REQUEST migrate"}).encode("utf-8")),
+        )
+        conn.execute(
+            "INSERT INTO blobs VALUES (?, ?)",
+            ("b2", json.dumps({"role": "assistant", "content": "CURSOR-REPLY migrated"}).encode("utf-8")),
+        )
+        conn.commit()
+        conn.close()
+        return db
+
+    def _make_codex(self, *, extra_rows=()) -> Path:
+        def item(role, text):
+            kind = "input_text" if role == "user" else "output_text"
+            return {"type": "response_item", "payload": {
+                "type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+
+        rows = [
+            {"type": "session_meta", "payload": {"id": "codex-u1"}},
+            item("user", "CODEX-REQUEST design"),
+            item("assistant", "CODEX-REPLY designed"),
+            *extra_rows,
+        ]
+        return _write_jsonl(self.root / "codex" / "rollout-u1.jsonl", rows)
+
+    def _make_grok(self) -> Path:
+        session = self.root / "grok" / "g-u1"
+        _write_jsonl(session / "updates.jsonl", [
+            {"timestamp": "2026-12-06T00:00:00Z", "method": "session/update",
+             "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "GROK-ASK"}}}},
+            {"timestamp": "2026-12-06T00:01:00Z", "method": "session/update",
+             "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "GROK-ANSWER"}}}},
+        ])
+        return session
+
+    def _make_claude(self) -> Path:
+        def msg(uuid, parent, role, content, **extra):
+            return {"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": "cl-u1",
+                    "message": {"role": role, "content": content}, **extra}
+
+        return _write_jsonl(self.root / "claude" / "cl-u1.jsonl", [
+            msg("u1", None, "user", "CLAUDE-ASK"),
+            msg("off1", "u1", "user", "OFF-BRANCH-HUMAN", origin={"kind": "human"}),
+            msg("a1", "u1", "assistant", [
+                {"type": "text", "text": "CLAUDE-REPLY"},
+                {"type": "image", "source": {"type": "base64"}},
+            ]),
+            {"type": "last-prompt", "leafUuid": "a1"},
+        ])
+
+    def test_cross_brand_inspect_forward_paging_and_tail_backward_paging(self) -> None:
+        sources = [
+            ("claude-code", ["--file", str(self._make_claude())]),
+            ("codex", ["--file", str(self._make_codex())]),
+            ("grok", ["--dir", str(self._make_grok())]),
+            ("antigravity", ["--file", str(self._make_antigravity())]),
+            ("cursor", ["--file", str(self._make_cursor())]),
+        ]
+        for provider, src_args in sources:
+            with self.subTest(provider=provider):
+                code, plain, err = self.run_continue("--from", provider, *src_args)
+                self.assertEqual(code, 0, err)
+
+                code, out, err = self.run_continue("--from", provider, *src_args, "--inspect")
+                self.assertEqual(code, 0, err)
+                info = json.loads(out)
+                self.assertEqual(info["result"], "SELECTED")
+                self.assertEqual(info["provider"], provider)
+                self.assertEqual(info["selected_characters"], len(plain))
+
+                # Forward paging reconstructs exact plain text with pinned sha256 + selection_id.
+                assembled, cursor = [], 0
+                while cursor is not None:
+                    code, pout, perr = self.run_continue(
+                        "--from", provider, *src_args,
+                        "--sha256", info["sha256"], "--selection-id", info["selection_id"],
+                        "--cursor", str(cursor), "--chars", "25", "--json",
+                    )
+                    self.assertEqual(code, 0, perr)
+                    page = json.loads(pout)
+                    self.assertEqual(page["result"], "PAGE")
+                    assembled.append(page["text"])
+                    cursor = page["next_cursor"]
+                self.assertEqual("".join(assembled), plain)
+
+                # Tail + backward paging reaches start cleanly.
+                code, tout, terr = self.run_continue(
+                    "--from", provider, *src_args,
+                    "--sha256", info["sha256"], "--tail", "--chars", "30", "--json",
+                )
+                self.assertEqual(code, 0, terr)
+                tail_page = json.loads(tout)
+                self.assertTrue(tail_page["done"])
+                self.assertEqual(tail_page["text"], plain[-30:])
+                if tail_page["prev_cursor"] is not None:
+                    code, prev_out, _ = self.run_continue(
+                        "--from", provider, *src_args,
+                        "--cursor", str(tail_page["prev_cursor"]), "--chars", "30", "--json",
+                    )
+                    self.assertEqual(code, 0)
+                    prev_page = json.loads(prev_out)
+                    self.assertEqual(prev_page["end"], tail_page["start"])
+
+    def test_cross_brand_report_deduplication_and_layered_expansion(self) -> None:
+        long_report = (
+            "<task-notification><task-id>t-42</task-id><tool-use-id>tu-9</tool-use-id>"
+            "<summary>" + ("REPORT-BODY " * 140) + "</summary></task-notification>"
+        )
+        codex_path = self._make_codex(extra_rows=[
+            {"type": "response_item", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": long_report}]}},
+            {"type": "response_item", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": long_report}]}},
+            {"type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "DONE"}]}},
+        ])
+        code, out, err = self.run_continue("--from", "codex", "--file", str(codex_path),
+                                           "--view", "layered", "--preview-chars", "80", "--inspect")
+        self.assertEqual(code, 0, err)
+        info = json.loads(out)
+        self.assertEqual(info["duplicate_reports"], 1)
+        self.assertEqual(info["duplicate_characters_saved"], len(long_report))
+        self.assertEqual(len(info["deferred_reports"]), 1)
+        deferred = info["deferred_reports"][0]
+
+        code, layered_text, err = self.run_continue("--from", "codex", "--file", str(codex_path),
+                                                    "--view", "layered", "--preview-chars", "80")
+        self.assertEqual(code, 0, err)
+        self.assertIn("[DEFERRED report", layered_text)
+        self.assertNotIn(long_report, layered_text)
+
+        # Expand the deferred report from full view using pinned full_sha256 + coordinates.
+        length = deferred["full_end"] - deferred["full_start"]
+        code, exp_out, exp_err = self.run_continue(
+            "--from", "codex", "--file", str(codex_path), "--view", "full",
+            "--sha256", info["full_sha256"],
+            "--cursor", str(deferred["full_start"]), "--chars", str(length), "--json",
+        )
+        self.assertEqual(code, 0, exp_err)
+        expanded = json.loads(exp_out)
+        self.assertIn(long_report, expanded["text"])
+
+    def test_snapshot_pinning_limitations_leaf_and_symlink_guards(self) -> None:
+        claude_path = self._make_claude()
+        code, out, _ = self.run_continue("--from", "claude-code", "--file", str(claude_path), "--inspect")
+        self.assertEqual(code, 0)
+        info = json.loads(out)
+        self.assertFalse(info["selection_complete"])
+        self.assertIn("off_branch_user_inputs", info["limitations"])
+        self.assertIn("nontext_content:image", info["limitations"])
+        self.assertEqual(info["leaf_uuid"], "a1")
+
+        # Explicit --leaf switches to the off-branch human leaf on Claude Code.
+        code, off_out, _ = self.run_continue("--from", "claude-code", "--file", str(claude_path), "--leaf", "off1")
+        self.assertEqual(code, 0)
+        self.assertIn("OFF-BRANCH-HUMAN", off_out)
+        self.assertNotIn("CLAUDE-REPLY", off_out)
+
+        # --leaf is rejected cleanly for linear non-Claude providers.
+        codex_path = self._make_codex()
+        code, bad_leaf, _ = self.run_continue("--from", "codex", "--file", str(codex_path), "--leaf", "x", "--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(bad_leaf)["code"], "leaf_unsupported_for_provider")
+
+        # Changing options triggers selection_changed; mutating source triggers source_changed.
+        code, sel_err, _ = self.run_continue(
+            "--from", "claude-code", "--file", str(claude_path),
+            "--selection-id", info["selection_id"], "--full", "--json",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(sel_err)["code"], "selection_changed")
+
+        with claude_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "uuid": "u2", "parentUuid": "a1", "sessionId": "cl-u1",
+                                 "message": {"role": "user", "content": "LATE-UPDATE"}}) + "\n")
+        code, drift_err, _ = self.run_continue(
+            "--from", "claude-code", "--file", str(claude_path),
+            "--sha256", info["sha256"], "--cursor", "0", "--chars", "50", "--json",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(drift_err)["code"], "source_changed")
+
+        # Symlink transcripts are rejected.
+        link = self.root / "link.jsonl"
+        link.symlink_to(codex_path)
+        code, sym_err, _ = self.run_continue("--from", "codex", "--file", str(link), "--inspect")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(sym_err)["code"], "invalid_transcript")
+
+
 if __name__ == "__main__":
     unittest.main()

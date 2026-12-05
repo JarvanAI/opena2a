@@ -66,8 +66,14 @@ def main(argv=None):
     relocate.add_argument('--asked-at')
     helper = commands.add_parser('resume')
     helper.add_argument('--plan-id', required=True)
-    inspect = commands.add_parser('inspect', help='Inspect a Claude Code transcript selection')
-    read = commands.add_parser('read', help='Read a page from an inspected selection')
+    inspect = commands.add_parser(
+        'inspect',
+        help='Compatibility alias: inspect a Claude Code transcript (prefer `session continue --inspect`)',
+    )
+    read = commands.add_parser(
+        'read',
+        help='Compatibility alias: read a Claude Code page (prefer `session continue --cursor --json`)',
+    )
     for command in (inspect, read):
         command.add_argument('--transcript', type=Path, required=True, help='Path to a Claude Code JSONL transcript')
         command.add_argument('--view', choices=('full', 'layered'), default='full',

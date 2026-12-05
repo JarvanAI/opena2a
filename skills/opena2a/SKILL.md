@@ -172,23 +172,33 @@ to extract decisions, and `search` to find sessions. `opena2a handoff` and the
 corresponding `session-*` scripts remain compatibility aliases.
 
 Use a supplied provider and exact session ID or path directly. Search for the
-source when it is unknown. For a Claude Code transcript,
-use `opena2a session inspect --transcript <path>` and pass its `sha256` and
-`selection_id` to `opena2a session read` with the same transcript, view,
-history, and leaf. Follow `next_cursor` until `done`. In layered view,
-`deferred_reports` gives the pinned full-view arguments and character range
-for each report. Both commands select compacted sessions the way `continue`
-does; `--history full` keeps the earlier replies.
+source when it is unknown. Read any provider's transcript (Claude Code, Codex,
+Grok, Antigravity, Cursor) through the unified `opena2a session continue`
+command:
+
+- Short sessions: `opena2a session continue --file <path>` (or `--dir`/`--session`)
+  prints the cropped public dialogue directly.
+- Large or active sessions: first run `opena2a session continue --file <path> --inspect`
+  (optionally with `--view layered` or `--full`) to inspect size, `compactions`,
+  `limitations`, `deferred_reports`, `sha256`, and `selection_id`. Then read
+  pinned pages with `--sha256 <sha> --selection-id <id> --cursor <offset> --chars 12000 --json`
+  following `next_cursor` until `done`, or start from the end with `--tail --json`
+  and walk backward via `prev_cursor`.
+- In `--view layered`, long agent reports (>1200 chars) render as previews;
+  expand one with `--view full --sha256 <full_sha256> --cursor <full_start> --chars <len>`.
+- For Claude Code transcripts, `opena2a session inspect` and `opena2a session read`
+  remain compatibility aliases.
 
 An Orca hand-off prompt ("Continue work from the prior Orca session") names
-the original agent and gives a transcript path. Read that path with the
-commands above: `inspect` and `read` for Claude Code, `continue --file <path>`
-for the others. They select the public dialogue across compactions, which the
-raw file hides behind tool output; a Grok `chat_history.jsonl` path reads the
-full `updates.jsonl` beside it. In focused mode, start from the end of the
-selection and read back only as far as the task needs. Without a path, Orca
-sent only a recent terminal capture: `search` for a phrase from it within the
-original working directory's project, then read the matching session.
+the original agent and gives a transcript path. Read that path with
+`opena2a session continue --file <path>` (adding `--inspect`, `--tail`, or
+`--view layered` as needed) rather than parsing raw files directly. It selects
+the public dialogue across compactions, which raw files hide behind tool output;
+a Grok `chat_history.jsonl` path automatically reads the full `updates.jsonl`
+beside it. In focused mode, use `--tail --json` and step backward with
+`prev_cursor` only as far as the task needs. Without a path, Orca sent only a
+recent terminal capture: `search` for a phrase from it within the original
+working directory's project, then read the matching session.
 
 Use `continue --after <turn-id>` when an exact public turn anchor is available.
 For an unanchored takeover, the built-in reader reports `claude_branch_reader`

@@ -127,38 +127,37 @@ class GrokAdapter(BaseSessionAdapter):
         session_id = session_dir.name
         turns: List[UnifiedTurn] = []
         checkpoints: List[tuple] = []
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for lineno, line in enumerate(fh, 1):
-                if not any(marker in line for marker in _UPDATE_MARKERS):
+        for lineno, line in enumerate(self.open_regular_text(path).splitlines(), 1):
+            if not any(marker in line for marker in _UPDATE_MARKERS):
+                continue
+            try:
+                rec = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
+            update = params.get("update") if isinstance(params.get("update"), dict) else {}
+            kind = update.get("sessionUpdate")
+            ts = self.normalize_timestamp(rec.get("timestamp"))
+            if kind in ("user_message_chunk", "agent_message_chunk"):
+                content = update.get("content")
+                text = content.get("text") if isinstance(content, dict) else None
+                if not isinstance(text, str) or not text.strip():
                     continue
-                try:
-                    rec = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
-                update = params.get("update") if isinstance(params.get("update"), dict) else {}
-                kind = update.get("sessionUpdate")
-                ts = self.normalize_timestamp(rec.get("timestamp"))
-                if kind in ("user_message_chunk", "agent_message_chunk"):
-                    content = update.get("content")
-                    text = content.get("text") if isinstance(content, dict) else None
-                    if not isinstance(text, str) or not text.strip():
-                        continue
-                    role = TurnRole.USER if kind == "user_message_chunk" else TurnRole.ASSISTANT
-                    turns.append(
-                        UnifiedTurn(
-                            turn_id=f"grok_update_{lineno}",
-                            session_id=session_id,
-                            timestamp=ts,
-                            role=role,
-                            content=text.strip(),
-                            metadata={"sender": role.value},
-                        )
+                role = TurnRole.USER if kind == "user_message_chunk" else TurnRole.ASSISTANT
+                turns.append(
+                    UnifiedTurn(
+                        turn_id=f"grok_update_{lineno}",
+                        session_id=session_id,
+                        timestamp=ts,
+                        role=role,
+                        content=text.strip(),
+                        metadata={"sender": role.value},
                     )
-                elif kind == "compaction_checkpoint":
-                    checkpoints.append((len(turns), update.get("checkpoint_file"), ts, lineno))
+                )
+            elif kind == "compaction_checkpoint":
+                checkpoints.append((len(turns), update.get("checkpoint_file"), ts, lineno))
 
         if checkpoints:
             index, checkpoint_file, ts, lineno = checkpoints[-1]
@@ -180,6 +179,7 @@ class GrokAdapter(BaseSessionAdapter):
         return turns
 
     def parse_trajectory(self, path_or_id: Union[str, Path]) -> List[UnifiedTurn]:
+        self.last_parse_meta: Dict[str, Any] = {}
         p = self._resolve_file(path_or_id)
         if p.name == _UPDATES_FILE:
             return self._parse_updates(p)
@@ -188,6 +188,7 @@ class GrokAdapter(BaseSessionAdapter):
             # An updates log without message chunks falls back to the model view.
             if any(turn.role in (TurnRole.USER, TurnRole.ASSISTANT) for turn in turns):
                 return turns
+            self.last_parse_meta = {"limitations": ["chat_history_fallback"]}
         session_id = p.parent.name if p.name == "chat_history.jsonl" else p.stem
 
         data: Any

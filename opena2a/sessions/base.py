@@ -6,10 +6,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import stat
 from typing import Any, Dict, List, Optional, Union
 
 from opena2a.sessions.models import UnifiedTurn
+
+_MAX_SOURCE_BYTES = 128 * 1024 * 1024
 
 
 class BaseSessionAdapter(ABC):
@@ -68,26 +72,49 @@ class BaseSessionAdapter(ABC):
         return str(raw_ts)
 
     @staticmethod
-    def load_jsonl(file_path: Union[str, Path]) -> List[Dict[str, Any]]:
-        """Safely load JSONL file, ignoring empty lines."""
+    def open_regular_text(file_path: Union[str, Path], *, max_bytes: int = _MAX_SOURCE_BYTES) -> str:
+        """Read a regular non-symlink UTF-8 text file up to max_bytes."""
         path = Path(file_path)
-        if not path.is_file():
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError("invalid_transcript")
+            flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as source:
+                meta = os.fstat(source.fileno())
+                if not stat.S_ISREG(meta.st_mode):
+                    raise ValueError("invalid_transcript")
+                if meta.st_size > max_bytes:
+                    raise ValueError("transcript_too_large")
+                raw = source.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ValueError("transcript_too_large")
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError("invalid_transcript") from exc
+        return raw.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def load_jsonl(file_path: Union[str, Path], *, max_bytes: int = _MAX_SOURCE_BYTES) -> List[Dict[str, Any]]:
+        """Safely load a regular non-symlink JSONL file, ignoring empty lines."""
+        path = Path(file_path)
+        if not path.exists() and not path.is_symlink():
             return []
 
+        text = BaseSessionAdapter.open_regular_text(path, max_bytes=max_bytes)
         rows: List[Dict[str, Any]] = []
         has_input = False
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                has_input = True
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        rows.append(data)
-                except (ValueError, RecursionError):
-                    continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            has_input = True
+            try:
+                data = json.loads(line)
+                if isinstance(data, dict):
+                    rows.append(data)
+            except (ValueError, RecursionError):
+                continue
         if has_input and not rows:
             raise ValueError("corrupted_jsonl")
         return rows
