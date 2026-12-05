@@ -574,7 +574,8 @@ class LocalHost:
         environment = cache(self.environment)
         # Anchor the caller to the pane's process tree at the outermost claim.
         # Nested tool PTYs inherit that claim within the same lineage.
-        for root in reversed(chain):
+        for index in range(len(chain) - 1, -1, -1):
+            root = chain[index]
             if root.pid != root.session or not root.tty:
                 continue
             matches = [row for row in terminals if _claims_pane(environment(root), row)]
@@ -586,9 +587,22 @@ class LocalHost:
             return None
         row = matches[0]
         handle = row['handle']
+
+        def ancestor_handle(process):
+            try:
+                return environment(process).get('ORCA_TERMINAL_HANDLE')
+            except PermissionError:
+                # Non-dumpable service managers (e.g. systemd --user, sshd) own
+                # ttyless ancestor entries whose /proc/<pid>/environ is EACCES.
+                if process.tty:
+                    raise
+                return None
+
         if (sum(item.get('handle') == handle for item in terminals) != 1
                 or any(environment(process).get('ORCA_TERMINAL_HANDLE') not in (None, '', handle)
-                       for process in chain)):
+                       for process in chain[:index + 1])
+                or any(ancestor_handle(process) not in (None, '', handle)
+                       for process in chain[index + 1:])):
             return None
 
         # A claim outside the lineage is allowed only for the Orca shell of a
@@ -602,7 +616,7 @@ class LocalHost:
         if peers:
             shell_lineage = _parent_chain(shell, processes)
             if (not shell_lineage or root.start < shell.start
-                    or any(environment(parent).get('ORCA_TERMINAL_HANDLE') for parent in shell_lineage[1:])):
+                    or any(ancestor_handle(parent) for parent in shell_lineage[1:])):
                 return None
 
         if row.get('rootProcessId') not in (None, shell.pid):

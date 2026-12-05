@@ -76,6 +76,74 @@ class CallerIdentityTests(unittest.TestCase):
         self.process(103, 102, 'python3', 102, 16)
         self.assert_caller(103, 100)
 
+    def test_unreadable_ttyless_ancestor_allows_direct_and_nested_callers(self):
+        self.row['rootProcessId'] = 100
+        self.process(10, 1, 'systemd', 10, 0, row=None)
+        self.process(50, 10, 'orca-agents', 50, 0, row=None)
+        self.process(101, 100, 'agy', 100, 15)
+        self.process(102, 101, 'bash', 102, 16)
+        self.process(103, 102, 'opena2a', 102, 16)
+        real_env = self.host.environment
+
+        def env_with_unreadable_systemd(process):
+            if process.pid == 10:
+                raise PermissionError(13, 'Permission denied', '/proc/10/environ')
+            return real_env(process)
+
+        with patch.object(self.host, 'environment', side_effect=env_with_unreadable_systemd):
+            self.assert_caller(103, 100)
+
+    def test_unreadable_ttyless_ancestor_allows_wrapped_caller(self):
+        self.row['rootProcessId'] = 100
+        self.process(10, 1, 'systemd', 10, 0, row=None)
+        self.process(50, 10, 'orca-agents', 50, 0, row=None)
+        self.process(200, 10, 'claude', 200, 16, pane_var='ORCA_AGENT_PANE')
+        self.process(201, 200, 'opena2a', 201, 0)
+        real_env = self.host.environment
+
+        def env_with_unreadable_systemd(process):
+            if process.pid == 10:
+                raise PermissionError(13, 'Permission denied', '/proc/10/environ')
+            return real_env(process)
+
+        with patch.object(self.host, 'environment', side_effect=env_with_unreadable_systemd):
+            self.assert_caller(201, 200)
+
+    def test_unreadable_process_below_root_or_with_tty_is_rejected(self):
+        real_env = self.host.environment
+
+        def deny_pid(blocked):
+            def read_env(process):
+                if process.pid == blocked:
+                    raise PermissionError(13, 'Permission denied', f'/proc/{blocked}/environ')
+                return real_env(process)
+            return read_env
+
+        # Below root: even a ttyless unreadable process fails closed.
+        self.process(101, 100, 'claude', 100, 15)
+        self.process(102, 101, 'helper', 102, 0)
+        self.process(103, 102, 'opena2a', 102, 0)
+        with patch.object(self.host, 'environment', side_effect=deny_pid(102)):
+            self.assert_denied(103)
+
+        # Above root with a controlling tty: fails closed.
+        self.process(10, 1, 'login', 10, 17, row=None)
+        self.process(50, 10, 'orca-agents', 50, 0, row=None)
+        self.process(104, 100, 'opena2a', 100, 15)
+        with patch.object(self.host, 'environment', side_effect=deny_pid(10)):
+            self.assert_denied(104)
+
+        # Foreign handle above an unreadable ttyless bridge is still rejected,
+        # even when terminals only lists the claimed pane.
+        self.process(50, 1, 'orca-agents', 50, 0, row=None)
+        self.process(150, 50, 'zsh', 150, 17, row=self.other)
+        self.process(151, 150, 'helper', 151, 0, row=None)
+        self.process(200, 151, 'zsh', 200, 16)
+        self.process(201, 200, 'opena2a', 201, 0)
+        with patch.object(self.host, 'environment', side_effect=deny_pid(151)):
+            self.assert_denied(201)
+            self.assertIsNone(self.host._pane_binding(201, self.host.processes(), (self.row,)))
+
     def test_direct_shell_command_still_uses_its_session_leader(self):
         self.process(101, 100, 'opena2a', 100, 15)
         self.assert_caller(101, 100)
