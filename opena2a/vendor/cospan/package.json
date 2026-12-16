@@ -1,0 +1,104 @@
+{
+  "name": "cospan",
+  "version": "0.2.3",
+  "description": "Cross-harness coding agent orchestration CLI, plugin, and MCP server — connect Antigravity, Codex, Claude Code, DeepSeek Harness, and Grok Build via async delegation and programmable workflows (cospan-flow).",
+  "type": "module",
+  "exports": {
+    ".": "./src/cli.mjs",
+    "./flow": "./src/runtime/flow/index.mjs",
+    "./*": "./*"
+  },
+  "bin": {
+    "cospan": "./bin/cospan.mjs"
+  },
+  "icon": "./assets/icon.svg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/keli-wen/cospan.git"
+  },
+  "homepage": "https://github.com/keli-wen/cospan",
+  "bugs": "https://github.com/keli-wen/cospan/issues",
+  "keywords": [
+    "cospan",
+    "cospan-flow",
+    "cli",
+    "workflows",
+    "agentic-workflow",
+    "agent-orchestration",
+    "cross-harness",
+    "delegation",
+    "claude-code-plugin",
+    "codex-plugin",
+    "codex-cli",
+    "antigravity-plugin",
+    "dsh-plugin",
+    "grok-plugin",
+    "agent-skills",
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "deepseek-harness",
+    "grok",
+    "grok-build",
+    "multi-agent",
+    "coding-agent",
+    "orchestration",
+    "subagents",
+    "ai-agents",
+    "code-review",
+    "agentic-ai",
+    "developer-tools"
+  ],
+  "files": [
+    "assets/",
+    "bin/",
+    "src/",
+    "web/",
+    "skills/",
+    "dsh/",
+    ".antigravity-plugin/",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".grok-plugin/",
+    ".agents/",
+    ".mcp.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml",
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "listedByDefault": true
+    }
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "sync:ui": "node src/hosts/install/dsh-client-sync.mjs",
+    "test": "node tests/run.mjs"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.15.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-import-x": "^4.18.1",
+    "eslint-plugin-n": "^18.5.0",
+    "globals": "^17.14.0",
+    "jsdom": "^26.1.0",
+    "prettier": "^3.10.1"
+  }
+}

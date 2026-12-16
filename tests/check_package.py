@@ -49,7 +49,7 @@ def _clean_python_env():
     return env
 
 
-def _run(command, *, cwd, env=None, timeout=PROCESS_TIMEOUT):
+def _run(command, *, cwd, env=None, timeout=PROCESS_TIMEOUT, ok_exit_codes=(0,)):
     try:
         result = subprocess.run(
             command,
@@ -67,7 +67,7 @@ def _run(command, *, cwd, env=None, timeout=PROCESS_TIMEOUT):
             f'stdout: {_display_output(error.stdout)}\n'
             f'stderr: {_display_output(error.stderr)}'
         ) from None
-    if result.returncode != 0:
+    if result.returncode not in ok_exit_codes:
         raise CheckFailure(
             f'Command failed with exit code {result.returncode}: {command!r}\n'
             f'stdout: {_display_output(result.stdout)}\n'
@@ -270,7 +270,7 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
         raise CheckFailure('Wheel metadata is missing the JarvanAI repository URL.')
     if 'License-Expression: MIT AND Apache-2.0' not in metadata:
         raise CheckFailure('Wheel metadata is missing the mixed MIT and Apache-2.0 license expression.')
-    for license_file in ('LICENSE', 'LICENSE.agent-handoff'):
+    for license_file in ('LICENSE', 'LICENSE.agent-handoff', 'LICENSE.cospan'):
         if f'License-File: {license_file}\n' not in metadata:
             raise CheckFailure(f'Wheel metadata is missing {license_file}.')
     if not isinstance(packaged_snapshot, dict) or packaged_snapshot.get('demo') is not True:
@@ -281,6 +281,32 @@ def _check_wheel_contract(members, metadata, packaged_snapshot):
     agents = packaged_snapshot.get('agents')
     if not agents or any(set(agent) != public_fields for agent in agents):
         raise CheckFailure('Packaged demo agents do not match the public directory fields.')
+
+
+def _check_installed_subagent(entrypoint, package, *, cwd, env):
+    _run([str(entrypoint), 'subagent', '--help'], cwd=cwd, env=env, timeout=15)
+    subagent = package / 'subagent'
+    pin = json.loads((subagent / 'UPSTREAM_PIN.json').read_bytes())
+    vendor = package / 'vendor' / 'cospan'
+    installed = {path.relative_to(vendor).as_posix(): sha256(path.read_bytes()).hexdigest()
+                 for path in vendor.rglob('*') if path.is_file()}
+    if installed != pin['files'] or len(installed) != pin['file_count']:
+        raise CheckFailure('Installed subagent engine does not match its pinned files and SHA-256 digests.')
+    if not (subagent / 'mcp.mjs').is_file():
+        raise CheckFailure('Installed subagent wrapper is missing.')
+    isolated = {**env, 'OPENA2A_DATA_DIR': str(cwd / 'subagent-data')}
+    result = _run([str(entrypoint), 'subagent', 'mcp', '--list-tools'], cwd=cwd, env=isolated,
+                  timeout=15, ok_exit_codes=(0, 2))
+    if result.returncode == 2:
+        if result.stderr.startswith(('node_missing:', 'node_too_old:')):
+            print('Skipped installed subagent MCP listing because Node.js >= 20.6 is unavailable.')
+            return
+        raise CheckFailure(f'Installed subagent MCP failed: {_display_output(result.stderr)}')
+    tools = json.loads(result.stdout)
+    expected = {f'opena2a_subagent_{verb}' for verb in
+                ('send', 'wait', 'observe', 'continue', 'result', 'cancel', 'status', 'ask')}
+    if len(tools) != 8 or {tool['name'] for tool in tools} != expected:
+        raise CheckFailure('Installed subagent MCP tool listing does not match the expected tools.')
 
 
 def test_wheel_contains_daemon_package_rules_and_unit(members, entrypoint, *, cwd, env):
@@ -495,7 +521,7 @@ def check_package():
         wheel_path = wheels[0]
         with zipfile.ZipFile(wheel_path) as wheel:
             members = set(wheel.namelist())
-            for license_file in ('LICENSE', 'LICENSE.agent-handoff'):
+            for license_file in ('LICENSE', 'LICENSE.agent-handoff', 'LICENSE.cospan'):
                 paths = [name for name in members if name.endswith('/licenses/' + license_file)]
                 if len(paths) != 1 or wheel.read(paths[0]) != (REPO_ROOT / license_file).read_bytes():
                     raise CheckFailure(f'Wheel license file is absent or altered: {license_file}.')
@@ -573,6 +599,7 @@ def check_package():
             'opena2a_playbook_read', 'opena2a_capabilities_list',
         }:
             raise CheckFailure('Installed MCP tool listing does not match the expected tools.')
+        _check_installed_subagent(entrypoint, module_path.parent, cwd=temp, env=env)
         result = _run([str(entrypoint), 'agy', 'switch', '--help'], cwd=temp, env=env, timeout=15)
         if not all(flag in result.stdout for flag in ('--confirm', '--pause-until', '--event-id', '--step')):
             raise CheckFailure('Installed agy switch help is missing a supported option.')

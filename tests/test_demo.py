@@ -30,7 +30,7 @@ class DemoPreviewTests(unittest.TestCase):
         self.assertIn('version = "0.2.0a1"', text)
         metadata = tomllib.loads(text)['project']
         self.assertEqual(metadata['license'], 'MIT AND Apache-2.0')
-        self.assertEqual(metadata['license-files'], ['LICENSE', 'LICENSE.agent-handoff'])
+        self.assertEqual(metadata['license-files'], ['LICENSE', 'LICENSE.agent-handoff', 'LICENSE.cospan'])
         self.assertIn('readme = "README.md"', text)
         self.assertIn('name = "JarvanAI"', text)
         self.assertIn('https://github.com/JarvanAI/opena2a', text)

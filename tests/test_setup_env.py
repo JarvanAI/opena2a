@@ -29,6 +29,7 @@ class SetupTest(unittest.TestCase):
         self.addCleanup(self.env.stop)
         for var in ('OPENA2A_CONFIG_DIR', 'OPENA2A_DATA_DIR'):
             os.environ.pop(var, None)
+        os.environ['APPDATA'] = str(self.home / 'AppData' / 'Roaming')
         self.executable = str(self.home / "some user's %PATH% $ tools" / 'opena2a')
         self.options = {'home': self.home, 'which': {'opena2a': self.executable}.get}
         self.claude = self.home / '.claude.json'
@@ -52,7 +53,8 @@ class SetupTest(unittest.TestCase):
         result = probe_environment(home=self.home, which=found.get, platform='linux')
         tools = result['tools']
         self.assertEqual(set(tools), {'python', 'uv', 'orca', 'agentsview', 'claude', 'codex', 'agy',
-                                      'grok', 'cursor-agent', 'dsh', 'codex-auth', 'agy-auth', 'grok-switch', 'agyw'})
+                                      'grok', 'cursor-agent', 'dsh', 'codex-auth', 'agy-auth', 'grok-switch', 'agyw',
+                                      'node'})
         self.assertEqual(tools['python']['tier'], 'required')
         self.assertEqual(tools['python']['version'], '.'.join(map(str, sys.version_info[:3])))
         self.assertEqual(tools['orca']['tier'], 'orchestration')
@@ -65,7 +67,7 @@ class SetupTest(unittest.TestCase):
         self.assertIsNone(tools['agentsview']['path'])
         self.assertFalse(tools['agentsview']['reusable'])
         self.assertEqual(result['config_files'], {'accounts.toml': str(self.config / 'accounts.toml')})
-        self.assertEqual(result['mcp_configs'], {'claude': [], 'codex': [str(self.codex)],
+        self.assertEqual(result['mcp_configs'], {'claude': [], 'codex': [str(self.codex)], 'grok': [],
                                                  'antigravity': [str(self.isolated_agy)]})
         self.assertFalse(self.data.exists())
         self.assertFalse(self.claude.exists())

@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import plistlib
 import posixpath
+import re
 import shlex
 import shutil
 import sys
@@ -17,6 +18,7 @@ import tomllib
 from ._setup_files import backup_private, directory_template, json_bytes, load_json, write_private
 from .paths import config_dir, data_dir, use_path_home
 from .runner import is_gnome_orca, run_command
+from .subagent.runtime import node_path, node_version, node_version_ok, tool_path_dirs
 
 
 _DATA = Path(__file__).parent / 'data'
@@ -27,6 +29,7 @@ _CONFIG_FILES = (
 _TOOLS = {
     'python': ('required', 'Runs OpenA2A. Requires Python 3.11 or newer.'),
     'uv': ('optional', 'Installs and updates the OpenA2A CLI.'),
+    'node': ('optional', 'Runs opena2a subagent no-Orca cross-CLI delegation (requires Node.js >= 20.6).'),
     'orca': ('orchestration', 'Enables Orca dispatch and agent mail. Routing, quota, cost, session, MCP, '
                               'and web features still work standalone without Orca.'),
     'agentsview': ('optional', 'Provides session search and usage and cost observations.'),
@@ -51,15 +54,24 @@ class SetupError(Exception):
         super().__init__(code)
 
 
-def _mcp_paths(home: Path):
+def _mcp_paths(home: Path, platform=sys.platform):
     # Also include isolated homes whose config directory exists before their first MCP registration.
     agy_dirs = sorted((home / '.agyw' / 'homes').glob('*/.gemini/config'))
-    return {
+    paths = {
         'claude': [home / '.claude.json'],
         'codex': [home / '.codex' / 'config.toml'],
+        'grok': [home / '.grok' / 'config.toml'],
         'antigravity': [home / '.gemini' / 'config' / 'mcp_config.json',
                         *(path / 'mcp_config.json' for path in agy_dirs)],
     }
+    if platform == 'darwin':
+        desktop = home / 'Library' / 'Application Support'
+    elif platform == 'win32':
+        desktop = Path(os.environ.get('APPDATA') or home / 'AppData' / 'Roaming')
+    else:
+        return paths
+    paths['claude_desktop'] = [desktop / 'Claude' / 'claude_desktop_config.json']
+    return paths
 
 
 def _executable_path(path, platform):
@@ -71,7 +83,7 @@ def _executable_path(path, platform):
 
 
 def probe_environment(*, which=shutil.which, runner=run_command, home=None, platform=sys.platform):
-    """Locate executables and config files without invoking tools or reading private settings."""
+    """Locate local tools and configs, with a bounded Node.js version check."""
     user_home = Path(home) if home is not None else Path.home()
     with use_path_home(user_home) if home is not None else nullcontext():
         config, data = config_dir().absolute(), data_dir().absolute()
@@ -80,6 +92,8 @@ def probe_environment(*, which=shutil.which, runner=run_command, home=None, plat
     for name, (tier, impact) in _TOOLS.items():
         if name == 'python':
             path = sys.executable
+        elif name == 'node':
+            path = node_path(which, home=user_home, platform=platform)
         elif name == 'orca':
             path = which('orca-ide') or which(str(user_home / '.config' / 'orca' / 'cli' / 'bin' / 'orca-ide'))
             path = path or which('orca')
@@ -95,6 +109,8 @@ def probe_environment(*, which=shutil.which, runner=run_command, home=None, plat
             'impact': impact,
         }
     tools['python']['version'] = '.'.join(map(str, sys.version_info[:3]))
+    version = node_version(tools['node']['path'], runner) if tools['node']['path'] else None
+    tools['node'].update(version=version, reusable=node_version_ok(version))
 
     return {
         'mode': 'probe',
@@ -106,12 +122,16 @@ def probe_environment(*, which=shutil.which, runner=run_command, home=None, plat
         'data_dir_exists': data.is_dir(),
         'config_files': {name: str(config / name) for name in _CONFIG_FILES if (config / name).is_file()},
         'mcp_configs': {name: [str(path) for path in paths if path.is_file()]
-                        for name, paths in _mcp_paths(user_home).items()},
+                        for name, paths in _mcp_paths(user_home, platform).items()},
     }
 
 
 def _toml_string(value):
     return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
+
+
+def _toml_key(value):
+    return value if re.fullmatch(r'[A-Za-z0-9_-]+', value) else _toml_string(value)
 
 
 def _toml_value(value):
@@ -136,7 +156,73 @@ def _environment_toml(probe):
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
-def _mcp_registration(path, original, command):
+def _toml_mcp_edit(text, config, server_name, registration):
+    newline = '\r\n' if '\r\n' in text else '\n'
+    sections = {}
+    if registration is not None:
+        header = f'mcp_servers.{_toml_key(server_name)}'
+        values = dict(registration)
+        env = values.pop('env', None)
+        sections['root'] = (f'[{header}]' + newline +
+                            ''.join(f'{_toml_key(key)} = {_toml_value(value)}{newline}'
+                                    for key, value in values.items()))
+        if isinstance(env, dict):
+            sections['env'] = (f'[{header}.env]' + newline +
+                               ''.join(f'{_toml_key(key)} = {_toml_value(value)}{newline}'
+                                       for key, value in env.items()))
+        elif env is not None:
+            sections['root'] += f'env = {_toml_value(env)}{newline}'
+
+    headers = []
+    for match in re.finditer(r'^[ \t]*\[[^\r\n]*', text, re.MULTILINE):
+        try:
+            header_config = tomllib.loads(match[0])
+            # A header-shaped line inside a multi-line value is part of that value.
+            tomllib.loads(text[:match.start()])
+        except tomllib.TOMLDecodeError:
+            continue
+        server_table = header_config.get('mcp_servers', {})
+        kind = None
+        if isinstance(server_table, dict) and server_name in server_table:
+            table = server_table[server_name]
+            kind = 'root' if table == {} else 'env' if table == {'env': {}} else 'nested'
+        headers.append((match.start(), kind))
+
+    parts = []
+    cursor = 0
+    for index, (start, kind) in enumerate(headers):
+        if kind is None:
+            continue
+        end = headers[index + 1][0] if index + 1 < len(headers) else len(text)
+        parts.append(text[cursor:start])
+        parts.append(sections.pop(kind, ''))
+        # Keep comments, including those which introduce the following table.
+        parts.extend(line for line in text[start:end].splitlines(keepends=True)[1:]
+                     if not line.strip() or line.lstrip().startswith('#'))
+        cursor = end
+    parts.append(text[cursor:])
+    candidate = ''.join(parts)
+    if sections:
+        separator = (newline if candidate.endswith('\n') else newline * 2) if candidate else ''
+        candidate += separator + newline.join(sections.values())
+    try:
+        parsed = tomllib.loads(candidate)
+        if parsed == config:
+            return candidate
+    except tomllib.TOMLDecodeError:
+        pass
+
+    # An inline root table cannot be extended or removed with table headers.
+    root = text[:headers[0][0]] if headers else text
+    if not re.search(r"""^[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*=[ \t]*\{""",
+                     root, re.MULTILINE):
+        raise ValueError
+    candidate = ''.join(f'{_toml_string(key)} = {_toml_value(value)}{newline}' for key, value in config.items())
+    tomllib.loads(candidate)
+    return candidate
+
+
+def _edit_mcp(path, original, server_name, updates):
     is_toml = path.suffix == '.toml'
     key = 'mcp_servers' if is_toml else 'mcpServers'
     try:
@@ -151,32 +237,47 @@ def _mcp_registration(path, original, command):
         servers = config.setdefault(key, {})
         if not isinstance(servers, dict):
             raise ValueError
-        existing = servers.get('opena2a', {})
-        if not isinstance(existing, dict):
-            raise ValueError
-        registration = {**existing, 'command': command[0], 'args': command[1:]}
-        if 'opena2a' in servers and registration == existing:
-            return None
-        if is_toml and 'opena2a' not in servers:
-            # Preserve the original document when the configured TOML tables allow an appended section.
-            addition = '\n[mcp_servers.opena2a]\n' + '\n'.join(
-                f'{key} = {_toml_value(value)}' for key, value in registration.items()
-            ) + '\n'
-            candidate = text + '\n' + addition if text else addition.lstrip()
-            try:
-                tomllib.loads(candidate)
-            except tomllib.TOMLDecodeError:
-                pass  # An inline mcp_servers table can only be extended by re-serializing it.
-            else:
-                return candidate.encode('utf-8')
-        servers['opena2a'] = registration
+        registration = None
+        if updates is None:
+            if server_name not in servers:
+                return None
+            del servers[server_name]
+        else:
+            existing = servers.get(server_name, {})
+            if not isinstance(existing, dict):
+                raise ValueError
+            registration = {**existing, **updates}
+            if isinstance(existing.get('env'), dict) and isinstance(updates.get('env'), dict):
+                registration['env'] = {**existing['env'], **updates['env']}
+            if registration == existing:
+                return None
+            servers[server_name] = registration
         if is_toml:
-            candidate = ''.join(f'{_toml_string(key)} = {_toml_value(value)}\n' for key, value in config.items())
-            tomllib.loads(candidate)
-            return candidate.encode('utf-8')
+            return _toml_mcp_edit(text, config, server_name, registration).encode('utf-8')
         return json_bytes(config)
     except (ValueError, RecursionError, OverflowError):
         raise SetupError('mcp_config_invalid') from None
+
+
+def _mcp_registration(path, original, command, *, server_name='opena2a', env=None, extra_toml=None):
+    updates = {'command': command[0], 'args': command[1:]}
+    if env is not None:
+        updates['env'] = env
+    if path.suffix == '.toml' and extra_toml:
+        updates.update(extra_toml)
+    return _edit_mcp(path, original, server_name, updates)
+
+
+def _mcp_unregistration(path, original, *, server_name):
+    return _edit_mcp(path, original, server_name, None)
+
+
+def _gui_safe_path(home, platform, node):
+    current = [item for item in os.environ.get('PATH', '').split(os.pathsep) if item]
+    extra = [str(directory) for directory in tool_path_dirs(home, platform) if directory.is_dir()]
+    node_dir = (PureWindowsPath(node).parent
+                if platform == 'win32' and PureWindowsPath(node).is_absolute() else Path(node).parent)
+    return os.pathsep.join(dict.fromkeys([str(node_dir), *current, *extra]))
 
 
 def _unit_arg(value):
@@ -470,7 +571,7 @@ def _service_files(platform, home, config, data, command, service_dir, *, web_po
 
 def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, init_config=True, bundle_path=None,
                 web_port=None, which=shutil.which, runner=run_command, home=None, platform=sys.platform,
-                service_dir=None):
+                service_dir=None, with_subagent=False, unregister_mcp=None):
     """Plan or apply setup, keeping existing starter files and service definitions."""
     probe = probe_environment(which=which, runner=runner, home=home, platform=platform)
     config, data = Path(probe['config_dir']), Path(probe['data_dir'])
@@ -492,14 +593,43 @@ def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, ini
 
     environment = config / 'environment.toml'
     changes = {}
-    if register_mcp:
-        for paths in _mcp_paths(user_home).values():
+    node = probe['tools']['node']
+    subagent_skipped = {}
+    subagent_env = None
+    if register_mcp and with_subagent:
+        if node['reusable']:
+            subagent_env = {'PATH': _gui_safe_path(user_home, platform, node['path'])}
+        else:
+            subagent_skipped['subagent_skipped'] = {
+                'code': 'node_too_old' if node['installed'] else 'node_missing',
+                'version': node['version'],
+            }
+    if unregister_mcp == 'subagent':
+        unregister_mcp = 'opena2a-subagent'
+    if register_mcp or unregister_mcp:
+        for client, paths in _mcp_paths(user_home, platform).items():
             for path in paths:
                 if not path.parent.is_dir():
                     continue
                 original = path.read_bytes() if os.path.lexists(path) else None
-                content = _mcp_registration(path, original, [*command, 'mcp', '--serve'])
-                if content is not None:
+                content = original
+                if register_mcp:
+                    content = _mcp_registration(path, content, [*command, 'mcp', '--serve']) or content
+                if subagent_env:
+                    client_env = ({**subagent_env, 'OPENA2A_SUBAGENT_WAIT_CAP_SEC': '45'}
+                                  if client == 'claude_desktop' else subagent_env)
+                    extra_toml = {'startup_timeout_sec': 60, 'tool_timeout_sec': 1800}
+                    if client == 'codex':
+                        extra_toml['env_vars'] = ['OPENA2A_SUBAGENT_DEPTH', 'OPENA2A_SUBAGENT_MAX_DEPTH']
+                    content = _mcp_registration(
+                        path, content, [*command, 'subagent', 'mcp'], server_name='opena2a-subagent',
+                        env=client_env, extra_toml=extra_toml,
+                    ) or content
+                if unregister_mcp and content is not None:
+                    removed = _mcp_unregistration(path, content, server_name=unregister_mcp)
+                    if removed is not None:
+                        content = removed
+                if content != original:
                     changes[path] = (original, content)
 
     bundle = None
@@ -542,4 +672,5 @@ def apply_setup(*, register_mcp=False, install_service=False, dry_run=False, ini
         'would_write': bundle_writes + [str(path) for path in (*creates, environment, *changes)
                                        if str(path) not in skipped],
         'skipped_existing': list(dict.fromkeys(skipped)), 'backups': backups, 'service': service, 'bundle': bundle,
+        **subagent_skipped,
     }

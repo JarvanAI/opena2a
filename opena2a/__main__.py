@@ -27,6 +27,7 @@ commands:
   session     Search, distill, hand off, continue, inspect, read, or relocate sessions.
   setup       Probe local dependencies or apply setup.
   strategy    Inspect, check, and compare routing strategy.
+  subagent    Delegate work to standalone CLI agents.
 
 Run opena2a <command> --help for command-specific usage.
 """
@@ -75,6 +76,9 @@ def main(argv=None):
     if args_list and args_list[0] == 'mcp':
         from . import cli_mcp
         return cli_mcp.main(args_list[1:])
+    if args_list and args_list[0] == 'subagent':
+        from . import cli_subagent
+        return cli_subagent.main(args_list[1:])
     if args_list and args_list[0] == 'models':
         from . import cli_models
         return cli_models.main(args_list[1:])

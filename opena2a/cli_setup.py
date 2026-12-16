@@ -14,6 +14,9 @@ def main(argv=None):
     parser.add_argument('--no-init-config', action='store_true', help='skip starter configuration files on apply')
     parser.add_argument('--bundle', metavar='PATH', help='import a portable bundle before creating starter files')
     parser.add_argument('--register-mcp', action='store_true', help='register OpenA2A with local MCP clients on apply')
+    parser.add_argument('--with-subagent', action='store_true',
+                        help='also register the cross-CLI delegation server (requires Node.js 20.6)')
+    parser.add_argument('--unregister-mcp', metavar='NAME', help='remove a named MCP server on apply')
     parser.add_argument('--install-service', action='store_true', help='generate local service definitions on apply')
     parser.add_argument('--web-port', type=int, metavar='PORT', help='listening port for the generated web service')
     parser.add_argument('--dry-run', action='store_true', help='preview --apply without writing files')
@@ -26,7 +29,8 @@ def main(argv=None):
         if args.apply:
             result = apply_setup(register_mcp=args.register_mcp, install_service=args.install_service,
                                  dry_run=args.dry_run, init_config=not args.no_init_config, bundle_path=args.bundle,
-                                 web_port=args.web_port)
+                                 web_port=args.web_port, with_subagent=args.with_subagent,
+                                 unregister_mcp=args.unregister_mcp)
         else:
             result = probe_environment()
     except (SetupError, OSError) as error:
@@ -44,7 +48,7 @@ def main(argv=None):
     print(f'OpenA2A setup ({result["mode"]}, {result["platform"]})')
     for name, tool in result['tools'].items():
         status = tool['path'] if tool['reusable'] else 'unavailable'
-        version = f' {tool["version"]}' if 'version' in tool else ''
+        version = f' {tool["version"]}' if tool.get('version') else ''
         print(f'  {name}{version} ({tool["tier"]})  {status}')
         if name == 'orca' and not tool['reusable']:
             print(f'    {tool["impact"]}')
@@ -62,6 +66,8 @@ def main(argv=None):
         print(f'  Kept existing {path}')
     for path in result.get('backups', ()):
         print(f'  Backup {path}')
+    if skipped := result.get('subagent_skipped'):
+        print(f'  Skipped opena2a-subagent ({skipped["code"]}). Requires Node.js 20.6 or newer.')
     if service := result.get('service'):
         if service.get('reason'):
             print(f'  {service["reason"]}')
