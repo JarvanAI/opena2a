@@ -181,7 +181,7 @@ class EvalSeamRecommendTests(unittest.TestCase):
         self.assertEqual({(item['model'], item['effort']) for item in shortlist},
                          {('gpt-6.2-sol', 'high'), ('gpt-6.2-sol', 'medium')})
 
-        empty = self.route(models, accounts, pin='codex/gpt-6.2-astra/high')
+        empty = self.route(models, accounts, pin='codex/gpt-6.3-astra/high')
         self.assertIsNone(empty['primary'])
         self.assertEqual(empty['fallbacks'], [])
         self.assertIn('pin_model_mismatch', {row['fact'] for row in empty['excluded']})
@@ -220,17 +220,17 @@ class EvalSeamRecommendTests(unittest.TestCase):
         models = [
             combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini'),
             combo('antigravity', 'claude-opus-5-5', 'high', 'high', pool='claude-gpt'),
-            combo('codex', 'gpt-6.2-astra', 'high', 'high'),
+            combo('codex', 'gpt-6.3-astra', 'high', 'high'),
         ]
         accounts = [ULTRA, CODEX]
         anthropic = self.route(models, accounts, task='design', exclude=('anthropic',))
         self.assertIn(('claude-opus-5-5', 'high', 'vendor_excluded'), facts(anthropic))
         self.assertEqual(
             {(item['agent'], item['model']) for item in (anthropic['primary'], *anthropic['fallbacks'])},
-            {('antigravity', 'gemini-4-neon'), ('codex', 'gpt-6.2-astra')},
+            {('antigravity', 'gemini-4-neon'), ('codex', 'gpt-6.3-astra')},
         )
         openai = self.route(models, accounts, task='design', exclude=('openai',))
-        self.assertIn(('gpt-6.2-astra', 'high', 'vendor_excluded'), facts(openai))
+        self.assertIn(('gpt-6.3-astra', 'high', 'vendor_excluded'), facts(openai))
         self.assertNotIn('codex', {item['agent'] for item in (openai['primary'], *openai['fallbacks'])})
         harness = self.route(models, accounts, task='design', exclude=('antigravity',))
         self.assertEqual(harness['primary']['agent'], 'codex')

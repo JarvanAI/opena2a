@@ -130,7 +130,7 @@ summary = "Fixture private rule summary"
         variants = (
             ('model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra"',
              'model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "pro"'),
-            ('model = "codex/gpt-6.2-astra/high", pool', 'model = "codex/gpt-6.2-astra/xhigh", pool'),
+            ('model = "codex/gpt-6.3-astra/high", pool', 'model = "codex/gpt-6.3-astra/xhigh", pool'),
         )
         proposed = self.root / 'proposed-rules.toml'
         for before, after in variants:

@@ -344,7 +344,7 @@ summary = "Legacy security specialty expectation"
         self.assertTrue(diff.has_substantive_changes)
         view = strategy_view(self.folder)
         self.assertEqual(view['snapshot'], new_name)
-        self.assertEqual(view['rules_version'], 15)
+        self.assertEqual(view['rules_version'], 16)
         self.assertEqual(view['comparison']['from'], old_name)
         self.assertEqual(len(view['routes']), 9)
         removed_by_key = {
@@ -365,7 +365,7 @@ summary = "Legacy security specialty expectation"
         )
         v13_text = re.sub(
             r'(?m)^task_models = \{ design = \["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh".*$',
-            'task_models = { research = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/gemini-4-carbon/high"] }',
+            'task_models = { research = ["codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], 3d = ["codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-carbon/high"], frontier = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "codex/gpt-6.3-astra/max", "antigravity/gemini-4-carbon/high"] }',
             v13_text,
         )
         v13_text = re.sub(
@@ -411,17 +411,17 @@ summary = "Legacy security specialty expectation"
         )
         cache = self.root.parent / 'codex-v.json'
         cache.write_text(json.dumps({'models': [
-            {'slug': 'gpt-6.2-astra', 'visibility': 'list', 'supported_reasoning_levels': ['high', 'xhigh']},
+            {'slug': 'gpt-6.3-astra', 'visibility': 'list', 'supported_reasoning_levels': ['high', 'xhigh']},
         ]}), encoding='utf-8')
         with closing(open_db()) as conn:
             collect(conn, agents=['codex'], codex_cache_path=cache, now=now)
             collect(conn, agents=['antigravity'], now=now,
                     runner=lambda _: 'gemini-4-neon-high\tNeon\ngemini-4-neon-xhigh\tNeonX')
             save_aa_snapshot(conn, 5, [
-                {'slug': 'gpt-6-2-astra-high', 'name': 'gpt-6.2-astra',
-                 'evaluations': {'artificial_analysis_intelligence_index': 60}},
-                {'slug': 'gpt-6-2-astra-xhigh', 'name': 'gpt-6.2-astra',
-                 'evaluations': {'artificial_analysis_intelligence_index': 63}},
+                {'slug': 'gpt-6-3-astra-high', 'name': 'gpt-6.3-astra',
+                 'evaluations': {'artificial_analysis_intelligence_index': 61}},
+                {'slug': 'gpt-6-3-astra-xhigh', 'name': 'gpt-6.3-astra',
+                 'evaluations': {'artificial_analysis_intelligence_index': 62}},
                 {'slug': 'gemini-4-neon-high', 'name': 'gemini-4-neon',
                  'evaluations': {'artificial_analysis_intelligence_index': 59}},
                 {'slug': 'gemini-4-neon-xhigh', 'name': 'gemini-4-neon',
@@ -436,7 +436,7 @@ summary = "Legacy security specialty expectation"
             rules_v2.write_text(
                 RULES_PATH.read_text(encoding='utf-8').replace(
                     'investigation = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"]',
-                    'investigation = ["codex/gpt-6.2-astra/xhigh"]',
+                    'investigation = ["codex/gpt-6.3-astra/xhigh"]',
                 ),
                 encoding='utf-8',
             )

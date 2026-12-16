@@ -13,7 +13,7 @@ from typing import Any, Callable, NamedTuple
 from .. import runner
 from ..timeutil import format_utc
 
-EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
 EFFORT_ORDER = {effort: idx for idx, effort in enumerate(EFFORTS)}
 AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh')
 STATIC_AGENTS = frozenset({'claude', 'dsh'})

@@ -26,7 +26,7 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules(routing.RULES_PATH)
-        self.assertEqual(rules.version, 15)
+        self.assertEqual(rules.version, 16)
         self.assertTrue(rules.orthogonal_routing)
         self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
@@ -35,7 +35,7 @@ class RouteRulesTests(unittest.TestCase):
         })
         self.assertEqual(rules.daily_tiers, ('medium', 'high'))
         self.assertEqual([item.model for item in rules.daily_models],
-                         ['gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon', 'claude-opus-5-5'])
+                         ['gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon', 'claude-opus-5-5'])
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
         self.assertEqual(rules.super_tasks, {'design', 'review', 'investigation'})
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
@@ -103,7 +103,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
-            ('version = 15', 'version = "fixture@example.com"', 'field'),
+            ('version = 16', 'version = "fixture@example.com"', 'field'),
             ('grok-4.7[context=500k,reasoning_effort=high,fast=false]', 'grok-4.7[context=500k;rm -rf /]', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),
@@ -183,16 +183,16 @@ text = "unnumbered record"
 
     def test_super_task_selectors_are_validated_against_the_allowed_pool(self):
         contents = self.rules_without_task_models_or_defaults().replace(
-            '[blocked]\nmodels = [', '[blocked]\nmodels = [\n  "codex/gpt-6.2-astra/max",',
+            '[blocked]\nmodels = [', '[blocked]\nmodels = [\n  "codex/gpt-6.3-astra/max",',
         ).replace('[super]', '[super]\ntask_defaults = { design = ["antigravity/gemini-4-neon/xhigh"] }')
         for fields, code in (
             ('task_models = []', 'field'),
-            ('task_models = { implement = ["codex/gpt-6.2-astra/high"] }', 'field'),
+            ('task_models = { implement = ["codex/gpt-6.3-astra/high"] }', 'field'),
             ('task_models = { review = [] }', 'combination'),
-            ('task_models = { review = "codex/gpt-6.2-astra/high" }', 'combination'),
+            ('task_models = { review = "codex/gpt-6.3-astra/high" }', 'combination'),
             ('task_models = { review = ["codex/gpt-6.2-sol/high"] }', 'combination'),
-            ('task_models = { review = ["codex/gpt-6.2-astra/max"] }', 'combination'),
-            ('task_models = { review = ["codex/gpt-6.2-astra"] }', 'combination'),
+            ('task_models = { review = ["codex/gpt-6.3-astra/max"] }', 'combination'),
+            ('task_models = { review = ["codex/gpt-6.3-astra"] }', 'combination'),
             ('task_models = { design = ["antigravity/gemini-4-neon/high"] }', 'combination'),
         ):
             with self.subTest(fields=fields):
@@ -217,9 +217,9 @@ text = "unnumbered record"
             ('difficulties = ["hard"]', 'difficulties = ["extreme"]', 'field'),
             ('difficulties = ["hard"]', 'difficulties = ["standard"]', 'field'),
             ('difficulties = ["hard"]', 'difficulties = ["standard", "hard"]', 'field'),
-            ('models = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
+            ('models = ["codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high"]',
              'models = ["codex/gpt-6.2-sol/high"]', 'combination'),
-            ('defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]',
+            ('defaults = ["codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high"]',
              'defaults = ["antigravity/gemini-4-neon/xhigh"]', 'combination'),
         ):
             with self.subTest(after=after):

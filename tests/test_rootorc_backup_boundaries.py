@@ -149,13 +149,13 @@ class BackupBoundaries(unittest.TestCase):
                   'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
                   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n')
         cache = self.root / 'models.json'
-        cache.write_text(json.dumps({'models': [{'slug': 'gpt-6.2-astra', 'visibility': 'list',
+        cache.write_text(json.dumps({'models': [{'slug': 'gpt-6.3-astra', 'visibility': 'list',
                                                 'supported_reasoning_levels': ['high', 'xhigh']}]}), encoding='utf-8')
         collect(self.conn, agents=['antigravity', 'codex', 'claude'], runner=lambda argv: output, now=NOW,
                 codex_cache_path=cache)
         routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
         self.assertEqual([(row['model'], row['effort']) for row in routes],
-                         [('gemini-4-neon', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.2-astra', 'high')])
+                         [('gemini-4-neon', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.3-astra', 'high')])
         self.assertEqual(routes[0]['effort'], 'high')
 
     def test_account_query_is_host_local_and_fenced(self):

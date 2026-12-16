@@ -21,3 +21,15 @@ description: 响应“核对策略”“核对AR”或“策略核对”时，�
 1. 读取私有 `rsi.toml` 和本技能。将请求转成具体的字段或工作流文字变更。用旧到新对比说明它怎样改变触发输入、渠道、按类节流、基线、保护范围或触发语。`[llm_review]` 的启用开关、模型、调用限额和通知策略走同一套对比与 Human 审批。
 2. 取得 Human 对这次机制改动的明确同意后，再应用所批配置或技能文字。触发语变更时同步前置描述，使客户端能发现它。保持私有文件 0600。
 3. 验证配置可读，按本轮授权检查受影响的流程。把这次机制改动单独写入同一私有决策目录。把规则更新与机制更新的审批各自绑定到对应的差异。
+
+## 同家族代际模型自动升级规则（Human 2026-12-16 确认，模式 A）
+
+当 Human 发出“扫描并更新”或例行模型/AA 扫描发现**同家族、同定位**新代模型上线时（如 `gpt-6.2-astra -> gpt-6.3-astra`、`gpt-6.1-sol -> gpt-6.2-sol`、`grok-4.6 -> grok-4.7-build-fast`）：
+
+1. **自动直接升级条件**：新代模型已在本地 CLI inventory 中可用、与旧代属同家族同定位（不跨定位替换，如不用 Astra 替 Sol、不用非 Fast 替 Fast），且新鲜 AA 快照中关键路由档位无明显倒退。
+2. **默认动作**：
+   - 先备份私有配置（`.bak-YYYYMMDD`），全量将活跃策略（`strategies/*.toml`、`recommend.toml`）与 `strategy-expectations.toml` 中的旧代切换为新代，并把旧代加入 `exclude_models` 与 `exclude` 期望守门。
+   - 在私有 `labels.toml` 中将旧代标为 `forbidden`（`reason = "superseded"`），同时为新代**继承同家族旧代的档位禁用标签**（如 Astra `low`/`medium` 的 `lazy` 禁令）。
+   - 新代新增的未知 effort 档位（如 `persistent`）默认**不自动纳入**常规路由；结合 AA 拐点（`knee`）与实测评估后再决定是否单独标注或启用。
+   - 同步补齐公开仓 `aa-map.toml`（保留旧代映射以兼容历史与标签校验），跑通 `strategy snapshot` → `strategy check` → `strategy confirm`，写私有决策记录（0600）后向 Human 汇报前后 diff 与校验结果。
+3. **停止确认边界**：若新代出现 AA 关键档位明显倒退、订阅/档位结构变更、存在跨定位歧义，或 Human 通过 `labels.toml` 显式回退，则停下先给出草案请 Human 确认再改配置。

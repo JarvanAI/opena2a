@@ -213,6 +213,48 @@ pool = "default"
 
 [[entries]]
 agent = "codex"
+model = "gpt-6.3-astra"
+effort = "low"
+aa_slug = "gpt-6-3-astra-low"
+pool = "default"
+
+[[entries]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+aa_slug = "gpt-6-3-astra-medium"
+pool = "default"
+
+[[entries]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+aa_slug = "gpt-6-3-astra-high"
+pool = "default"
+
+[[entries]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "xhigh"
+aa_slug = "gpt-6-3-astra-xhigh"
+pool = "default"
+
+[[entries]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "max"
+aa_slug = "gpt-6-3-astra"
+pool = "default"
+
+[[entries]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "persistent"
+aa_slug = "gpt-6-3-astra-persistent"
+pool = "default"
+
+[[entries]]
+agent = "codex"
 model = "gpt-6.2-astra"
 effort = "low"
 aa_slug = "gpt-6-2-astra-low"

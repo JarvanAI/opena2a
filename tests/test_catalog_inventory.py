@@ -46,7 +46,7 @@ class CatalogInventoryTests(unittest.TestCase):
         self.addCleanup(self.conn.close)
 
     def test_efforts_order(self):
-        self.assertEqual(EFFORTS, ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'))
+        self.assertEqual(EFFORTS, ('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'))
 
     def test_parse_agy_effort_and_orchestrator(self):
         text = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')

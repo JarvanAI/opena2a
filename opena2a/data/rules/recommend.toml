@@ -1,31 +1,31 @@
-version = 15
+version = 16
 
 [rootorc]
 chain = [
   { model = "antigravity/gemini-4-neon/high", pool = "gemini" },
   { model = "claude/opus/high", pool = "default", plan = "pro" },
   { model = "antigravity/claude-opus-5-5", pool = "claude-gpt", plan = "ultra" },
-  { model = "codex/gpt-6.2-astra/high", pool = "default" },
+  { model = "codex/gpt-6.3-astra/high", pool = "default" },
 ]
 
 [daily]
 tasks = ["design", "review", "investigation"]
 tiers = ["medium", "high"]
-models = ["codex/gpt-6.2-sol", "codex/gpt-6.2-astra", "antigravity/gemini-4-neon", "antigravity/claude-opus-5-5/high"]
+models = ["codex/gpt-6.2-sol", "codex/gpt-6.3-astra", "antigravity/gemini-4-neon", "antigravity/claude-opus-5-5/high"]
 defaults = ["antigravity/gemini-4-neon/high"]
-exclude_models = ["codex/gpt-6-astra", "antigravity/gemini-4-carbon"]
-task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.2-astra/high", "antigravity/claude-opus-5-5/high"], review = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
-task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.2-astra/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
+exclude_models = ["codex/gpt-6-astra", "codex/gpt-6.2-astra", "antigravity/gemini-4-carbon"]
+task_models = { design = ["antigravity/gemini-4-neon/high", "codex/gpt-6.3-astra/high", "antigravity/claude-opus-5-5/high"], review = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"], investigation = ["antigravity/gemini-4-neon/medium", "codex/gpt-6.2-sol"] }
+task_defaults = { design = ["antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.3-astra/high"], investigation = ["antigravity/gemini-4-neon/medium"] }
 
 [super]
 tasks = ["design", "review", "investigation"]
 tiers = ["frontier"]
-models = ["codex/gpt-6.2-astra", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon"]
+models = ["codex/gpt-6.3-astra", "antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon"]
 defaults = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"]
 allow_discouraged = ["antigravity/gemini-4-neon/xhigh"]
 specialty_models = ["antigravity/gemini-4-carbon"]
-task_models = { design = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"], investigation = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"], review = ["codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"] }
-task_defaults = { design = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.2-astra/xhigh", "codex/gpt-6.2-astra/max", "codex/gpt-6.2-astra/high"] }
+task_models = { design = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "codex/gpt-6.3-astra/max", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"], investigation = ["antigravity/gemini-4-neon/high", "antigravity/gemini-4-neon/xhigh", "codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "codex/gpt-6.3-astra/max", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"], review = ["codex/gpt-6.3-astra/xhigh", "codex/gpt-6.3-astra/max", "codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "antigravity/gemini-4-carbon/high"] }
+task_defaults = { design = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"], investigation = ["antigravity/gemini-4-neon/xhigh", "antigravity/gemini-4-neon/high"], review = ["codex/gpt-6.3-astra/xhigh", "codex/gpt-6.3-astra/max", "codex/gpt-6.3-astra/high"] }
 
 [domains.security]
 difficulties = ["hard"]
@@ -33,8 +33,8 @@ description = "安全专长：在 hard 难度下为 Antigravity Ultra 额外解�
 
 [domains.3d]
 difficulties = ["hard"]
-models = ["codex/gpt-6.2-astra/high", "codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]
-defaults = ["codex/gpt-6.2-astra/xhigh", "antigravity/gemini-4-neon/high"]
+models = ["codex/gpt-6.3-astra/high", "codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high"]
+defaults = ["codex/gpt-6.3-astra/xhigh", "antigravity/gemini-4-neon/high"]
 description = "三维建模与渲染专长：在 hard 难度下限制 Neon 为 high（不升 xhigh），配 Astra high/xhigh。"
 
 [worker]
@@ -134,7 +134,7 @@ push_min_credits = 2
 
 [rules.R-rootorc-chain]
 basis = "Reference policy"
-premise = "Reference rootorc fallback chain: Antigravity Neon high, Claude Pro Opus 5.5 high, Ultra Antigravity Opus 5.5, and Codex Astra high. Override locally in ~/.config/opena2a/recommend.toml."
+premise = "Reference rootorc fallback chain: Antigravity Neon high, Claude Pro Opus 5.5 high, Ultra Antigravity Opus 5.5, and Codex GPT-6.3 Astra high (superseded GPT-6.2 Astra excluded). Override locally in ~/.config/opena2a/recommend.toml."
 confirm_with_human = true
 
 [rules.R-plan-exclusions]
@@ -144,7 +144,7 @@ confirm_with_human = true
 
 [rules.R-daily-medium]
 basis = "Reference policy"
-premise = "Standard suborc pool (difficulty=standard): design prefers Neon high with Codex Astra high and Ultra Antigravity Opus 5.5 high; closed-book review defaults to a single strong reviewer (Codex Astra high first) or clean cross-family review via --exclude-vendor rather than a default 3-family triad (ADR 0011); investigation uses Neon medium and Codex Sol."
+premise = "Standard suborc pool (difficulty=standard): design prefers Neon high with Codex GPT-6.3 Astra high and Ultra Antigravity Opus 5.5 high; closed-book review defaults to a single strong reviewer (Codex GPT-6.3 Astra high first) or clean cross-family review via --exclude-vendor rather than a default 3-family triad (ADR 0011); investigation uses Neon medium and Codex Sol; superseded GPT-6/GPT-6.2 Astra are excluded."
 confirm_with_human = true
 
 [rules.R-a2aops-route]
@@ -153,7 +153,7 @@ premise = "a2aops uses DeepSeek Flash in the dedicated DSH headless operations h
 
 [rules.R-super-pool]
 basis = "Reference policy"
-premise = "Hard suborc pool (difficulty=hard): design/investigation prefers Ultra Neon xhigh (or Neon high) alongside Astra high/xhigh/max and Ultra Antigravity Opus 5.5 high; review prefers Astra xhigh/max/high first."
+premise = "Hard suborc pool (difficulty=hard): design/investigation prefers Ultra Neon xhigh (or Neon high) alongside GPT-6.3 Astra high/xhigh/max and Ultra Antigravity Opus 5.5 high; review prefers GPT-6.3 Astra xhigh/max/high first; superseded GPT-6.2 Astra is excluded."
 confirm_with_human = true
 
 [rules.R-specialty]
