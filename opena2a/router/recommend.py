@@ -314,8 +314,9 @@ def _eligible(row: dict, request: RouteRequest, rules: RouteRules) -> tuple[str,
         if (tier not in rules.super_tiers and not explicit_override) or not _matches(rules.super_models, combo):
             return 'R-super-pool', 'super_pool_ineligible', 0, False
         if is_specialty_model:
-            return 'R-specialty', 'role_eligible', 0, True
-        return 'R-super-pool', 'role_eligible', 1, False
+            spec_priority = next((idx for idx, sel in enumerate(rules.specialty_models) if sel.matches(combo)), 0)
+            return 'R-specialty', 'role_eligible', spec_priority, True
+        return 'R-super-pool', 'role_eligible', max(len(rules.specialty_models), 1), False
     fact = 'role_eligible'
     if _matches(rules.daily_blocked, combo):
         fact = 'special_purpose_only'
@@ -335,8 +336,10 @@ def _pool(account: Account, model: str, catalog_pool: str) -> str:
 
 
 def _identity(account: Account, active: dict[str, ActiveAccount]) -> tuple[bool, str | None, str | None]:
-    if not account.tracked and account.agent != 'dsh':
+    if not account.tracked and account.agent not in ('dsh', 'opencode'):
         return False, 'account_untracked', None
+    if not account.tracked:
+        return False, None, None
     state = active.get(account.agent)
     if state is None:
         return False, None, None
@@ -521,8 +524,11 @@ def recommend(
 
     def choices(role, excluded):
         role_request = replace(request, role=role)
+        suborc_agents = tuple(dict.fromkeys(
+            ('codex', 'antigravity', *(selector.agent for selector in (*rules.daily_models, *rules.super_models))),
+        ))
         agents = {
-            'rootorc': rules.rootorc_agents, 'suborc': ('codex', 'antigravity'), 'worker': rules.worker_agents,
+            'rootorc': rules.rootorc_agents, 'suborc': suborc_agents, 'worker': rules.worker_agents,
         }[role]
         role_rule = {'rootorc': rules.rootorc_rule, 'suborc': 'R-daily-medium', 'worker': 'R-worker-order'}[role]
         fixed_rootorc_order = role == 'rootorc' and bool(rules.rootorc_chain)
@@ -542,7 +548,7 @@ def recommend(
                     for account in agent_accounts if account.is_paused(today)
                 )
             rows = [row for row in catalog.rows if row['agent'] == agent
-                    and valid_model_id(row['model']) and valid_model_id(row['cli_model_id'], allow_space=True)
+                    and valid_model_id(row['model']) and valid_model_id(row['cli_model_id'], allow_space=True, allow_params=True)
                     and (row['effort'] is None or row['effort'] in EFFORTS)]
             if not agent_accounts or not rows:
                 if excluded is not None:

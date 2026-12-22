@@ -111,6 +111,84 @@ agent = "antigravity"
 model = "gemini-pro-orchestrator-argon"
 pool = "gemini"
 
+# --- opencode (gemini pool, #variant efforts) ---
+[[entries]]
+agent = "opencode"
+model = "gemini-4-neon"
+effort = "low"
+aa_slug = "gemini-4-neon-low"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-neon"
+effort = "medium"
+aa_slug = "gemini-4-neon-medium"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-neon"
+effort = "high"
+aa_slug = "gemini-4-neon-high"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-neon"
+effort = "xhigh"
+aa_slug = "gemini-4-neon"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-carbon"
+effort = "low"
+aa_slug = "gemini-4-carbon-low"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-carbon"
+effort = "medium"
+aa_slug = "gemini-4-carbon-medium"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-carbon"
+effort = "high"
+aa_slug = "gemini-4-carbon"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-hydrogen"
+effort = "low"
+aa_slug = "gemini-4-hydrogen-low"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-hydrogen"
+effort = "medium"
+aa_slug = "gemini-4-hydrogen-medium"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-hydrogen"
+effort = "high"
+aa_slug = "gemini-4-hydrogen-high"
+pool = "gemini"
+
+[[entries]]
+agent = "opencode"
+model = "gemini-4-hydrogen"
+effort = "xhigh"
+aa_slug = "gemini-4-hydrogen"
+pool = "gemini"
+
 [[entries]]
 agent = "antigravity"
 model = "gemini-3.8-flash"

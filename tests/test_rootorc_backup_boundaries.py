@@ -155,8 +155,9 @@ class BackupBoundaries(unittest.TestCase):
                 codex_cache_path=cache)
         routes = catalog_routes(self.conn, [CLAUDE, AGY, codex], NOW)
         self.assertEqual([(row['model'], row['effort']) for row in routes],
-                         [('gemini-4-neon', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.3-astra', 'high')])
-        self.assertEqual(routes[0]['effort'], 'high')
+                         [('gemini-4-neon', 'xhigh'), ('gemini-4-neon', 'high'),
+                          ('claude-opus-5-5', 'high'), ('gpt-6.3-astra', 'high')])
+        self.assertEqual(routes[0]['effort'], 'xhigh')
 
     def test_account_query_is_host_local_and_fenced(self):
         calls = []

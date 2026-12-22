@@ -19,8 +19,10 @@ from opena2a.catalog.inventory import (
     parse_codex_cache,
     parse_cursor,
     parse_grok,
+    parse_opencode,
     run_command,
     static_models,
+    valid_model_id,
 )
 from opena2a.runner import CommandError, run_command as run_read_only_command
 from opena2a.store import open_db
@@ -99,6 +101,24 @@ class CatalogInventoryTests(unittest.TestCase):
         self.assertNotIn('gpt-reserve', serialized)
         self.assertNotIn('fake-account-secret-123', serialized)
         self.assertNotIn('fake-user@example.com', serialized)
+
+    def test_parse_opencode_and_param_validation(self):
+        text = (
+            'google-ai-plan/gemini-4-neon\n'
+            'google-ai-plan/gemini-4-carbon\n'
+            'google-ai-plan/gemini-4-hydrogen\n'
+            'opencode/big-pickle\n'
+        )
+        models = parse_opencode(text)
+        self.assertIn(CliModel('opencode', 'gemini-4-neon', 'high', 'google-ai-plan/gemini-4-neon#high'), models)
+        self.assertIn(CliModel('opencode', 'gemini-4-neon', 'xhigh', 'google-ai-plan/gemini-4-neon#xhigh'), models)
+        self.assertIn(CliModel('opencode', 'gemini-4-carbon', 'high', 'google-ai-plan/gemini-4-carbon#high'), models)
+        self.assertNotIn(CliModel('opencode', 'gemini-4-carbon', 'xhigh', 'google-ai-plan/gemini-4-carbon#xhigh'), models)
+        self.assertIn(CliModel('opencode', 'opencode:big-pickle', None, 'opencode/big-pickle'), models)
+        self.assertTrue(valid_model_id('google-ai-plan/gemini-4-neon#high', allow_params=True))
+        self.assertFalse(valid_model_id('google-ai-plan/gemini-4-neon#high', allow_params=False))
+        self.assertFalse(valid_model_id('../bad/model#high', allow_params=True))
+        self.assertFalse(valid_model_id('google-ai-plan/gemini-4-neon;rm', allow_params=True))
 
     def test_static_models_claude_and_dsh(self):
         claude = static_models('claude')
@@ -192,6 +212,8 @@ subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])
                 raise InventoryError('not_installed')
             if argv[0] == 'cursor-agent':
                 return cursor_out
+            if argv[0] == 'opencode':
+                return 'google-ai-plan/gemini-4-neon\n'
             raise AssertionError(f'Unexpected command: {argv}')
 
         results = collect(
@@ -206,6 +228,7 @@ subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])
         self.assertEqual(results['codex'], 'ok')
         self.assertEqual(results['claude'], 'ok')
         self.assertEqual(results['dsh'], 'ok')
+        self.assertEqual(results['opencode'], 'ok')
 
     def test_empty_output_keeps_previous(self):
         agy_out = (FIXTURES / 'agy_models.txt').read_text(encoding='utf-8')
@@ -259,6 +282,8 @@ subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])
                 raise ValueError('SECRET_STDOUT_LEAK')
             if argv[0] == 'cursor-agent':
                 return cursor_out
+            if argv[0] == 'opencode':
+                return 'google-ai-plan/gemini-4-neon\n'
             raise AssertionError(f'Unexpected command: {argv}')
 
         results = collect(
@@ -273,6 +298,7 @@ subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])
         self.assertEqual(results['codex'], 'ok')
         self.assertEqual(results['claude'], 'ok')
         self.assertEqual(results['dsh'], 'ok')
+        self.assertEqual(results['opencode'], 'ok')
         inv = latest_inventory(self.conn)
         self.assertEqual(inv['grok']['last_error'], 'parse_error')
         errors = [r['error'] for r in self.conn.execute('SELECT error FROM inventory_runs').fetchall() if r['error']]

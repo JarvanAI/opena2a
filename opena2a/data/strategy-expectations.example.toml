@@ -39,7 +39,7 @@ kind = "allow_only"
 role = "suborc"
 task = "design"
 difficulty = "standard"
-models = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
+models = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "claude/opus/high"]
 origin = "Human 2030-01-01"
 summary = "示例要求常规设计任务使用 Neon high、Astra high 或 Ultra AGY Opus 5.5 high（三家族强模型）"
 
@@ -49,7 +49,7 @@ kind = "allow_only"
 role = "suborc"
 task = "review"
 difficulty = "standard"
-models = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
+models = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "claude/opus/high"]
 origin = "Human 2030-01-01"
 summary = "示例要求常规审查任务优先 Astra high（GPT 更谨慎），回退 Neon high 或 Ultra AGY Opus 5.5 high"
 
@@ -90,15 +90,16 @@ id = "rootorc-chain-order"
 kind = "chain"
 role = "rootorc"
 models = [
+  "antigravity/gemini-4-neon/xhigh",
   "antigravity/gemini-4-neon/high",
   "claude/opus/high",
   "antigravity/claude-opus-5-5",
   "codex/gpt-6.3-astra/high",
 ]
 # Each plan lines up with the model above. An asterisk means the rule has no plan restriction.
-plans = ["*", "pro", "ultra", "*"]
+plans = ["ultra", "*", "pro", "ultra", "*"]
 origin = "Human 2030-01-01"
-summary = "示例顺序为 Antigravity Neon high、Claude Pro Opus high、Antigravity Ultra Opus、GPT-6.3 Astra high"
+summary = "示例顺序为 Ultra Antigravity Neon xhigh、Antigravity Neon high、Claude Pro Opus high、Antigravity Ultra Opus、GPT-6.3 Astra high"
 
 [[expectation]]
 id = "suborc-no-astra-62"

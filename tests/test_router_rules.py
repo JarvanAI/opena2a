@@ -26,7 +26,7 @@ class RouteRulesTests(unittest.TestCase):
 
     def test_shipped_rules_keep_confirmed_role_and_pool_order(self):
         rules = routing.load_route_rules(routing.RULES_PATH)
-        self.assertEqual(rules.version, 16)
+        self.assertEqual(rules.version, 17)
         self.assertTrue(rules.orthogonal_routing)
         self.assertEqual(rules.rootorc_agents, ('antigravity', 'claude', 'codex'))
         self.assertNotIn('R-rootorc-claude', rules.metadata)
@@ -35,7 +35,7 @@ class RouteRulesTests(unittest.TestCase):
         })
         self.assertEqual(rules.daily_tiers, ('medium', 'high'))
         self.assertEqual([item.model for item in rules.daily_models],
-                         ['gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon', 'claude-opus-5-5'])
+                         ['gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon', 'claude-opus-5-5', 'opus'])
         self.assertIn(('antigravity', 'gemini-4-neon', 'high'), rules.default_combos)
         self.assertEqual(rules.super_tasks, {'design', 'review', 'investigation'})
         self.assertEqual(rules.daily_tasks, {'design', 'review', 'investigation'})
@@ -103,7 +103,7 @@ text = "unnumbered record"
     def test_invalid_rules_return_safe_code(self):
         contents = routing.RULES_PATH.read_text(encoding='utf-8')
         changes = (
-            ('version = 16', 'version = "fixture@example.com"', 'field'),
+            ('version = 17', 'version = "fixture@example.com"', 'field'),
             ('grok-4.7[context=500k,reasoning_effort=high,fast=false]', 'grok-4.7[context=500k;rm -rf /]', 'field'),
             ('codex/gpt-6.2-sol', 'codex/fixture@example.com', 'combination'),
             ('antigravity/gemini-4-neon/high', 'antigravity/gemini-4-neon/fixture', 'combination'),

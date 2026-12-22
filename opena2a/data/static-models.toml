@@ -12,3 +12,12 @@ note = "DSH CLI has no read-only model list command."
 [grok]
 efforts = ["low", "medium", "high", "xhigh"]
 note = "grok --help confirms --reasoning-effort/--effort exists but does not list allowed values; populated from public docs referenced in dogfood."
+
+[opencode]
+provider = "google-ai-plan"
+note = "OpenCode exposes Google AI Ultra plan models as google-ai-plan/<model> and accepts #<variant> effort suffixes."
+
+[opencode.model_efforts]
+gemini-4-neon = ["low", "medium", "high", "xhigh"]
+gemini-4-carbon = ["low", "medium", "high"]
+gemini-4-hydrogen = ["low", "medium", "high", "xhigh"]

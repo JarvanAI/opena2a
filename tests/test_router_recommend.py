@@ -99,21 +99,31 @@ class RecommendTests(unittest.TestCase):
         route = self.route(models, accounts, role='rootorc', specialty='security')
         shortlist = [route['primary'], *route['fallbacks']]
         self.assertEqual(list(dict.fromkeys((row['model'], row['effort']) for row in shortlist)), [
-            ('gemini-4-neon', 'high'), ('opus', 'high'), ('claude-opus-5-5', 'high'), ('gpt-6.3-astra', 'high'),
+            ('gemini-4-neon', 'xhigh'), ('gemini-4-neon', 'high'), ('opus', 'high'),
+            ('claude-opus-5-5', 'high'), ('gpt-6.3-astra', 'high'),
         ])
-        self.assertEqual(shortlist[0]['account'], AGY.id)
+        self.assertEqual((shortlist[0]['account'], shortlist[0]['effort']), (ULTRA.id, 'xhigh'))
         self.assertEqual(next(row for row in shortlist if row['account'] == ULTRA.id)['launch']['method'], 'agyw')
         self.assertEqual(shortlist[-1]['launch']['method'], 'orca')
+        non_ultra = self.route(models, [AGY, CODEX, CLAUDE], role='rootorc')
+        self.assertEqual((non_ultra['primary']['account'], non_ultra['primary']['model'], non_ultra['primary']['effort']),
+                         (AGY.id, 'gemini-4-neon', 'high'))
         excluded = {(row['model'], row['account'], row['rule']) for row in route['excluded']}
         self.assertIn(('fable', CLAUDE.id, 'R-plan-exclusions'), excluded)
         self.assertIn(('claude-opus-5-5', AGY.id, 'R-plan-exclusions'), excluded)
-        agy_models = [row for row in models if row['agent'] == 'antigravity' and row['effort'] != 'high']
+        agy_models = [row for row in models if row['agent'] == 'antigravity' and row['effort'] not in ('high', 'xhigh')]
         self.assertEqual(self.route(agy_models, [ULTRA], role='rootorc')['primary']['effort'], 'medium')
         self.usage(CLAUDE, 'default', 100)
         self.assertEqual(self.route(models, [ULTRA, CODEX, CLAUDE], role='rootorc')['primary']['account'], ULTRA.id)
         unavailable = [replace(CLAUDE, plan='max'), AGY, CODEX]
         self.assertEqual(self.route(models, unavailable, role='rootorc')['primary']['model'], 'gemini-4-neon')
         self.assertEqual(self.route(models, [CODEX], role='rootorc')['primary']['model'], 'gpt-6.3-astra')
+        suborc_cc = self.route([combo('claude', 'opus', 'high', 'medium', cost=3.5)],
+                               [replace(CLAUDE, id='<claude-suborc>')], role='suborc', task='design')
+        self.assertEqual((suborc_cc['primary']['agent'], suborc_cc['primary']['model'], suborc_cc['primary']['effort']),
+                         ('claude', 'opus', 'high'))
+        self.assertEqual(suborc_cc['primary']['launch']['method'], 'orca')
+        self.assertIn('--effort', suborc_cc['primary']['launch']['steps'][0])
 
     def test_worker_prefers_sol_high_and_saves_with_grok_cursor_then_dsh(self):
         self.active('codex-auth', CODEX)
@@ -243,7 +253,8 @@ class RecommendTests(unittest.TestCase):
         self.assertIsNotNone(route['primary'])
         self.assertEqual((route['primary']['model'], route['primary']['effort']), ('gemini-4-neon', 'high'))
         self.assertEqual([(row['model'], row['effort']) for row in route['fallbacks']], [('gpt-6.3-astra', 'xhigh')])
-        self.assertEqual({(row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']}, {
+        self.assertEqual({(row['model'], row['effort'], row['rule'], row['fact'])
+                          for row in route['excluded'] if row['model'] is not None}, {
             ('gemini-4-neon', 'medium', 'R-super-pool', 'super_pool_ineligible'),
             ('gpt-6.3-astra', 'high', 'R-super-pool', 'super_pool_ineligible'),
         })
@@ -268,7 +279,7 @@ class RecommendTests(unittest.TestCase):
                     ('gemini-4-neon', 'high'), ('gpt-6.3-astra', 'high'), ('gpt-6.3-astra', 'xhigh'),
                 })
                 self.assertEqual({(row['model'], row['effort'], row['rule'], row['fact'])
-                                  for row in route['excluded']}, {
+                                  for row in route['excluded'] if row['model'] is not None}, {
                     ('gemini-4-neon', 'xhigh', 'R-super-pool', 'super_pool_ineligible'),
                     ('gpt-6.3-astra', 'max', 'R-super-pool', 'super_pool_ineligible'),
                     ('gemini-4-carbon', 'high', 'R-specialty', 'specialty_required'),
@@ -1087,3 +1098,52 @@ review = ["codex/gpt-6.3-astra/xhigh"]
         hard = self.route(models, [codex_plus, grok], role='worker', task='implement', difficulty='hard')
         self.assertEqual((std['primary']['agent'], std['primary']['model']), ('grok', 'grok-4.7-build-fast'))
         self.assertEqual((hard['primary']['agent'], hard['primary']['model']), ('codex', 'gpt-6.2-sol'))
+
+    def test_opencode_precedes_antigravity_and_expires_independently(self):
+        from opena2a.router.rules import ModelSelector
+
+        self.active('agy-auth', ULTRA)
+        self.usage(ULTRA, 'gemini', 10, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(ULTRA, 'gemini', 10, period='weekly', reset='2030-01-06T00:00:00Z')
+        oc = Account('<opencode-agy-ultra>', 'opencode', 'ultra', None, date(2030, 1, 2), False)
+        models = [
+            {**combo('opencode', 'gemini-4-neon', 'high', 'frontier', pool='gemini'),
+             'cli_model_id': 'google-ai-plan/gemini-4-neon#high'},
+            combo('antigravity', 'gemini-4-neon', 'high', 'frontier', pool='gemini'),
+            {**combo('opencode', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+             'cli_model_id': 'google-ai-plan/gemini-4-carbon#high'},
+            combo('antigravity', 'gemini-4-carbon', 'high', 'frontier', pool='gemini', specialty=('security',)),
+        ]
+        self.rules = replace(
+            self.rules,
+            daily_models=(ModelSelector('opencode', 'gemini-4-neon', None), *self.rules.daily_models),
+            daily_task_models={
+                **self.rules.daily_task_models,
+                'design': (ModelSelector('opencode', 'gemini-4-neon', 'high'),
+                           ModelSelector('antigravity', 'gemini-4-neon', 'high')),
+            },
+            daily_task_defaults={
+                **self.rules.daily_task_defaults,
+                'design': (ModelSelector('opencode', 'gemini-4-neon', 'high'),
+                           ModelSelector('antigravity', 'gemini-4-neon', 'high')),
+            },
+            super_models=(ModelSelector('opencode', 'gemini-4-carbon', None), *self.rules.super_models),
+            specialty_models=(ModelSelector('opencode', 'gemini-4-carbon', None), *self.rules.specialty_models),
+            super_task_models={
+                **self.rules.super_task_models,
+                'design': (ModelSelector('opencode', 'gemini-4-carbon', 'high'),
+                           ModelSelector('antigravity', 'gemini-4-carbon', 'high')),
+            },
+        )
+        std = self.route(models, [ULTRA, oc], role='suborc', task='design')
+        self.assertEqual((std['primary']['agent'], std['primary']['cli_model_id']),
+                         ('opencode', 'google-ai-plan/gemini-4-neon#high'))
+        self.assertEqual(std['primary']['launch']['method'], 'orca')
+        self.assertNotIn('--effort', std['primary']['launch']['steps'][0])
+        sec = self.route(models, [ULTRA, oc], role='suborc', task='design', difficulty='hard', domain='security')
+        self.assertEqual((sec['primary']['agent'], sec['primary']['model']), ('opencode', 'gemini-4-carbon'))
+        expired = replace(oc, expires=date(2029, 12, 31))
+        fell_back = self.route(models, [ULTRA, expired], role='suborc', task='design')
+        self.assertEqual(fell_back['primary']['agent'], 'antigravity')
+        self.assertIn(('gemini-4-neon', 'high', 'subscription_expired'),
+                      {(row['model'], row['effort'], row['fact']) for row in fell_back['excluded']})

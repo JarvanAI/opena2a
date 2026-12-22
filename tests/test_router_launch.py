@@ -262,6 +262,19 @@ class LaunchTests(unittest.TestCase):
             agent='dsh', account='<dsh>', cli_model_id='deepseek-flash', effort=None, covers=('worker',),
         ), use_agyw=False)
         self.assertEqual(dsh_spec.method, 'launch_unverified')
+        oc = Account('<opencode-agy-ultra>', 'opencode', 'ultra', None, date(2030, 1, 9), False)
+        oc_spec = launch.launch_for(SimpleNamespace(
+            agent='opencode', account=oc.id, cli_model_id='google-ai-plan/gemini-4-neon#high',
+            effort='high', covers=('suborc',),
+        ), use_agyw=False)
+        self.assertEqual(oc_spec.method, 'orca')
+        self.assertEqual(
+            launch.launch_argv(oc_spec, worktree='current', spec_file='fixture path', account=oc),
+            ['orca', 'orchestration', 'worker-start', '--agent', 'opencode',
+             '--model', 'google-ai-plan/gemini-4-neon#high', '--worktree', 'current', '--spec-file', 'fixture path'],
+        )
+        with launch.checked_launch(None, oc_spec, [oc], oc.id, now='2030-01-01T12:00:00Z') as chosen:
+            self.assertEqual(chosen, oc)
 
     def test_checked_launch_verifies_active_grok_account(self):
         grok_a = Account('<grok-a>', 'grok', 'supergrokpro', 'fixture-grok-a', None, True)

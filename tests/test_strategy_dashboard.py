@@ -78,7 +78,7 @@ class StrategyDashboardTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual((data['snapshot'], data['confirmed'], data['comparison']['baseline']),
                          (latest, approved, 'confirmed'))
-        self.assertEqual(data['comparison']['human_review_count'], 1)
+        self.assertEqual(data['comparison']['human_review_count'], 8)
         roles_in_order = [row['role'] for row in data['routes']]
         self.assertLess(max(i for i, r in enumerate(roles_in_order) if r == 'suborc'),
                         min(i for i, r in enumerate(roles_in_order) if r == 'worker'))
@@ -94,7 +94,7 @@ class StrategyDashboardTests(unittest.TestCase):
         self.assertIn('antigravity/gemini-4-neon/high', chain_exp['models'])
         self.assertTrue(chain_exp['summary'])
         self.assertEqual(data['gaps'], [])
-        self.assertEqual(len(data['backup_coverage']), 4)
+        self.assertEqual(len(data['backup_coverage']), 5)
         self.assertNotIn('Fixture Private Display', body.decode())
         self.assertNotIn('rules_digest', body.decode())
         for path in ('/strategy', '/strategy.css', '/strategy.js', '/api/strategy'):
@@ -232,7 +232,7 @@ id = "legacy-design"
 kind = "allow_only"
 role = "suborc"
 task = "design"
-models = ["codex/gpt-6.2-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high"]
+models = ["codex/gpt-6.3-astra/high", "antigravity/gemini-4-neon/high", "antigravity/claude-opus-5-5/high", "claude/opus/high"]
 origin = "Human 2030-01-01"
 summary = "Legacy design expectation without difficulty"
 
@@ -344,7 +344,7 @@ summary = "Legacy security specialty expectation"
         self.assertTrue(diff.has_substantive_changes)
         view = strategy_view(self.folder)
         self.assertEqual(view['snapshot'], new_name)
-        self.assertEqual(view['rules_version'], 16)
+        self.assertEqual(view['rules_version'], 17)
         self.assertEqual(view['comparison']['from'], old_name)
         self.assertEqual(len(view['routes']), 9)
         removed_by_key = {

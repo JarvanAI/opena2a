@@ -491,10 +491,11 @@ def _rootorc_chain(value: object, mapping: list[dict], blocked: set) -> tuple[Ro
             if row['pool'] == pool and row['agent'] in ('claude', 'antigravity', 'codex')
         }
         selector, = _selectors([fields['model']], combos - blocked)
-        if selector[:2] in seen:
+        matched = _matching_combos(combos - blocked, (selector,))
+        if matched & seen:
             raise RouteRulesError('combination')
         chain.append(RootorcChoice(selector, pool, plan))
-        seen.add(selector[:2])
+        seen |= matched
     return tuple(chain)
 
 

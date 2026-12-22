@@ -15,12 +15,13 @@ from ..timeutil import format_utc
 
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
 EFFORT_ORDER = {effort: idx for idx, effort in enumerate(EFFORTS)}
-AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh')
+AGENTS = ('antigravity', 'codex', 'claude', 'grok', 'cursor', 'dsh', 'opencode')
 STATIC_AGENTS = frozenset({'claude', 'dsh'})
 COMMAND_TIMEOUT = 30
 _MODEL_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}')
 _PARAM_MODEL_TOKEN = re.compile(
-    r'[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}(?:\[[a-z0-9_]+=[A-Za-z0-9._-]+(?:,[a-z0-9_]+=[A-Za-z0-9._-]+)*\])?'
+    r'(?:[A-Za-z0-9][A-Za-z0-9_-]{0,31}/)?[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}'
+    r'(?:\[[a-z0-9_]+=[A-Za-z0-9._-]+(?:,[a-z0-9_]+=[A-Za-z0-9._-]+)*\]|#[A-Za-z0-9._-]+)?'
 )
 _GROK_LINE_RE = re.compile(r'^\s*[-*]\s+(\S+)')
 _STATIC_MODELS_PATH = Path(__file__).resolve().parents[1] / 'data' / 'static-models.toml'
@@ -101,6 +102,27 @@ def parse_cursor(text: str) -> list[CliModel]:
         if not model_id or ' ' in model_id or model_id == 'auto':
             continue
         models.append(CliModel('cursor', model_id, None, model_id))
+    return models
+
+
+def parse_opencode(text: str) -> list[CliModel]:
+    """Parse `opencode models` output (`provider/model`), expanding configured efforts via `#variant`."""
+    cfg = _load_static_config().get('opencode', {})
+    provider_filter = cfg.get('provider')
+    model_efforts = cfg.get('model_efforts', {})
+    models: list[CliModel] = []
+    for line in text.splitlines():
+        raw_id = line.strip()
+        if '/' not in raw_id or ' ' in raw_id:
+            continue
+        provider, model_name = raw_id.split('/', 1)
+        if not provider or not model_name:
+            continue
+        if provider == provider_filter and model_name in model_efforts:
+            for effort in model_efforts[model_name]:
+                models.append(CliModel('opencode', model_name, effort, f'{raw_id}#{effort}'))
+            continue
+        models.append(CliModel('opencode', f'{provider}:{model_name}', None, raw_id))
     return models
 
 
@@ -192,6 +214,8 @@ def _collect_one(
         return 'cli:grok', default_observed_at, parse_grok(runner(['grok', 'models']))
     if agent == 'cursor':
         return 'cli:cursor-agent', default_observed_at, parse_cursor(runner(['cursor-agent', 'models']))
+    if agent == 'opencode':
+        return 'cli:opencode', default_observed_at, parse_opencode(runner(['opencode', 'models']))
     if agent == 'codex':
         _, models = _read_codex_cache(codex_cache_path)
         return 'file:codex_cache', default_observed_at, models

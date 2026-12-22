@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .recommend import Candidate
 
 _TERMINAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
-_GENERIC_AGENTS = frozenset({'antigravity', 'codex', 'cursor', 'grok'})
+_GENERIC_AGENTS = frozenset({'antigravity', 'claude', 'codex', 'cursor', 'grok', 'opencode'})
 _AGY_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 _CONVERSATION = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _AGY_STATE = Path('.gemini/antigravity-cli')
@@ -113,7 +113,7 @@ def _generic_dispatch(spec: LaunchSpec, worktree: str, spec_file: str) -> list[s
 
 def worker_selection(spec: LaunchSpec, *, options=()) -> list[str]:
     argv = ['--agent', spec.agent, '--model', spec.cli_model_id, *options]
-    if spec.agent in ('codex', 'grok') and spec.effort is not None:
+    if spec.agent in ('claude', 'codex', 'grok') and spec.effort is not None:
         argv.extend(['--effort', spec.effort])
     return argv
 
@@ -182,7 +182,7 @@ def checked_launch(conn, spec, accounts, account_id, *, now=None, quota_rules=No
     fence = launch_fence(isolated=isolated) if spec.agent == 'antigravity' and linux else nullcontext()
     with fence:
         account = next((item for item in accounts if item.id == account_id and item.agent == spec.agent
-                        and item.tracked and item.id == spec.account), None)
+                        and (item.tracked or item.agent == 'opencode') and item.id == spec.account), None)
         if account is None:
             raise LaunchError('launch_account_mismatch')
         guard_paused(account)
