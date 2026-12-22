@@ -1,5 +1,7 @@
 # Install OpenA2A
 
+For guided agent-driven onboarding across Linux, macOS, and Windows (including MCP registration and `opena2a-subagent`), use [skills/opena2a-install/SKILL.md](../../skills/opena2a-install/SKILL.md).
+
 Use a built wheel or a source checkout. The installers install OpenA2A for the
 current user and reuse compatible tools they find. Run
 `opena2a setup --probe --json` to see the tool inventory and the local config

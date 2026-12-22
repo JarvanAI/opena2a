@@ -31,6 +31,14 @@ Vision: Turn your computer into an Agent OS with one sentence. OpenA2A includes 
 
 ---
 
+## Install with an Agent Skill (One-Link Onboarding)
+
+Point your coding agent (Codex, Claude Code, Antigravity, etc.) to the bundled installation skill:
+
+- [skills/opena2a-install/SKILL.md](skills/opena2a-install/SKILL.md) (`https://raw.githubusercontent.com/JarvanAI/opena2a/master/skills/opena2a-install/SKILL.md`)
+
+---
+
 ## Try the standalone demo
 
 Try OpenA2A immediately without an Arborist-Orca (AO) installation, model API keys, or external services.

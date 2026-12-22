@@ -31,6 +31,14 @@ OpenA2A 用于在本机清晰查看来自 Arborist-Orca (AO) 注册域中的 Age
 
 ---
 
+## 通过安装 Skill 一键配置（Agent 自动安装）
+
+直接把安装 Skill 发给同事的编码 Agent（Codex / Claude Code / Antigravity 等），按指引即可完成 CLI、MCP（含可选跨 CLI 派活 `opena2a-subagent`）、共享技能链接与账号初始化验收：
+
+- [skills/opena2a-install/SKILL.md](skills/opena2a-install/SKILL.md)（`https://raw.githubusercontent.com/JarvanAI/opena2a/master/skills/opena2a-install/SKILL.md`）
+
+---
+
 ## 试用免 AO Demo
 
 无需事先部署 Arborist-Orca (AO)、无需模型 API Key、无需外部服务即可直接启动体验：
