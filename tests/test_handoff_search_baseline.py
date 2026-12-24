@@ -386,6 +386,65 @@ class SearchBaselineTests(unittest.TestCase):
         with self.assertRaises(AgentsViewUnavailable):
             search_sessions("BaseSessionAdapter", engine="agentsview")
 
+    def test_search_grok_agent_host_fallback_and_identity(self) -> None:
+        from opena2a.handoff.search.embedded import infer_identity, search_grok_agent_host
+
+        sid = "9d4b0f69-fe12-41fb-8483-8993d8a5fa24"
+        projects = self.root / ".grok" / "agent-host" / "projects"
+        jsonl = projects / "home-demo-opena2a" / "agent-transcripts" / sid / f"{sid}.jsonl"
+        _write_jsonl(
+            jsonl,
+            [
+                {"role": "user", "message": {"content": [{"type": "text", "text": "Verify Grok20UniqueToken now"}]}},
+                {"role": "assistant", "message": {"content": [{"type": "text", "text": "Confirmed Grok20UniqueToken ok"}]}},
+            ],
+        )
+        self.assertEqual(infer_identity(jsonl), (f"grok:{sid}", "grok"))
+        hits = search_grok_agent_host("Grok20UniqueToken", project="opena2a", root=projects)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].session_id, f"grok:{sid}")
+        self.assertEqual(hits[0].harness, "grok")
+        self.assertIn("<b>Grok20UniqueToken</b>", hits[0].snippet)
+        self.assertEqual(search_grok_agent_host("Grok20UniqueToken", project="otherproj", root=projects), [])
+
+        class _EmptyTier1:
+            def available(self) -> bool:
+                return True
+
+            def search(self, query: str, project=None, *, limit: int = 10):
+                from opena2a.handoff.search.base import SearchEnvelope
+
+                return SearchEnvelope(query=query, engine="agentsview", project=project, results=[])
+
+        db_path = self.root / "data" / "search.db"
+        self.enterContext(patch("opena2a.handoff.search.router.AgentsViewAdapter", lambda: _EmptyTier1()))
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}))
+        res = search_sessions("Grok20UniqueToken", project="opena2a")
+        self.assertEqual(res.engine, "grok_agent_host")
+        self.assertEqual(len(res.results), 1)
+        self.assertEqual(res.results[0].session_id, f"grok:{sid}")
+        self.assertFalse(db_path.exists())
+
+        class _PartialTier1:
+            def available(self) -> bool:
+                return True
+
+            def search(self, query: str, project=None, *, limit: int = 10):
+                from opena2a.handoff.search.base import SearchEnvelope, SearchHit
+
+                return SearchEnvelope(
+                    query=query,
+                    engine="agentsview",
+                    project=project,
+                    results=[SearchHit("claude:other", "claude-code", 0.5, "other hit")],
+                )
+
+        with patch("opena2a.handoff.search.router.AgentsViewAdapter", lambda: _PartialTier1()):
+            merged = search_sessions("Grok20UniqueToken", project="opena2a")
+        self.assertEqual(merged.engine, "agentsview")
+        self.assertEqual([hit.session_id for hit in merged.results], ["claude:other", f"grok:{sid}"])
+        self.assertFalse(db_path.exists())
+
 
     def test_cli_json_human_and_session_search(self) -> None:
         tmp_path = self.root

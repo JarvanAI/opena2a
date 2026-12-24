@@ -8,7 +8,7 @@ from typing import Optional, Sequence
 
 from opena2a.handoff.search.agentsview import AgentsViewAdapter, AgentsViewUnavailable
 from opena2a.handoff.search.base import SearchEnvelope
-from opena2a.handoff.search.embedded import EmbeddedSearchEngine
+from opena2a.handoff.search.embedded import EmbeddedSearchEngine, search_grok_agent_host
 
 
 def search_sessions(
@@ -37,7 +37,21 @@ def search_sessions(
         adapter = AgentsViewAdapter()
         try:
             if adapter.available():
-                return adapter.search(query, project=project, limit=limit)
+                envelope = adapter.search(query, project=project, limit=limit)
+                if engine == "auto":
+                    grok_hits = search_grok_agent_host(query, project=project, limit=limit)
+                    if grok_hits:
+                        seen = {hit.session_id for hit in envelope.results}
+                        extra = [hit for hit in grok_hits if hit.session_id not in seen]
+                        if extra:
+                            merged = [*envelope.results, *extra][:max(1, min(int(limit), 100))]
+                            return SearchEnvelope(
+                                query=envelope.query,
+                                engine=envelope.engine if envelope.results else "grok_agent_host",
+                                project=project,
+                                results=merged,
+                            )
+                return envelope
             if engine == "agentsview":
                 raise AgentsViewUnavailable("agentsview CLI and service are not available")
         except Exception:
@@ -48,5 +62,9 @@ def search_sessions(
         for path in paths:
             embedded.index_path(path, project=project)
     elif discover is None or discover:
-        embedded.index_tree([Path.cwd()], project=project)
+        roots = [Path.cwd()]
+        grok_host_projects = Path("~/.grok/agent-host/projects").expanduser()
+        if grok_host_projects.is_dir():
+            roots.append(grok_host_projects)
+        embedded.index_tree(roots, project=project)
     return embedded.search(query, project=project, limit=limit)

@@ -45,21 +45,21 @@ def detect_adapter(path_or_id: Union[str, Path]) -> BaseSessionAdapter:
     if p.name in ("transcript.jsonl", "transcript_full.jsonl"):
         return AntigravityAdapter()
 
-    # 2. Cursor clues
+    # 2. Grok / Grok Build 2.0 agent-host clues (must precede generic `projects` check for Claude Code)
+    if "grok" in s or "agent-host" in s:
+        return GrokAdapter()
+
+    # 3. Cursor clues
     if "cursor" in s or (p.is_dir() and (p / "store.db").is_file()) or p.name == "store.db":
         return CursorAdapter()
 
-    # 3. Claude Code clues
+    # 4. Claude Code clues
     if "claude" in s or (p.is_file() and "projects" in str(p.parent)):
         return ClaudeCodeAdapter()
 
-    # 4. Codex clues
+    # 5. Codex clues
     if "codex" in s or "rollout-" in p.name:
         return CodexAdapter()
-
-    # 5. Grok clues
-    if "grok" in s:
-        return GrokAdapter()
 
     # Check ~/.gemini/antigravity-cli/brain/<id>
     brain_dir = Path("~/.gemini/antigravity-cli/brain").expanduser() / str(path_or_id).strip()

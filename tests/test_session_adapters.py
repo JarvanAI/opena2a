@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from opena2a.sessions import (
     AntigravityAdapter,
@@ -181,6 +183,52 @@ class TestAdapters(unittest.TestCase):
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0].session_id, "01a0fc05-live")
         self.assertIn("继续这件事", turns[0].content)
+
+    def test_grok_build_2_0_agent_host_transcript_detect_and_parse(self) -> None:
+        sid = "9d4b0f69-fe12-41fb-8483-8993d8a5fa24"
+        tdir = (
+            self.tmp_dir / ".grok" / "agent-host" / "projects"
+            / "home-demo-repo" / "agent-transcripts" / sid
+        )
+        tdir.mkdir(parents=True)
+        transcript = tdir / f"{sid}.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({
+                        "role": "user",
+                        "message": {"content": [{"type": "text", "text": "Run probe and reply OK"}]},
+                    }),
+                    json.dumps({
+                        "role": "assistant",
+                        "message": {"content": [{"type": "tool_use", "id": "call-1", "name": "Shell", "input": {"command": "echo hi"}}]},
+                    }),
+                    json.dumps({
+                        "role": "assistant",
+                        "message": {"content": [{"type": "text", "text": "Probe done: OK"}]},
+                    }),
+                ]
+            ) + "\n",
+            encoding="utf-8",
+        )
+        # Must route to GrokAdapter even though `projects` is in parent path.
+        self.assertIsInstance(detect_adapter(transcript), GrokAdapter)
+        turns = self.parse_read_only(GrokAdapter(), transcript)
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(turns[0].session_id, sid)
+        self.assertEqual(turns[0].role, TurnRole.USER)
+        self.assertIn("Run probe", turns[0].content)
+        self.assertEqual(turns[1].role, TurnRole.ASSISTANT)
+        self.assertEqual(turns[1].content, "")
+        self.assertEqual(turns[1].tool_calls[0].tool_name, "Shell")
+        self.assertEqual(turns[1].tool_calls[0].tool_args, {"command": "echo hi"})
+        self.assertEqual(turns[2].role, TurnRole.ASSISTANT)
+        self.assertEqual(turns[2].content, "Probe done: OK")
+        # Also resolves via directory and via bare UUID under HOME.
+        self.assertEqual(len(self.parse_read_only(GrokAdapter(), tdir)), 3)
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(self.tmp_dir)}):
+            self.assertIsInstance(detect_adapter(sid), GrokAdapter)
+            self.assertEqual(len(self.parse_read_only(GrokAdapter(), sid)), 3)
 
 
 if __name__ == "__main__":

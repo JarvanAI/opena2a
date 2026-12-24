@@ -27,6 +27,22 @@ class GrokAdapter(BaseSessionAdapter):
     def provider_name(self) -> str:
         return "grok"
 
+    @staticmethod
+    def _agent_host_transcripts(token: str) -> List[Path]:
+        if not token or Path(token).name != token or token in (".", ".."):
+            return []
+        projects_root = Path("~/.grok/agent-host/projects").expanduser()
+        if not projects_root.is_dir():
+            return []
+        matches: List[Path] = []
+        for project_dir in sorted(projects_root.iterdir()):
+            if project_dir.is_symlink() or not project_dir.is_dir():
+                continue
+            cand = project_dir / "agent-transcripts" / token / f"{token}.jsonl"
+            if not cand.is_symlink() and cand.is_file():
+                matches.append(cand)
+        return matches
+
     def _resolve_file(self, path_or_id: Union[str, Path]) -> Path:
         p = Path(path_or_id).expanduser()
         if p.is_file():
@@ -38,7 +54,14 @@ class GrokAdapter(BaseSessionAdapter):
             updates = p / _UPDATES_FILE
             if updates.is_file():
                 return updates
-            raise FileNotFoundError(f"Grok session directory has no chat_history.jsonl: {p}")
+            transcript = p / f"{p.name}.jsonl"
+            if transcript.is_file():
+                return transcript
+            if (p / "meta.json").is_file() or (p / "session.sqlite").is_file():
+                matches = self._agent_host_transcripts(p.name)
+                if len(matches) == 1:
+                    return matches[0]
+            raise FileNotFoundError(f"Grok session directory has no chat_history.jsonl or transcript: {p}")
 
         token = str(path_or_id).strip()
         root = Path("~/.grok/sessions").expanduser()
@@ -52,6 +75,11 @@ class GrokAdapter(BaseSessionAdapter):
                 return matches[0]
             if len(matches) > 1:
                 raise FileNotFoundError(f"Multiple Grok sessions match {token}")
+        host_matches = self._agent_host_transcripts(token)
+        if len(host_matches) == 1:
+            return host_matches[0]
+        if len(host_matches) > 1:
+            raise FileNotFoundError(f"Multiple Grok agent-host sessions match {token}")
         raise FileNotFoundError(f"Grok export file not found: {p}")
 
     @staticmethod
@@ -72,30 +100,46 @@ class GrokAdapter(BaseSessionAdapter):
 
     @staticmethod
     def _tool_calls(msg: Dict[str, Any]) -> List[ToolCallRecord]:
-        raw_calls = msg.get("tool_calls") or []
-        if not isinstance(raw_calls, list):
-            return []
         calls: List[ToolCallRecord] = []
-        for call in raw_calls:
-            if not isinstance(call, dict):
-                continue
-            function = call.get("function") if isinstance(call.get("function"), dict) else {}
-            name = str(call.get("name") or function.get("name") or "tool")
-            args = call.get("arguments") or call.get("args") or function.get("arguments") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except Exception:
+        raw_calls = msg.get("tool_calls") or []
+        if isinstance(raw_calls, list):
+            for call in raw_calls:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(call.get("name") or function.get("name") or "tool")
+                args = call.get("arguments") or call.get("args") or function.get("arguments") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except Exception:
+                        args = {"raw": args}
+                if not isinstance(args, dict):
                     args = {"raw": args}
-            if not isinstance(args, dict):
-                args = {"raw": args}
-            calls.append(
-                ToolCallRecord(
-                    tool_name=name,
-                    tool_args=args,
-                    call_id=call.get("id") or call.get("tool_call_id"),
+                calls.append(
+                    ToolCallRecord(
+                        tool_name=name,
+                        tool_args=args,
+                        call_id=call.get("id") or call.get("tool_call_id"),
+                    )
                 )
-            )
+        # Grok Build 2.0 agent-host transcripts store tool calls as content blocks inside `message.content`.
+        inner = msg.get("message") if isinstance(msg.get("message"), dict) else None
+        blocks = inner.get("content") if inner is not None else msg.get("content")
+        if isinstance(blocks, list):
+            for block in blocks:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                args = block.get("input") or block.get("arguments") or {}
+                if not isinstance(args, dict):
+                    args = {"raw": args}
+                calls.append(
+                    ToolCallRecord(
+                        tool_name=str(block.get("name") or "tool"),
+                        tool_args=args,
+                        call_id=block.get("id") or block.get("tool_call_id"),
+                    )
+                )
         return calls
 
     def _checkpoint_summary(self, session_dir: Path, checkpoint_file: Any) -> str:
@@ -242,13 +286,18 @@ class GrokAdapter(BaseSessionAdapter):
             else:
                 role = TurnRole.USER
 
-            content = self._block_text(
-                msg.get("text")
-                if msg.get("text") is not None
-                else msg.get("content")
-                if msg.get("content") is not None
-                else msg.get("message")
-            )
+            inner = msg.get("message") if isinstance(msg.get("message"), dict) else None
+            if msg.get("text") is not None:
+                raw_content = msg.get("text")
+            elif msg.get("content") is not None:
+                raw_content = msg.get("content")
+            elif inner is not None and inner.get("content") is not None:
+                raw_content = inner.get("content")
+            elif inner is not None and inner.get("text") is not None:
+                raw_content = inner.get("text")
+            else:
+                raw_content = msg.get("message")
+            content = self._block_text(raw_content)
             # Reasoning bodies are encrypted. Keep the marker, not the ciphertext.
             if label == "reasoning":
                 content = ""

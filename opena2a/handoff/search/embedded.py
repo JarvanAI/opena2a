@@ -259,7 +259,7 @@ def infer_identity(path: Path, harness: Optional[str] = None) -> Tuple[str, str]
     harness_name = harness or infer_harness(path)
     parent = path.parent.name
     parent_is_id = len(parent) >= 8 and any(ch.isdigit() for ch in parent)
-    if parent_is_id and path.stem.lower() in {"transcript", "transcript_full"}:
+    if parent_is_id and (path.stem.lower() in {"transcript", "transcript_full"} or path.stem == parent):
         session_id = f"{harness_name}:{parent}"
     elif parent_is_id:
         session_id = f"{harness_name}:{parent}:{path.stem}"
@@ -972,6 +972,91 @@ def _timestamp(record: Dict[str, Any]) -> Optional[str]:
     if isinstance(message, dict):
         return _timestamp(message)
     return None
+
+
+def search_grok_agent_host(
+    query: str,
+    project: Optional[str] = None,
+    *,
+    limit: int = 10,
+    root: Optional[Path] = None,
+) -> List[SearchHit]:
+    """Read-only in-memory scan of Grok Build 2.0 `~/.grok/agent-host/projects` transcripts."""
+    needle = query.strip()
+    if len(needle) < 3:
+        return []
+    projects_root = Path(root).expanduser() if root is not None else Path("~/.grok/agent-host/projects").expanduser()
+    if not projects_root.is_dir():
+        return []
+    needle_fold = needle.lower()
+    project_fold = project.strip().lower() if isinstance(project, str) and project.strip() else None
+    candidates: List[Tuple[float, Path]] = []
+    for project_dir in projects_root.iterdir():
+        if project_dir.is_symlink() or not project_dir.is_dir():
+            continue
+        if project_fold and project_fold not in project_dir.name.lower():
+            continue
+        transcripts_dir = project_dir / "agent-transcripts"
+        if transcripts_dir.is_symlink() or not transcripts_dir.is_dir():
+            continue
+        for session_dir in transcripts_dir.iterdir():
+            if session_dir.is_symlink() or not session_dir.is_dir():
+                continue
+            jsonl = session_dir / f"{session_dir.name}.jsonl"
+            if jsonl.is_symlink() or not jsonl.is_file():
+                continue
+            try:
+                st = jsonl.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_FILE_BYTES:
+                continue
+            candidates.append((st.st_mtime, jsonl))
+    candidates.sort(key=lambda item: -item[0])
+
+    hits: List[SearchHit] = []
+    for _, jsonl in candidates[:200]:
+        matched_turns: List[int] = []
+        turn_count = 0
+        best_snippet = ""
+        created_at: Optional[str] = None
+        for index, record in enumerate(iter_records(jsonl)):
+            text = reduce_record(record)
+            if not text:
+                continue
+            turn_count += 1
+            ts = _timestamp(record)
+            if ts and (created_at is None or ts < created_at):
+                created_at = ts
+            pos = text.lower().find(needle_fold)
+            if pos >= 0:
+                matched_turns.append(_turn_id(record, index))
+                if not best_snippet:
+                    start = max(0, pos - 60)
+                    end = min(len(text), pos + len(needle) + 80)
+                    snippet = text[start:pos] + "<b>" + text[pos:pos + len(needle)] + "</b>" + text[pos + len(needle):end]
+                    if start > 0:
+                        snippet = "..." + snippet
+                    if end < len(text):
+                        snippet = snippet + "..."
+                    best_snippet = " ".join(snippet.split())
+        if not matched_turns:
+            continue
+        session_id, harness_name = infer_identity(jsonl, harness="grok")
+        hits.append(
+            SearchHit(
+                session_id=session_id,
+                harness=harness_name,
+                score=float(len(matched_turns)),
+                snippet=best_snippet,
+                matched_turns=matched_turns,
+                turn_count=turn_count,
+                created_at=created_at,
+            )
+        )
+        if len(hits) >= max(1, min(int(limit), 100)):
+            break
+    return hits
 
 
 def _iter_json_document(path: Path) -> Iterator[Dict[str, Any]]:

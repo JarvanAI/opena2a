@@ -87,6 +87,30 @@ class CatalogInventoryTests(unittest.TestCase):
             ],
         )
 
+    def test_parse_cursor_and_grok_unified_grok_build_2_0_format(self):
+        text = (
+            'You are logged in with cursor.com.\n\n'
+            'Default model: grok-4.7\n\n'
+            'Available models:\n'
+            '  - default\n'
+            '  * grok-4.7 (default)\n'
+            '  - composer-2.5\n'
+            '  - claude-opus-5-6\n'
+        )
+        grok_models = parse_grok(text)
+        self.assertNotIn('default', {m.model for m in grok_models})
+        self.assertIn(CliModel('grok', 'grok-4.7', 'high', 'grok-4.7'), grok_models)
+
+        cursor_models = parse_cursor(text)
+        self.assertNotIn('default', {m.model for m in cursor_models})
+        self.assertIn(CliModel('cursor', 'grok-4.7', None, 'grok-4.7'), cursor_models)
+        self.assertIn(
+            CliModel('cursor', 'grok-4.7-high', None, 'grok-4.7[reasoning_effort=high]'),
+            cursor_models,
+        )
+        self.assertIn(CliModel('cursor', 'composer-2.5', None, 'composer-2.5'), cursor_models)
+        self.assertIn(CliModel('cursor', 'claude-opus-5-6', None, 'claude-opus-5-6'), cursor_models)
+
     def test_parse_codex_ignores_hidden_and_identity(self):
         obj = json.loads((FIXTURES / 'codex_models_cache.json').read_text(encoding='utf-8'))
         models = parse_codex_cache(obj)
@@ -123,7 +147,8 @@ class CatalogInventoryTests(unittest.TestCase):
     def test_static_models_claude_and_dsh(self):
         claude = static_models('claude')
         self.assertIn(CliModel('claude', 'opus', 'max', 'opus'), claude)
-        self.assertEqual(len(claude), 4 * 5)
+        self.assertIn(CliModel('claude', 'claude-opus-5-5', 'high', 'claude-opus-5-5'), claude)
+        self.assertEqual(len(claude), 5 * 5)
         dsh = static_models('dsh')
         self.assertEqual({m.model for m in dsh}, {'deepseek-flash', 'deepseek-v4-pro'})
 

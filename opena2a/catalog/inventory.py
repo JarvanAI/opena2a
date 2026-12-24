@@ -76,13 +76,15 @@ def parse_grok(text: str) -> list[CliModel]:
     cfg = _load_static_config()
     efforts = list(cfg.get('grok', {}).get('efforts', ()))
     models: list[CliModel] = []
+    seen: set[str] = set()
     for line in text.splitlines():
         match = _GROK_LINE_RE.match(line)
         if not match:
             continue
         raw_id = match.group(1).removesuffix('(default)').strip()
-        if not raw_id:
+        if not raw_id or raw_id in ('default', 'auto') or raw_id in seen:
             continue
+        seen.add(raw_id)
         if efforts:
             for effort in efforts:
                 models.append(CliModel('grok', raw_id, effort, raw_id))
@@ -92,16 +94,39 @@ def parse_grok(text: str) -> list[CliModel]:
 
 
 def parse_cursor(text: str) -> list[CliModel]:
-    """Parse `cursor-agent models` output (`<id> - <display name>`), skipping header and `auto`."""
+    """Parse legacy `cursor-agent models` (`<id> - <name>`) or unified Grok Build 2.0 bullet output."""
     models: list[CliModel] = []
     for line in text.splitlines():
         stripped = line.strip()
         if ' - ' not in stripped:
             continue
         model_id = stripped.split(' - ', 1)[0].strip()
-        if not model_id or ' ' in model_id or model_id == 'auto':
+        if not model_id or ' ' in model_id or model_id in ('auto', 'default'):
             continue
         models.append(CliModel('cursor', model_id, None, model_id))
+    if models:
+        return models
+
+    # Unified Grok Build 2.0 (`cursor-agent update --channel grok`) emits `grok models` bullet lines.
+    cfg = _load_static_config()
+    grok_efforts = list(cfg.get('grok', {}).get('efforts', ()))
+    seen: set[str] = set()
+    for line in text.splitlines():
+        match = _GROK_LINE_RE.match(line)
+        if not match:
+            continue
+        raw_id = match.group(1).removesuffix('(default)').strip()
+        if not raw_id or raw_id in ('auto', 'default') or raw_id in seen:
+            continue
+        seen.add(raw_id)
+        models.append(CliModel('cursor', raw_id, None, raw_id))
+        # Preserve compatibility with effort-suffixed Cursor selectors like `cursor/grok-4.7-high`.
+        if raw_id.startswith('grok-') and not any(raw_id.endswith(f'-{effort}') for effort in EFFORTS):
+            for effort in grok_efforts:
+                compat_id = f'{raw_id}-{effort}'
+                if compat_id not in seen:
+                    seen.add(compat_id)
+                    models.append(CliModel('cursor', compat_id, None, f'{raw_id}[reasoning_effort={effort}]'))
     return models
 
 
