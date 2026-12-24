@@ -14,7 +14,7 @@ from .router.launch import LaunchError, call_orca, checked_launch, launch_argv, 
 from .router.recommend import RouteRequest
 from .router.records import Deviation, DispatchLink, ReportError, record_start
 from .router.reservations import ReservationError, acquire_reservation, limiting_window, release_reservation
-from .router.rules import DIFFICULTIES, DOMAINS, ROLES, load_route_rules
+from .router.rules import DIFFICULTIES, ROLES, load_route_rules
 from .store import StoreError, open_db
 
 _START = ['orca', 'orchestration', 'worker-start']
@@ -128,7 +128,8 @@ def main(argv=None):
     parser.add_argument('--role', required=True, choices=ROLES)
     parser.add_argument('--task', required=True)
     parser.add_argument('--difficulty', choices=DIFFICULTIES, default=None)
-    parser.add_argument('--domain', choices=DOMAINS, default=None)
+    parser.add_argument('--domain', default=None,
+                        help='Optional domain overlay configured in the active strategy.')
     parser.add_argument('--specialty')
     parser.add_argument('--reuse-warm', action='store_true', help='Reuse a verified idle terminal when available.')
     selection = parser.add_mutually_exclusive_group()

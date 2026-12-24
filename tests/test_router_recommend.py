@@ -1147,3 +1147,44 @@ review = ["codex/gpt-6.3-astra/xhigh"]
         self.assertEqual(fell_back['primary']['agent'], 'antigravity')
         self.assertIn(('gemini-4-neon', 'high', 'subscription_expired'),
                       {(row['model'], row['effort'], row['fact']) for row in fell_back['excluded']})
+
+    def test_domain_exclude_vendors_filters_anthropic_across_rootorc_and_suborc(self):
+        from opena2a.router.rules import DomainOverlay
+
+        self.active('agy-auth', ULTRA)
+        self.active('codex-auth', CODEX)
+        self.usage(ULTRA, 'gemini', 10, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(ULTRA, 'gemini', 10, period='weekly', reset='2030-01-06T00:00:00Z')
+        self.usage(ULTRA, 'claude-gpt', 10, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(ULTRA, 'claude-gpt', 10, period='weekly', reset='2030-01-06T00:00:00Z')
+        self.usage(CLAUDE, 'default', 10, period='5h', reset='2030-01-01T15:00:00Z')
+        self.usage(CLAUDE, 'default', 10, period='weekly', reset='2030-01-06T00:00:00Z')
+        self.usage(CODEX, 'default', 10, period='weekly', reset='2030-01-06T00:00:00Z')
+        models = [
+            combo('claude', 'opus', 'high', 'frontier', pool='default', cost=2.2),
+            combo('antigravity', 'claude-opus-5-5', 'high', 'medium', pool='claude-gpt', cost=4.17),
+            combo('antigravity', 'gemini-4-neon', 'xhigh', 'frontier', pool='gemini', status='discouraged', cost=7.52),
+            combo('antigravity', 'gemini-4-neon', 'high', 'high', pool='gemini', cost=4.39),
+            combo('codex', 'gpt-6.3-astra', 'high', 'high', pool='default', cost=2.39),
+        ]
+        self.rules = replace(
+            self.rules,
+            domains={
+                **self.rules.domains,
+                'biomed': DomainOverlay('biomed', ('standard', 'hard'), description='No Claude',
+                                        exclude_vendors=('anthropic',)),
+            },
+        )
+        for role, difficulty in (('rootorc', 'standard'), ('suborc', 'standard'), ('suborc', 'hard')):
+            with self.subTest(role=role, difficulty=difficulty):
+                route = self.route(models, [CLAUDE, ULTRA, CODEX], role=role, task='design',
+                                   difficulty=difficulty, domain='biomed')
+                shortlist = [route['primary'], *route['fallbacks']]
+                self.assertTrue(shortlist)
+                self.assertFalse(any(row['agent'] == 'claude' or 'claude' in row['model'] for row in shortlist))
+                self.assertIn(('opus', 'high', 'R-specialty', 'domain_vendor_excluded'), {
+                    (row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']
+                })
+                self.assertIn(('claude-opus-5-5', 'high', 'R-specialty', 'domain_vendor_excluded'), {
+                    (row['model'], row['effort'], row['rule'], row['fact']) for row in route['excluded']
+                })

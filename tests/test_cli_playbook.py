@@ -25,6 +25,19 @@ class PackagedPlaybookTests(unittest.TestCase):
                          'dispatch_recorded', 'strategy diff', '--mark-reviewed'):
             self.assertIn(evidence, body)
 
+    def test_safeguard_fallback_playbook_is_listed_and_readable(self):
+        def cli(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(['playbook', *args, '--json']), 0)
+            return json.loads(out.getvalue())
+
+        book_id = 'P-safeguard-fallback'
+        self.assertIn(book_id, {row['id'] for row in cli('list')['playbooks']})
+        body = cli('show', book_id)['body']
+        for evidence in ('Claude 5.6', 'claude-opus-5-5', 'safeguard_fallback', 'notify the Human'):
+            self.assertIn(evidence, body)
+
     def test_tested_versions_are_records_not_gates(self):
         playbook = load_playbooks()['P-agyw-launch']
 

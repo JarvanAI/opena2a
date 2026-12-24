@@ -204,8 +204,11 @@ def load_expectations(rules: RouteRules, path: Path | None = None) -> tuple[tupl
         if difficulty is not None and difficulty not in DIFFICULTIES:
             raise RouteRulesError(code)
         allowed_domains = set(rules.domains) if rules.orthogonal_routing else set(DOMAINS)
-        if domain is not None and (not isinstance(domain, str) or domain not in allowed_domains or role != 'suborc'):
-            raise RouteRulesError(code)
+        if domain is not None:
+            overlay = rules.domains.get(domain) if isinstance(domain, str) else None
+            domain_role_ok = role == 'suborc' or (overlay is not None and bool(overlay.exclude_vendors))
+            if not isinstance(domain, str) or domain not in allowed_domains or not domain_role_ok:
+                raise RouteRulesError(code)
         if specialty is not None and (
             specialty != 'security' or role != 'suborc'
             or (rules.orthogonal_routing and specialty not in allowed_domains)

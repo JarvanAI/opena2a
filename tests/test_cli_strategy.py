@@ -39,7 +39,7 @@ class CliStrategyTests(unittest.TestCase):
             'evaluations': {'artificial_analysis_intelligence_index': score},
             'artificial_analysis_intelligence_index_cost': {'cost_per_task': {'total_cost': 1}},
         } for model, release, effort, score in (
-            ('fable', '5-2', 'high', 62), ('opus', '5-5', 'xhigh', 60), ('sonnet', '5-5', 'high', 55),
+            ('fable', '5-2', 'high', 62), ('opus', '5-6', 'xhigh', 60), ('sonnet', '5-6', 'high', 55),
         )], now)
 
     def invoke(self, *args):
@@ -499,3 +499,39 @@ summary = "Fixture private rule summary"
         code, out, err = self.invoke('use', '--default', '--json')
         self.assertEqual((code, err), (0, ''))
         self.assertEqual(json.loads(out)['active'], None)
+
+    def test_domain_exclude_vendors_expectation_checks_rootorc_and_suborc(self):
+        rules_path = self.data.parent / 'config' / 'recommend.toml'
+        rules_path.write_text(
+            RULES_PATH.read_text(encoding='utf-8')
+            + '\n[domains.biomed]\ndifficulties = ["standard", "hard"]\nexclude_vendors = ["anthropic"]\n',
+            encoding='utf-8',
+        )
+        exp_path = self.data.parent / 'config' / 'strategy-expectations.toml'
+        exp_path.write_text("""version = 1
+[[expectation]]
+id = "rootorc-biomed-no-claude"
+kind = "exclude"
+role = "rootorc"
+domain = "biomed"
+model = "claude/opus"
+origin = "Human 2030-01-01"
+summary = "Biomed excludes Claude on rootorc"
+
+[[expectation]]
+id = "suborc-biomed-no-claude"
+kind = "exclude"
+role = "suborc"
+domain = "biomed"
+model = "claude/opus"
+origin = "Human 2030-01-01"
+summary = "Biomed excludes Claude on suborc"
+""", encoding='utf-8')
+        exp_path.chmod(0o600)
+        code, out, err = self.invoke('check', '--json')
+        self.assertEqual((code, err), (0, ''))
+        report = json.loads(out)
+        self.assertEqual(report['violations'], 0)
+        statuses = {row['id']: row['status'] for row in report['results']}
+        self.assertEqual(statuses['rootorc-biomed-no-claude'], 'pass')
+        self.assertEqual(statuses['suborc-biomed-no-claude'], 'pass')

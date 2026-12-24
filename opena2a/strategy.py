@@ -75,7 +75,7 @@ def _route_rules(request, rules, reasons, exclusions) -> list[str]:
     )
     ids = {governing, *(item.rule for item in reasons),
            *(item.rule for item in exclusions if item.rule == 'R-plan-exclusions')}
-    if request.role == 'suborc' and (request.domain or request.specialty):
+    if request.domain or (request.role == 'suborc' and request.specialty):
         ids.add('R-specialty')
     return sorted(ids)
 
@@ -257,14 +257,25 @@ def evaluate_all_routes(conn, rules, quota_rules, accounts, catalog, now, today)
         yield from evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today)
         return
     requests = [RouteRequest('rootorc', task, difficulty='standard') for task in sorted(rules.tasks_for_role('rootorc'))]
+    for domain, overlay in sorted(rules.domains.items()):
+        if overlay.exclude_vendors and 'standard' in overlay.difficulties:
+            requests.extend(
+                RouteRequest('rootorc', task, specialty=domain, difficulty='standard', domain=domain)
+                for task in sorted(rules.tasks_for_role('rootorc'))
+            )
     worker_diffs = DIFFICULTIES if rules.has_worker_difficulties else ('standard',)
     for diff in worker_diffs:
         requests.extend(RouteRequest('worker', task, difficulty=diff) for task in sorted(rules.tasks_for_role('worker')))
-    requests.extend(RouteRequest('suborc', task, difficulty='standard') for task in sorted(rules.daily_tasks))
+    for task in sorted(rules.daily_tasks):
+        requests.append(RouteRequest('suborc', task, difficulty='standard'))
+        for domain, overlay in sorted(rules.domains.items()):
+            if 'standard' in overlay.difficulties:
+                requests.append(RouteRequest('suborc', task, specialty=domain, difficulty='standard', domain=domain))
     for task in sorted(rules.super_tasks):
         requests.append(RouteRequest('suborc', task, difficulty='hard'))
-        for domain in sorted(rules.domains):
-            requests.append(RouteRequest('suborc', task, specialty=domain, difficulty='hard', domain=domain))
+        for domain, overlay in sorted(rules.domains.items()):
+            if 'hard' in overlay.difficulties:
+                requests.append(RouteRequest('suborc', task, specialty=domain, difficulty='hard', domain=domain))
     if '3d' in rules.domains and 'security' in rules.domains:
         try:
             rules.normalize_request('suborc', '3d', specialty='security')
@@ -292,7 +303,13 @@ def evaluate_routes(conn, rules, quota_rules, accounts, catalog, now, today):
         for task in hard_tasks:
             requests.append(RouteRequest('suborc', task, difficulty='hard'))
         for domain in _ordered_subset(('security', '3d'), rules.domains):
-            requests.append(RouteRequest('suborc', hard_anchor, specialty=domain, difficulty='hard', domain=domain))
+            overlay = rules.domains[domain]
+            if overlay.exclude_vendors and 'standard' in overlay.difficulties:
+                requests.append(RouteRequest('rootorc', root_task, specialty=domain, difficulty='standard', domain=domain))
+            if 'hard' in overlay.difficulties:
+                requests.append(RouteRequest('suborc', hard_anchor, specialty=domain, difficulty='hard', domain=domain))
+            elif 'standard' in overlay.difficulties:
+                requests.append(RouteRequest('suborc', root_task, specialty=domain, difficulty='standard', domain=domain))
     else:
         requests = [RouteRequest(role, task) for role in ROLES for task in sorted(rules.tasks_for_role(role))]
         requests.extend(RouteRequest('suborc', task, 'security') for task in sorted(rules.super_tasks))

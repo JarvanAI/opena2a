@@ -246,7 +246,7 @@ _TOOLS = {
                           {'role': {**_TEXT, 'enum': ['rootorc', 'suborc', 'worker']},
                            'task': _TEXT,
                            'difficulty': {**_TEXT, 'enum': ['standard', 'hard']},
-                           'domain': {**_TEXT, 'enum': ['security', '3d']},
+                           'domain': _TEXT,
                            'specialty': _TEXT,
                            'strategy': _TEXT,
                            'include_reservations': {'type': 'boolean', 'default': False}}, ('role', 'task')),

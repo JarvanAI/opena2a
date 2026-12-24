@@ -97,7 +97,7 @@ class StdioTests(unittest.TestCase):
         self.assertEqual(schemas['opena2a_recommend']['properties']['difficulty'],
                          {'type': 'string', 'minLength': 1, 'enum': ['standard', 'hard']})
         self.assertEqual(schemas['opena2a_recommend']['properties']['domain'],
-                         {'type': 'string', 'minLength': 1, 'enum': ['security', '3d']})
+                         {'type': 'string', 'minLength': 1})
         text = {'type': 'string', 'minLength': 1}
         for name, properties in (
             ('quota_usage', {'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},

@@ -546,70 +546,105 @@ pool = "default"
 agent = "claude"
 model = "opus"
 effort = "low"
-aa_slug = "claude-opus-5-5-low"
+aa_slug = "claude-opus-5-6-low"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "opus"
 effort = "medium"
-aa_slug = "claude-opus-5-5-medium"
+aa_slug = "claude-opus-5-6-medium"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "opus"
 effort = "high"
-aa_slug = "claude-opus-5-5-high"
+aa_slug = "claude-opus-5-6-high"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "opus"
 effort = "xhigh"
-aa_slug = "claude-opus-5-5-xhigh"
+aa_slug = "claude-opus-5-6-xhigh"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "opus"
 effort = "max"
-aa_slug = "claude-opus-5-5"
+aa_slug = "claude-opus-5-6"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "sonnet"
 effort = "low"
-aa_slug = "claude-sonnet-5-5-low"
+aa_slug = "claude-sonnet-5-6-low"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "sonnet"
 effort = "medium"
-aa_slug = "claude-sonnet-5-5-medium"
+aa_slug = "claude-sonnet-5-6-medium"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "sonnet"
 effort = "high"
-aa_slug = "claude-sonnet-5-5-high"
+aa_slug = "claude-sonnet-5-6-high"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "sonnet"
 effort = "xhigh"
-aa_slug = "claude-sonnet-5-5-xhigh"
+aa_slug = "claude-sonnet-5-6-xhigh"
 pool = "default"
 
 [[entries]]
 agent = "claude"
 model = "sonnet"
 effort = "max"
-aa_slug = "claude-sonnet-5-5"
+aa_slug = "claude-sonnet-5-6"
+pool = "default"
+
+[[entries]]
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "low"
+aa_slug = "claude-opus-5-5-low"
+pool = "default"
+
+[[entries]]
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+aa_slug = "claude-opus-5-5-medium"
+pool = "default"
+
+[[entries]]
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+aa_slug = "claude-opus-5-5-high"
+pool = "default"
+
+[[entries]]
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "xhigh"
+aa_slug = "claude-opus-5-5-xhigh"
+pool = "default"
+
+[[entries]]
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "max"
+aa_slug = "claude-opus-5-5"
 pool = "default"
 
 [[entries]]

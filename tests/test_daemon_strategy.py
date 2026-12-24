@@ -69,7 +69,7 @@ summary = "Fixture private policy"
     def test_daemon_watches_all_five_inputs_and_ignores_unchanged_inventory_and_quota(self):
         self.assertEqual(self.watch(), ())
         self.assertEqual(len(self.snapshots()), 1)
-        save_aa(self.conn, 5, [{'slug': 'claude-opus-5-5-xhigh', 'name': 'Opus Fixture', 'evaluations': {}}], NOW)
+        save_aa(self.conn, 5, [{'slug': 'claude-opus-5-6-xhigh', 'name': 'Opus Fixture', 'evaluations': {}}], NOW)
         self.assertEqual(self.watch(), ())
         self.assertEqual(len(self.snapshots()), 2)
         collect(self.conn, agents=['antigravity'], runner=lambda _: 'gemini-4-neon-xhigh\tFixture', now=NOW)

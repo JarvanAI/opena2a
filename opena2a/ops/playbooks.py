@@ -17,6 +17,7 @@ OPERATION_BY_ID = {
     'P-rootorc-handoff': 'rootorc_handoff',
     'P-strategy-rule-checklist': 'strategy_rule_checklist',
     'P-tool-failure': 'tool_repair',
+    'P-safeguard-fallback': 'safeguard_fallback',
 }
 VERSION = re.compile(r'[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}')
 
@@ -69,7 +70,8 @@ def load_playbooks(root=None):
             _file(root, row['file'])
             versions = row['versions']
             if not isinstance(versions, dict) or (not versions and operation not in ('strategy_rule_checklist',
-                                                                                     'tool_repair')):
+                                                                                     'tool_repair',
+                                                                                     'safeguard_fallback')):
                 raise ValueError('missing versions')
             for bounds in versions.values():
                 if _version(bounds['min']) > _version(bounds['max']):

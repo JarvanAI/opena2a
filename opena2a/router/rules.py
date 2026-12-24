@@ -119,6 +119,7 @@ _RULE_IDS = frozenset({
 })
 _ADVICE_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}')
 _TASK_KIND = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
+_VENDOR_TOKEN = re.compile(r'[a-z][a-z0-9_-]{0,31}')
 
 
 class RouteRulesError(ValueError):
@@ -176,6 +177,7 @@ class DomainOverlay:
     models: tuple[ModelSelector, ...] = ()
     defaults: tuple[ModelSelector, ...] = ()
     description: str = ''
+    exclude_vendors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -534,8 +536,18 @@ def _domains(
     for name, raw in value.items():
         if not isinstance(name, str) or not _TASK_KIND.fullmatch(name):
             raise RouteRulesError('field')
-        fields = _section(value, name, 'difficulties', 'models defaults description')
-        difficulties = _enum(fields['difficulties'], ('hard',))
+        fields = _section(value, name, 'difficulties', 'models defaults exclude_vendors description')
+        difficulties = _enum(fields['difficulties'], DIFFICULTIES)
+        exclude_vendors = ()
+        if 'exclude_vendors' in fields:
+            raw_vendors = fields['exclude_vendors']
+            if (not isinstance(raw_vendors, list) or not raw_vendors
+                    or any(not isinstance(item, str) or not _VENDOR_TOKEN.fullmatch(item) for item in raw_vendors)
+                    or len(raw_vendors) != len(set(raw_vendors))):
+                raise RouteRulesError('field')
+            exclude_vendors = tuple(raw_vendors)
+        if 'standard' in difficulties and (not exclude_vendors or 'models' in fields or 'defaults' in fields):
+            raise RouteRulesError('field')
         models = ()
         if 'models' in fields:
             models = _selectors(fields['models'], combos, nonempty=True)
@@ -550,7 +562,7 @@ def _domains(
             not isinstance(description, str) or not description.strip() or not description.isprintable()
         ):
             raise RouteRulesError('field')
-        result[name] = DomainOverlay(name, difficulties, models, defaults, description.strip())
+        result[name] = DomainOverlay(name, difficulties, models, defaults, description.strip(), exclude_vendors)
     return result
 
 

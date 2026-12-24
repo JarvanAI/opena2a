@@ -1,9 +1,9 @@
 schema_version = 1
 
 [claude]
-models = ["opus", "sonnet", "haiku", "fable"]
+models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5"]
 efforts = ["low", "medium", "high", "xhigh", "max"]
-note = "Claude Code CLI has no read-only model list command."
+note = "Claude Code CLI has no read-only model list command. Includes explicit claude-opus-5-5 for Claude 5.6 safeguard fallback."
 
 [dsh]
 models = ["deepseek-flash", "deepseek-v4-pro"]

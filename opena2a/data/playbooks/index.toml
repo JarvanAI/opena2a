@@ -77,3 +77,10 @@ title = "Repair or escalate a failed tool run"
 operation = "tool_repair"
 file = "P-tool-failure.md"
 versions = {}
+
+[[playbooks]]
+id = "P-safeguard-fallback"
+title = "Claude 5.6 safeguard refusal fallback to Opus 5.5"
+operation = "safeguard_fallback"
+file = "P-safeguard-fallback.md"
+versions = {}

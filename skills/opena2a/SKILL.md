@@ -25,6 +25,14 @@ description: >-
 - **Prompt hygiene**: Do not add PUA emotional-pressure prompts or generic "check everything, don't stop early" nudges to dispatch specs (empirical zero capability gain plus higher regression/boundary-probing risk). Rely on explicit contracts and minimal-change constraints; keep writing-style rules strictly on-demand for human-facing prose.
 - **Eval & reproducible dispatch seams**: Use `--pin-model <agent/model[/effort]>` and repeatable `--exclude-vendor <vendor>` on `opena2a recommend`, and pass `--usage-json <path>` to `opena2a report --phase finish` when recording dispatch-level token/version telemetry into `dispatch_usage`.
 
+## Domain & Claude 5.6 safeguard guardrails
+
+- **LLM pretraining & biomedicine (avoid Claude)**: For tasks in **LLM pretraining** or **biomedicine**, always pass `--domain pretraining` or `--domain biomed` (or `--exclude-vendor anthropic`) to `opena2a recommend` and `opena2a dispatch` so all Anthropic/Claude models (`claude/*` and `antigravity/claude-*`) are excluded across `rootorc`, `suborc`, and `worker`. Do not use Claude as `rootorc` in these domains (use Gemini Neon or Codex GPT-6.3 Astra instead).
+- **Claude 5.6 (`opus` + `sonnet`) safeguard-hit fallback** (applies **only** to Claude 5.6 models — never other versions or vendors; full SOP in `opena2a playbook show P-safeguard-fallback`):
+  1. When a Claude 5.6 run (`claude/opus`, `claude/sonnet`, or explicit `claude-opus-5-6*` / `claude-sonnet-5-6*`) hits Anthropic's safeguard refusal, finish the refused dispatch as `failed` (`opena2a report --phase finish --dispatch-id '<id>' --status failed`).
+  2. Retry **once** downgraded to **Opus 5.5** using the exact same task spec (both Opus 5.6 and Sonnet 5.6 downgrade to Opus 5.5; never obfuscate or disguise prompts to bypass safeguards): prefer `claude/claude-opus-5-5` at matching effort via `--deviate --agent claude --model claude-opus-5-5 --effort <effort> --reason safeguard_fallback` (or `antigravity/claude-opus-5-5` / `claude-opus-5-5-high` if Claude Pro is unavailable and AGY Ultra is available).
+  3. If the Opus 5.5 retry also hits safeguard or fails, mark it `failed`, **accept this lane as failed** (stop retrying), and **notify the Human** explicitly with what failed.
+
 ## Hand off work to Codex
 
 Prefer `orca orchestration worker-start` for new work so Codex receives the native dispatch preamble.

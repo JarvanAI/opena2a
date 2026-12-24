@@ -27,7 +27,7 @@ from .router.records import (
     report_needs_windows, save_decision,
 )
 from .router.rules import (
-    DIFFICULTIES, DOMAINS, ROLES, RouteRulesError, effective_rules_path, load_route_rules,
+    DIFFICULTIES, ROLES, RouteRulesError, effective_rules_path, load_route_rules,
 )
 from .store import StoreError, open_db
 from .timeutil import format_utc
@@ -212,7 +212,8 @@ def recommend_main(argv: list[str] | None = None) -> int:
         parser.add_argument('--role', choices=ROLES, required=True)
         parser.add_argument('--task', required=True, help='Action kind (implement, design, review, investigation; legacy aliases frontier/research/3d supported).')
         parser.add_argument('--difficulty', choices=DIFFICULTIES, default=None, help='Task difficulty: standard (default) or hard.')
-        parser.add_argument('--domain', choices=DOMAINS, default=None, help='Optional domain overlay: security or 3d.')
+        parser.add_argument('--domain', default=None,
+                            help='Optional domain overlay configured in the active strategy (e.g. security, 3d, biomed, pretraining).')
         parser.add_argument('--specialty', help='Legacy alias for --domain (e.g. security).')
         parser.add_argument('--strategy', default=None, help='Optional saved local strategy profile name.')
         parser.add_argument('--pin-model', default=None, help='Require agent/model or agent/model/effort.')

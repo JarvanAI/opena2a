@@ -194,7 +194,7 @@ def _matches(selectors: tuple[ModelSelector, ...], combo: tuple) -> bool:
 
 _FAMILY_MARKERS = (
     ('openai', ('gpt-', 'o1', 'o3', 'o4', 'codex')),
-    ('anthropic', ('claude', 'opus', 'sonnet', 'haiku')),
+    ('anthropic', ('claude', 'opus', 'sonnet', 'haiku', 'fable')),
     ('google', ('gemini',)),
     ('xai', ('grok',)),
     ('deepseek', ('deepseek',)),
@@ -492,6 +492,8 @@ def recommend(
     if any(_VENDOR_TOKEN.fullmatch(item.strip().lower()) is None for item in request.exclude_vendors):
         raise RouteRulesError('exclude_vendor_invalid')
     vendors = frozenset(item.strip().lower() for item in request.exclude_vendors)
+    domain_overlay = rules.domain_overlay(domain, difficulty)
+    domain_vendors = frozenset(domain_overlay.exclude_vendors) if domain_overlay is not None else frozenset()
 
     now = format_utc(now)
     rootorc_rows = {
@@ -594,6 +596,10 @@ def recommend(
                         rule, fact = 'R-active-account', identity_error
                     if fact == 'role_eligible' and expiry_rule:
                         rule, fact = expiry_rule, 'subscription_expired'
+                    if fact == 'role_eligible' and domain_vendors and _eval_fact(
+                        agent, model, effort, None, domain_vendors,
+                    ) == 'vendor_excluded':
+                        rule, fact = 'R-specialty', 'domain_vendor_excluded'
 
                     if fact != 'role_eligible':
                         if excluded is not None:

@@ -329,3 +329,32 @@ text = "unnumbered record"
         with self.assertRaises(routing.RouteRulesError) as caught:
             routing.load_route_rules(self.write('worker-diff-bad.toml', bad))
         self.assertEqual(caught.exception.code, 'field')
+
+    def test_domain_exclude_vendors_supports_standard_and_hard_and_validates(self):
+        base = routing.RULES_PATH.read_text(encoding='utf-8')
+        added = base + (
+            '\n[domains.biomed]\n'
+            'difficulties = ["standard", "hard"]\n'
+            'exclude_vendors = ["anthropic"]\n'
+            'description = "Avoid Anthropic models in biomed."\n'
+        )
+        rules = routing.load_route_rules(self.write('biomed.toml', added))
+        overlay = rules.domain_overlay('biomed', 'standard')
+        self.assertIsNotNone(overlay)
+        self.assertEqual(overlay.exclude_vendors, ('anthropic',))
+        self.assertEqual(rules.domain_overlay('biomed', 'hard').exclude_vendors, ('anthropic',))
+        self.assertEqual(rules.normalize_request('rootorc', 'design', domain='biomed'),
+                         ('rootorc', 'design', 'standard', 'biomed', 'biomed'))
+        self.assertEqual(rules.normalize_request('suborc', 'design', domain='biomed'),
+                         ('suborc', 'design', 'standard', 'biomed', 'biomed'))
+        self.assertEqual(rules.normalize_request('suborc', 'design', difficulty='hard', domain='biomed'),
+                         ('suborc', 'design', 'hard', 'biomed', 'biomed'))
+        for invalid in (
+            '\n[domains.bad]\ndifficulties = ["standard", "hard"]\nexclude_vendors = []\n',
+            '\n[domains.bad]\ndifficulties = ["standard", "hard"]\nexclude_vendors = ["Anthropic"]\n',
+            '\n[domains.bad]\ndifficulties = ["standard", "hard"]\nexclude_vendors = ["anthropic", "anthropic"]\n',
+            '\n[domains.bad]\ndifficulties = ["standard", "hard"]\nexclude_vendors = ["anthropic"]\nmodels = ["codex/gpt-6.3-astra/high"]\n',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(routing.RouteRulesError) as caught:
+                routing.load_route_rules(self.write('bad-domain.toml', base + invalid))
+            self.assertEqual(caught.exception.code, 'field')
